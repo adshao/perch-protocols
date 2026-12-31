@@ -1,3 +1,4 @@
+perch = "0.1"
 name = "pair"
 interface = "interface/IUniswapV2Pair.sol"
 contract = "IUniswapV2Pair"

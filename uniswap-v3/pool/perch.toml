@@ -1,3 +1,4 @@
+perch = "0.1"
 name = "pool"
 interface = "interface/IUniswapV3Pool.sol"
 contract = "IUniswapV3Pool"

@@ -1,3 +1,4 @@
+perch = "0.1"
 name = "morpho"
 interface = "interface/IMorphoBlue.sol"
 contract = "IMorphoBlue"

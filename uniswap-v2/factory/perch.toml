@@ -1,3 +1,4 @@
+perch = "0.1"
 name = "factory"
 interface = "interface/IUniswapV2Factory.sol"
 contract = "IUniswapV2Factory"
