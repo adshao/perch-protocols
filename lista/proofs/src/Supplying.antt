@@ -1,0 +1,13 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What is supplied to a market, and taken back.
+from lifter.Terms use input, num
+from package.proofs.Calls use allowed_at, list_at, listed, supply, withdraw
+from package.proofs.Rules use Right_for, _and, if_open, in_list, the_user
+from std.Path use refl
+
+pub supply-right : Right_for (_and if_open (in_list (list_at 11) (listed 11 (input (num 228))))) supply
+unfolding lifter.World.binary lifter.World.unary
+supply-right = (refl, refl)
+pub withdraw-right : Right_for (_and if_open (the_user (input (num 228)) (allowed_at 228))) withdraw
+unfolding lifter.World.binary lifter.World.unary
+withdraw-right = (refl, refl)

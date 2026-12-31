@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What `Rights.antt` finds wrong with a leg, for `rights.py`, and what the words are that a leg leaves at a post. Nothing is proved
+-- here, and no proof rests on this.
+from Prim.Native.Nat use ℕ, suc
+from lifter.Cases use Step, call, staged, test, worked
+from lifter.Legs use Post, find_post
+from lifter.Machine use nth
+from lifter.Memory use Writes
+from lifter.Places use Facts, numbered
+from lifter.Sums use told
+from lifter.Terms use Exp
+from lifter.Walk use SChain, SRequest, Tree, asking, back, clouding, fails, gives, noting, split, staging, undone, working
+from native.Bool use eqb
+from rights.Rights use Given, Rights, Tags, brought, called_by, epochs, is_given, leaves_tags, rightful_request, rightful_write, settled, tags_at, unmasked
+from rights.Spoken use proper
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- A write or a request that isn't listed, a post whose words aren't as they should be, an end for a caller who may not call, or
+-- something that no leg has.
+pub data Bad : Type 0 where
+  writes : Exp → Exp → Bad
+  requests : SRequest → Bad
+  untagged : ℕ → Bad
+  uncalled : Bad
+  odd : Bad
+
+-- What a word is that a leg leaves at a post: one of a list, a word that a post may speak of, or neither.
+pub data Comes : Type 0 where
+  which : ℕ → Comes
+  same_as : Exp → Comes
+  nowhere : Comes
+pub record Came : Type 0 where
+  pub post : ℕ
+  pub called : Bool
+  pub words : List Comes
+pub record Found : Type 0 where
+  pub bads : List Bad
+  pub to : List Came
+
+abbrev spoken_at : List (List Exp) → ℕ → List Exp
+spoken_at yss i = elim (nth i yss) [ none ↦ [] | some ys ↦ ys ]
+
+mod _ (who : Option ℕ) (R : Rights) (gs : Tags) (givens : List Given) where
+  abbrev which_of : Facts → List ℕ → List Given → ℕ → Exp → Comes
+  which_of f es [] i x = cond (proper 1000 (settled f gs (unmasked x))) (same_as (settled f gs (unmasked x))) nowhere
+  which_of f es (g ∷ hs) i x = cond (is_given f gs es g x) (which i) (which_of f es hs (suc i) x)
+  -- Of a word that the leg began with, what it was then is as good.
+  abbrev comes_as : Facts → List ℕ → Exp → Comes
+  comes_as f es x = which_of f es givens 0 x
+  abbrev stack_comes : Facts → List ℕ → List Exp → List Comes
+  stack_comes f es [] = []
+  stack_comes f es (x ∷ xs) = comes_as f es x ∷ stack_comes f es xs
+  abbrev memory_comes : Facts → List ℕ → List Exp → Writes → List Exp → List Comes
+  memory_comes f es xs m [] = []
+  memory_comes f es xs m (y ∷ ys) = elim (brought f xs m y) [ none ↦ nowhere | some x ↦ comes_as f es x ] ∷ memory_comes f es xs m ys
+
+  abbrev bad_writes : Facts → List Step → ℕ → List (Exp × Exp) → List Bad
+  bad_writes f all n [] = []
+  bad_writes f all n (w ∷ ws) = cond (rightful_write f gs all R.writes n w ws) (bad_writes f all n ws) (writes w.0 w.1 ∷ bad_writes f all n ws)
+  abbrev bad : Facts → List Step → ℕ → List Step → SChain → List Bad
+  bad f all b [] s = bad_writes f all s.epoch s.stored ++ cond (eqb s.epoch b) [] (odd ∷ [])
+  bad f all b (worked i n xs ∷ p) s = bad f all b p s
+  bad f all b (staged i n xs t l g zs ∷ p) s = odd ∷ []
+  bad f all b (test e t ∷ p) s = bad f all b p s
+  bad f all b (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (bad_writes f all s.epoch s.stored ++ (cond (cond (eqb q.kind 250) true (rightful_request f gs (epochs b p t) R.requests q)) [] (requests q ∷ []) ++ bad f all b p t)) (bad f all b p s)
+
+  -- `yss` are the words of memory of which each post asks.
+  abbrev pub wanting : List Post → List Tags → List (List Exp) → ℕ → List Step → Tree → List Found
+  wanting ps gss yss b p (split e t u) = wanting ps gss yss b (Step.test e false ∷ p) t ++ wanting ps gss yss b (Step.test e true ∷ p) u
+  wanting ps gss yss b p (asking i q c t) = wanting ps gss yss b (call i q c ∷ p) t
+  wanting ps gss yss b p (noting i m Z a k t) = wanting ps gss yss b p t
+  wanting ps gss yss b p (clouding i e t) = wanting ps gss yss b p t
+  wanting ps gss yss b p (working i k xs t) = wanting ps gss yss b (Step.worked i k xs ∷ p) t
+  wanting ps gss yss b p (staging i k xs s l h zs t) = wanting ps gss yss b (Step.staged i k xs s l h zs ∷ p) t
+  wanting ps gss yss b p (gives d c) = record { bads = bad (told [] p) p b p c ++ cond (called_by (told [] p) gs who) [] (uncalled ∷ []); to = [] } ∷ []
+  wanting ps gss yss b p (undone d) = []
+  wanting ps gss yss b p fails = []
+  wanting ps gss yss b p (back [] s) = record { bads = odd ∷ []; to = [] } ∷ []
+  wanting ps gss yss b p (back (x ∷ xs) s) = elim (numbered x) [ none ↦ record { bads = odd ∷ []; to = [] } ∷ [] | some l ↦ elim (find_post ps 0 l.0 xs s) [ none ↦ record { bads = odd ∷ []; to = [] } ∷ []
+    | some i ↦ record { bads = bad s.facts p b p s.chain ++ cond (leaves_tags s.facts gs (epochs b p s.chain) xs s.mem (tags_at gss i)) [] (untagged i ∷ []);
+        to = record { post = i; called = called_by s.facts gs who; words = stack_comes s.facts (epochs b p s.chain) xs ++ memory_comes s.facts (epochs b p s.chain) xs s.mem (spoken_at yss i) } ∷ [] } ∷ [] ] ]
+  wanting ps gss yss b p _ = record { bads = odd ∷ []; to = [] } ∷ []

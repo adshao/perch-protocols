@@ -1,0 +1,116 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- The square root as our own compiler wrote it.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from contract use loops, table
+from lifter.Machine use Instructions
+from lifter.Places use by_case
+from lifter.Program use Result, execute, returned
+from lifter.Walk use Cuts
+from lifter.World use Call, Ending, Outside, W, World, binary, bit, evm, unary
+from native.Bool use eqb, eqb-eq-false_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use le_refl, mod-eq_of_lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from package.loops.Root use guesses, root
+pub from package.loops.Root use names, names-small
+
+pub mod Root
+
+-- Where the function starts, its loop, and what it does with numbers up to 3.
+abbrev block_at : ℕ → List (List ℕ) → ℕ
+block_at k ((a ∷ b ∷ c ∷ _) ∷ _) = cond (eqb k 0) a (cond (eqb k 1) b c)
+block_at k _ = 0
+abbrev START : ℕ
+START = block_at 0 loops
+abbrev LOOP : ℕ
+LOOP = block_at 1 loops
+abbrev SMALL : ℕ
+SMALL = block_at 2 loops
+
+abbrev pub cuts : Cuts
+cuts = (START, 0) ∷ []
+
+-- The bytecode's test for going on: 1 + (x > z) - (x < z) is zero.
+turn : {A : Type 0} → (t u : Bool) → (t ≡ true → u ≡ false) → (a b : A) → cond (eqb (binary 1 1 (binary 3 (bit u) (bit t))) 0) a b ≡ cond t a b
+unfolding binary
+turn true true h a b = absurd (grind_qf (h refl))
+turn true false h a b = refl
+turn false true h a b = refl
+turn false false h a b = refl
+
+-- The same call, as one that may write.
+abbrev writing : Call → Call
+writing C = record { size = C.size; input = C.input; caller = C.caller; value = C.value; self = C.self; code_size = C.code_size; code = C.code; reads = false }
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  abbrev M : Instructions (World Rest) (Ending Rest)
+  M = evm O (writing C)
+
+  step : (n : ℕ) → (x z y : ℕ) → (w : World Rest) → execute M table (suc (suc n)) LOOP (x ∷ z ∷ y ∷ []) w ≡ cond (ltb x z) (execute M table (suc n) LOOP ((y / x + x) % W / 2 ∷ x ∷ y ∷ []) w) (returned (z ∷ []) w)
+  unfolding binary unary
+  step n x z y w = turn (ltb x z) (ltb z x) (λ h. (ltb-eq-false_iff z x).1 (omega ((ltb-eq-true_iff x z).0 h))) (execute M table (suc n) LOOP ((y / x + x) % W / 2 ∷ x ∷ y ∷ []) w) (returned (z ∷ []) w)
+
+  loop : (n more x z y : ℕ) → (w : World Rest) → z ≤ n → execute M table (n + (2 + more)) LOOP (x ∷ z ∷ y ∷ []) w ≡ returned (guesses n x z y ∷ []) w
+  loop zero more x z y w l = (λ i. execute M table (first i) LOOP (x ∷ z ∷ y ∷ []) w) ∙ step more x z y w ∙ ap (λ t. cond t (execute M table (suc more) LOOP ((y / x + x) % W / 2 ∷ x ∷ y ∷ []) w) (returned (z ∷ []) w)) ((ltb-eq-false_iff x z).1 (omega l))
+    where
+      first : 0 + (2 + more) ≡ suc (suc more)
+      first = omega
+  loop (suc n) more x z y w l =
+    (λ i. execute M table (fuel i) LOOP (x ∷ z ∷ y ∷ []) w) ∙ step (n + suc more) x z y w ∙ by_case _ (ltb x z)
+      (λ q. ap (λ t. cond t (execute M table (suc (n + suc more)) LOOP ((y / x + x) % W / 2 ∷ x ∷ y ∷ []) w) (returned (z ∷ []) w)) q
+        ∙ (λ i. execute M table (again i) LOOP ((y / x + x) % W / 2 ∷ x ∷ y ∷ []) w) ∙ loop n more _ x y w (omega (l, (ltb-eq-true_iff x z).0 q))
+        ∙ ap (λ t. returned (cond t (guesses n ((y / x + x) % W / 2) x y) z ∷ []) w) (sym q))
+      (λ q. ap (λ t. cond t (execute M table (suc (n + suc more)) LOOP ((y / x + x) % W / 2 ∷ x ∷ y ∷ []) w) (returned (z ∷ []) w)) q
+        ∙ ap (λ t. returned (cond t (guesses n ((y / x + x) % W / 2) x y) z ∷ []) w) (sym q))
+    where
+      fuel : suc n + (2 + more) ≡ suc (suc (n + suc more))
+      fuel = omega
+      again : suc (n + suc more) ≡ n + (2 + more)
+      again = omega
+
+  -- `unless (3 < y)`, as the bytecode asks it.
+  asked_not : {A : Type 0} → (t : Bool) → (a b : A) → cond (eqb (unary 21 (bit t)) 0) a b ≡ cond t a b
+  unfolding unary
+  asked_not true a b = refl
+  asked_not false a b = refl
+
+  zero_not : {A : Type 0} → (y : ℕ) → (f : ℕ → A) → cond (eqb (unary 21 y) 0) (f 1) (f y) ≡ f (cond (ltb 0 y) 1 0)
+  unfolding unary
+  zero_not zero f = refl
+  zero_not (suc y) f = ap (λ t. cond (eqb (bit t) 0) (f 1) (f (suc y))) ((eqb-eq-false_iff (suc y) 0).1 (λ e. absurd (omega e)))
+    ∙ sym (ap (λ t. f (cond t 1 0)) ((ltb-eq-true_iff 0 (suc y)).1 omega))
+
+  short : (n y : ℕ) → (w : World Rest) → execute M table (suc (suc n)) SMALL (y ∷ []) w ≡ returned (cond (ltb 0 y) 1 0 ∷ []) w
+  unfolding unary
+  short n y w = zero_not y (λ t. returned (t ∷ []) w)
+
+  whole_step : (n y : ℕ) → (w : World Rest) → execute M table (suc n) START (y ∷ []) w ≡ cond (ltb 3 y) (execute M table n LOOP ((1 + y / 2) % W ∷ y ∷ y ∷ []) w) (execute M table n SMALL (y ∷ []) w)
+  unfolding binary unary
+  whole_step n y w = asked_not (ltb 3 y) (execute M table n LOOP ((1 + y / 2) % W ∷ y ∷ y ∷ []) w) (execute M table n SMALL (y ∷ []) w)
+
+  -- Enough steps for the greatest word.
+  calm : (more y : ℕ) → (w : World Rest) → y < W → execute M table (W + 3 + more) START (y ∷ []) w ≡ returned (root y ∷ []) w
+  unfolding root
+  calm more y w l = (λ i. execute M table (fuel i) START (y ∷ []) w) ∙ whole_step (y + (2 + (W - y + more))) y w
+    ∙ (λ i. cond (ltb 3 y) (loop y (W - y + more) ((1 + y / 2) % W) y y w (le_refl y) i) ((( λ j. execute M table (other j) SMALL (y ∷ []) w) ∙ short (y + (W - y + more)) y w) i))
+    ∙ out (ltb 3 y)
+    where
+      fuel : W + 3 + more ≡ suc (y + (2 + (W - y + more)))
+      fuel = omega l
+      other : y + (2 + (W - y + more)) ≡ suc (suc (y + (W - y + more)))
+      other = omega
+      out : (t : Bool) → {a b : ℕ} → cond {A = Result (World Rest) (Ending Rest)} t (returned (a ∷ []) w) (returned (b ∷ []) w) ≡ returned (cond t a b ∷ []) w
+      out true = refl
+      out false = refl
+
+  pub root-is : C.reads ≡ false → (more y : ℕ) → (w : World Rest) → y < W → execute (evm O C) table (W + 3 + more) START (y ∷ []) w ≡ returned (root y ∷ []) w
+  root-is h more y w l = (λ i. execute (evm O (record { size = C.size; input = C.input; caller = C.caller; value = C.value; self = C.self; code_size = C.code_size; code = C.code; reads = h i })) table (W + 3 + more) START (y ∷ []) w) ∙ calm more y w l
+
+  pub root-named : C.reads ≡ false → (more x : ℕ) → (w : World Rest) → x < W → execute (evm O C) table (W + 3 + more) START (x ∷ []) w ≡ returned (names 0 x ∷ []) w
+  unfolding names
+  root-named h more x w l = root-is h more x w l ∙ ap (λ t. returned (root t ∷ []) w) (sym (mod-eq_of_lt {n = x} {m = W} l))
+
+-- What the reading of the bytecode asks of a cut.
+pub cut-right : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → C.reads ≡ false → ((more x : ℕ) → (w : World Rest) → x < W → execute (evm O C) table (W + 3 + more) START (x ∷ []) w ≡ returned (names 0 x ∷ []) w) × Unit {0}
+cut-right O C h = (root-named O C h, tt)

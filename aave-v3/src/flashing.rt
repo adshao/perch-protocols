@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MIT
+//! Loans that last as long as one call. After `FlashLoanLogic`.
+
+use crate::abi::events;
+use crate::account::Measure;
+use crate::borrowing::{self, Loan};
+use crate::contract::{NONE, State, provider};
+use crate::i_borrower;
+use crate::i_deposit_token;
+use crate::i_provider;
+use crate::i_roles;
+use crate::i_simple_borrower;
+use crate::i_token;
+use crate::math::{percent_mul, ray_div, ray_mul};
+use crate::refusal::*;
+use crate::reserve::{Reserve, open, set_rates};
+use crate::tokens;
+use evm::abi::variant;
+use evm::{Address, Bytes, Env, Outcome, U256, Words};
+
+fn check(reserve: &Reserve) -> Outcome<()> {
+    let terms = reserve.terms();
+    require(!terms.is_paused(), RESERVE_PAUSED)?;
+    require(terms.is_active(), RESERVE_INACTIVE)?;
+    require(terms.has_flash_loans(), FLASHLOAN_DISABLED)
+}
+
+/// What a flash loan is, once it has to come back.
+#[derive(Drop)]
+struct Due {
+    receiver: Address,
+    asset: Address,
+    amount: U256,
+    premium: U256,
+    /// The treasury's part of the premium, in hundredths of a percent.
+    to_treasury: U256,
+    referral_code: u32,
+}
+
+fn take_back(env: &mut Env, state: &mut State, due: &Due) -> Outcome<()> {
+    let (asset, receiver) = (due.asset, due.receiver);
+    let for_treasury = percent_mul(due.premium, due.to_treasury)?;
+    let for_lenders = due.premium - for_treasury;
+    let sum = due.amount + due.premium;
+    let reserve = state.reserve_mut(asset);
+    let mut cache = open(env, reserve)?;
+    let minted = i_token::total_supply(env, reserve, cache.a_token)?;
+    let total = minted + ray_mul(U256::from(reserve.claims.first()), cache.next_income)?;
+    cache.next_income = reserve.share(total, for_lenders)?;
+    reserve.accrue(ray_div(for_treasury, cache.next_income)?)?;
+    set_rates(env, reserve, &cache, asset, sum, U256::ZERO)?;
+    tokens::take(env, state, asset, receiver, cache.a_token, sum)?;
+    i_deposit_token::handle_repayment(env, state, cache.a_token, receiver, receiver, sum)?;
+    let caller = env.caller();
+    events::flash_loan(env, receiver, caller, asset, due.amount, NONE, due.premium, due.referral_code);
+    Ok(())
+}
+
+pub fn lend_one(
+    env: &mut Env,
+    state: &mut State,
+    receiver: Address,
+    asset: Address,
+    amount: U256,
+    params: &Bytes,
+    referral_code: u32,
+) -> Outcome<()> {
+    // Whatever the receiver does, these stay as they are now.
+    let (total, to_treasury) = (U256::from(state.premiums.first()), U256::from(state.premiums.second()));
+    let reserve = state.reserve(asset);
+    check(reserve)?;
+    let (premium, a_token) = (percent_mul(amount, total)?, Address::of(reserve.a_token.get()));
+    i_deposit_token::transfer_underlying_to(env, state, a_token, receiver, amount)?;
+    let caller = env.caller();
+    let done = i_simple_borrower::execute_operation(env, state, receiver, asset, amount, premium, caller, params)?;
+    require(done, INVALID_FLASHLOAN_EXECUTOR_RETURN)?;
+    take_back(env, state, &Due { receiver, asset, amount, premium, to_treasury, referral_code })
+}
+
+/// Several at once. For each of them, a mode other than `NONE` makes it a debt that stays.
+pub fn lend(
+    env: &mut Env,
+    state: &mut State,
+    receiver: Address,
+    assets: &Words,
+    amounts: &Words,
+    modes: &Words,
+    on_behalf_of: Address,
+    params: &Bytes,
+    referral_code: u32,
+) -> Outcome<()> {
+    let (caller, provider) = (env.caller(), provider(env));
+    let roles = i_provider::get_acl_manager(env, state, provider)?;
+    let is_free = i_roles::is_flash_borrower(env, state, roles, caller)?;
+    // Whatever the receiver does, these stay as they are now.
+    let (count, category) = (state.count(), state.mode_of(on_behalf_of));
+    let (total, to_treasury) = if is_free {
+        (U256::ZERO, U256::ZERO)
+    } else {
+        (U256::from(state.premiums.first()), U256::from(state.premiums.second()))
+    };
+    require(assets.len() == amounts.len(), INCONSISTENT_FLASHLOAN_PARAMS)?;
+    let mut i = 0;
+    while i < assets.len() {
+        check(state.reserve(Address::of(assets.get(i))))?;
+        i += 1;
+    }
+    let mut premiums = Words::new(assets.len());
+    i = 0;
+    while i < assets.len() {
+        let amount = amounts.get(i);
+        if variant(modes.get(i), 3) == NONE {
+            premiums.set(i, percent_mul(amount, total)?);
+        }
+        let a_token = Address::of(state.reserve(Address::of(assets.get(i))).a_token.get());
+        i_deposit_token::transfer_underlying_to(env, state, a_token, receiver, amount)?;
+        i += 1;
+    }
+    let done = i_borrower::execute_operation(env, state, receiver, assets, amounts, &premiums, caller, params)?;
+    require(done, INVALID_FLASHLOAN_EXECUTOR_RETURN)?;
+    i = 0;
+    while i < assets.len() {
+        let (asset, amount, mode) = (Address::of(assets.get(i)), amounts.get(i), variant(modes.get(i), 3));
+        if mode == NONE {
+            let premium = premiums.get(i);
+            take_back(env, state, &Due { receiver, asset, amount, premium, to_treasury, referral_code })?;
+        } else {
+            let oracle = i_provider::get_price_oracle(env, state, provider)?;
+            let sentinel = i_provider::get_price_oracle_sentinel(env, state, provider)?;
+            let by = Measure { oracle, count, category };
+            let loan = Loan { asset, on_behalf_of, amount, mode, referral_code, pays_out: false, by, sentinel };
+            borrowing::borrow(env, state, &loan)?;
+            events::flash_loan(env, receiver, caller, asset, amount, mode, U256::ZERO, referral_code);
+        }
+        i += 1;
+    }
+    Ok(())
+}

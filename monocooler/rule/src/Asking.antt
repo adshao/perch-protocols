@@ -1,0 +1,146 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Which function a contract asks of another one, and with which words first, whatever follows them.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌
+from lifter.Entries use some-if, some-same
+from lifter.Facts use evals, request_of
+from lifter.Halves use fits, fits-is
+from lifter.Places use both_true, either_true
+from lifter.Sums use is, is-is
+from lifter.Memory use source-small
+from lifter.Terms use Data, Exp, Fair, Scene, bytes_from, empty, eval, eval-small, fetch-small, fill, gap, num, part, slice, total, width
+from lifter.Walk use SRequest
+from lifter.World use Request, W, fetch
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, one-le-pow, pow-add, pow-le-pow_right, pow-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A number and words behind it, as one number.
+abbrev pub laid : ℕ → List ℕ → ℕ
+laid n [] = n
+laid n (x ∷ xs) = laid (n * 256 ^ 32 + x) xs
+
+abbrev pub many : {A : Type 0} → List A → ℕ
+many [] = 0
+many (x ∷ xs) = suc (many xs)
+
+-- That a request is an ordinary call of the function with this selector, and that these are the first words behind it.
+pub record Asks (r : Request) (n : ℕ) (xs : List ℕ) : Type 0 where
+  pub kind : r.kind ≡ 241
+  pub after : ℕ
+  pub others : ℕ
+  pub size : r.size ≡ 4 + 32 * many xs + after
+  pub input : r.input ≡ laid n xs * 256 ^ after + others
+  pub few : others < 256 ^ after
+
+-- The first so many words of some bytes, and what is behind them.
+abbrev pub words_of : ℕ → Data → Option (List Exp × Data)
+words_of zero d = some ([], d)
+words_of (suc n) (part k x d) = cond (eqb k 32) (elim (words_of n d) [ none ↦ none | some r ↦ some (x ∷ r.0, r.1) ]) none
+words_of (suc n) _ = none
+
+-- Whether no part of these bytes is more than there is room for.
+abbrev pub sized : Data → Bool
+sized empty = true
+sized (part n x d) = cond (leb 32 n) true (fits [] (8 * n) x) && sized d
+sized (slice r x n d) = sized d
+sized (fill n d) = sized d
+
+abbrev behind : ℕ → ℕ → Data → Option (List Exp)
+behind n m (part k a d) = cond (eqb k 4 && is a (num n)) (elim (words_of m d) [ none ↦ none | some r ↦ cond (sized r.1) (some r.0) none ]) none
+behind n m _ = none
+
+-- The first so many words with which this function is called, if it is.
+abbrev pub asks : ℕ → ℕ → SRequest → Option (List Exp)
+asks n m q = cond (eqb q.kind 241 && ltb n (2 ^ 32)) (behind n m q.input) none
+
+pub when-is : {A : Type 0} → (t : Bool) → {o : Option A} → {x : A} → cond t o none ≡ some x → (t ≡ true) × (o ≡ some x)
+when-is true h = (refl, h)
+when-is false h = absurd (grind_qf h)
+
+pow-bytes : (n : ℕ) → 256 ^ n ≡ 2 ^ (8 * n)
+pow-bytes zero = refl
+pow-bytes (suc n) = omega (pow-bytes n, pow-suc 256 n, pow-add 2 8 (8 * n), ap (λ t. 2 ^ t) {x = 8 * suc n} {y = 8 + 8 * n} omega)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  -- Bytes behind others.
+  behind-is : (d : Data) → (acc : ℕ) → total G d acc ≡ acc * 256 ^ width G d + total G d 0
+  behind-is empty acc = omega
+  behind-is (part n x d) acc = more (behind-is d) n (eval G x) acc
+    where
+      more : ((acc : ℕ) → total G d acc ≡ acc * 256 ^ width G d + total G d 0) → (n v acc : ℕ) → total G d (acc * 256 ^ n + v) ≡ acc * 256 ^ (n + width G d) + total G d (0 * 256 ^ n + v)
+      more h n v acc = let p : ℕ = 256 ^ width G d in let q : ℕ = 256 ^ n in
+        let e : (acc * q + v) * p ≡ acc * (q * p) + v * p = grind in let z : (0 * q + v) * p ≡ v * p = grind in
+        omega (h (acc * q + v), h (0 * q + v), e, z, ap (λ t. acc * t) (pow-add 256 n (width G d)))
+  behind-is (slice r x n d) acc = more (behind-is d) (eval G n) (fetch (eval G n) (bytes_from G r) (eval G x)) acc
+    where
+      more : ((acc : ℕ) → total G d acc ≡ acc * 256 ^ width G d + total G d 0) → (n v acc : ℕ) → total G d (acc * 256 ^ n + v) ≡ acc * 256 ^ (n + width G d) + total G d (0 * 256 ^ n + v)
+      more h n v acc = let p : ℕ = 256 ^ width G d in let q : ℕ = 256 ^ n in
+        let e : (acc * q + v) * p ≡ acc * (q * p) + v * p = grind in let z : (0 * q + v) * p ≡ v * p = grind in
+        omega (h (acc * q + v), h (0 * q + v), e, z, ap (λ t. acc * t) (pow-add 256 n (width G d)))
+  behind-is (fill n d) acc = more (behind-is d) (gap (eval G n)) acc
+    where
+      more : ((acc : ℕ) → total G d acc ≡ acc * 256 ^ width G d + total G d 0) → (n acc : ℕ) → total G d (acc * 256 ^ n) ≡ acc * 256 ^ (n + width G d) + total G d (0 * 256 ^ n)
+      more h n acc = let p : ℕ = 256 ^ width G d in let q : ℕ = 256 ^ n in
+        let e : (acc * q) * p ≡ acc * (q * p) = grind in let z : (0 * q) * p ≡ 0 = grind in
+        omega (h (acc * q), h (0 * q), e, z, ap (λ t. acc * t) (pow-add 256 n (width G d)))
+
+  -- And how much they come to at most.
+  put-small : (d : Data) → (n v : ℕ) → v < 256 ^ n → total G d 0 < 256 ^ width G d → total G d (0 * 256 ^ n + v) < 256 ^ (n + width G d)
+  put-small d n v l m = let p : ℕ = 256 ^ width G d in let q : ℕ = 256 ^ n in let r : ℕ = q - 1 - v in
+    let e : (v + r + 1) * p ≡ v * p + r * p + p = grind in let z : (0 * q + v) * p ≡ v * p = grind in
+    omega (behind-is d (0 * q + v), z, e, ap (λ t. t * p) {x = v + r + 1} {y = q} (omega l), pow-add 256 n (width G d), m)
+  small-is : (d : Data) → sized d ≡ true → total G d 0 < 256 ^ width G d
+  small-is empty h = omega
+  small-is (part n x d) h = let u : _ = both_true _ _ h in put-small d n (eval G x) (go (either_true _ _ (u.0))) (small-is d (u.1))
+    where
+      go : (leb 32 n ≡ true) ⊎ (fits [] (8 * n) x ≡ true) → eval G x < 256 ^ n
+      go (inl l) = omega (eval-small G fair x, pow-le-pow_right {n = 256} omega {i = 32} {j = n} ((leb-eq-true_iff 32 n).0 l))
+      go (inr f) = omega (fits-is G fair [] tt (8 * n) x f, pow-bytes n)
+  small-is (slice r x n d) h = put-small d (eval G n) _ (fetch-small (eval G n) (bytes_from G r) (eval G x) (source-small G fair r)) (small-is d h)
+  small-is (fill n d) h = subst (λ t. total G d t < 256 ^ (gap (eval G n) + width G d)) {x = 0 * 256 ^ gap (eval G n) + 0} {y = 0 * 256 ^ gap (eval G n)} omega
+    (put-small d (gap (eval G n)) 0 (one-le-pow (gap (eval G n)) 256 omega) (small-is d h))
+
+  words_of-is : (n : ℕ) → (d : Data) → (xs : List Exp) → (e : Data) → words_of n d ≡ some (xs, e) → (width G d ≡ 32 * many (evals G xs) + width G e) × ((acc : ℕ) → total G d acc ≡ total G e (laid acc (evals G xs)))
+  words_of-is zero d xs e h = subst (λ (r : List Exp × Data). (width G d ≡ 32 * many (evals G r.0) + width G r.1) × ((acc : ℕ) → total G d acc ≡ total G r.1 (laid acc (evals G r.0)))) (some-same h) (omega, λ acc. refl)
+  words_of-is (suc n) (part k x d) xs e h = let u : _ = when-is (eqb k 32) h in let v : _ = some-if (words_of n d) (u.1) in let r : _ = words_of-is n d (v.0.0) (v.0.1) (v.1.0) in let q : k ≡ 32 = (eqb-eq-true_iff k 32).0 (u.0) in
+    subst (λ (r : List Exp × Data). (k + width G d ≡ 32 * many (evals G r.0) + width G r.1) × ((acc : ℕ) → total G d (acc * 256 ^ k + eval G x) ≡ total G r.1 (laid acc (evals G r.0)))) (some-same (v.1.1))
+      (omega (q, r.0), λ acc. r.1 (acc * 256 ^ k + eval G x) ∙ ap (λ i. total G (v.0.1) (laid (acc * 256 ^ i + eval G x) (evals G (v.0.0)))) q)
+  words_of-is (suc n) empty xs e h = absurd (grind_qf h)
+  words_of-is (suc n) (slice _ _ _ _) xs e h = absurd (grind_qf h)
+  words_of-is (suc n) (fill _ _) xs e h = absurd (grind_qf h)
+
+  -- What `asks` finds is asked.
+  pub asks-is : (n m : ℕ) → (q : SRequest) → (xs : List Exp) → asks n m q ≡ some xs → Asks (request_of G q) n (evals G xs)
+  asks-is n m q xs h = let u : _ = when-is (eqb q.kind 241 && ltb n (2 ^ 32)) h in let v : _ = both_true _ _ (u.0) in
+      go ((eqb-eq-true_iff _ _).0 (v.0)) q.input refl ((ltb-eq-true_iff _ _).0 (v.1)) (u.1)
+    where
+      nothing : (a b : ℕ) → {c : ℕ} → b ≡ c → 0 * a + b ≡ c
+      nothing a b e = grind
+      go : q.kind ≡ 241 → (d : Data) → d ≡ q.input → n < 2 ^ 32 → behind n m d ≡ some xs → Asks (request_of G q) n (evals G xs)
+      go kind241 empty e l h = absurd (grind_qf h)
+      go kind241 (slice _ _ _ _) e l h = absurd (grind_qf h)
+      go kind241 (fill _ _) e l h = absurd (grind_qf h)
+      go kind241 (part k a d) e l h = let u : _ = when-is (eqb k 4 && is a (num n)) h in let v : _ = both_true _ _ (u.0) in let w : _ = some-if (words_of m d) (u.1) in let z : _ = when-is (sized (w.0.1)) (w.1.1) in
+        let r : _ = words_of-is m d (w.0.0) (w.0.1) (w.1.0) in let k4 : k ≡ 4 = (eqb-eq-true_iff k 4).0 (v.0) in
+        let an : eval G a ≡ n = ap (eval G) (is-is a (num n) (v.1)) ∙ mod-eq_of_lt {n = n} {m = W} (omega l) in
+        subst (λ xs. Asks (request_of G q) n (evals G xs)) (some-same (z.1)) (record {
+          kind = kind241;
+          after = width G (w.0.1);
+          others = total G (w.0.1) 0;
+          size = ap (width G) (sym e) ∙ omega (k4, r.0);
+          input = ap (λ d. total G d 0) (sym e) ∙ r.1 (0 * 256 ^ k + eval G a) ∙ ap (λ i. total G (w.0.1) (laid i (evals G (w.0.0)))) {x = 0 * 256 ^ k + eval G a} {y = n} (nothing (256 ^ k) (eval G a) an) ∙ behind-is (w.0.1) (laid n (evals G (w.0.0)));
+          few = small-is (w.0.1) (z.0) })
+
+  -- The same if it doesn't matter with which words.
+  pub asks-plain : (n : ℕ) → (q : SRequest) → (xs : List Exp) → asks n 0 q ≡ some xs → Asks (request_of G q) n []
+  asks-plain n q xs h = subst (λ xs. Asks (request_of G q) n (evals G xs)) (none-first q.input ((when-is (eqb q.kind 241 && ltb n (2 ^ 32)) h).1)) (asks-is n 0 q xs h)
+    where
+      none-first : (d : Data) → behind n 0 d ≡ some xs → xs ≡ []
+      none-first empty h = absurd (grind_qf h)
+      none-first (slice _ _ _ _) h = absurd (grind_qf h)
+      none-first (fill _ _) h = absurd (grind_qf h)
+      none-first (part k a d) h = let u : _ = when-is (eqb k 4 && is a (num n)) h in sym (some-same ((when-is (sized d) (u.1)).1))

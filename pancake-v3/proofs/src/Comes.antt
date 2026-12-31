@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- How the pool sees to it that it's paid: it asks a token what it has, tells the caller what is due, and asks again.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌%◌, ◌^◌, ◌≤◌
+from lifter.Cases use Step, Went
+from lifter.Facts use chain_of, request_of, written
+from lifter.History use Made, Past, lookup, lookup-is
+from lifter.Places use Facts, Known, both_true
+from lifter.Rule use seen, seen-is
+from lifter.Sums use is, is-is, or, or-is
+from lifter.Terms use Exp, Fair, Scene, atom, chain_at, duo, eval, eval-small, got, num, reply
+from lifter.Walk use SChain, SRequest
+from lifter.World use Chain, Outside, fetch
+from loops use SELF
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from package.proofs.Sent use Asks, Has, Same, answered, answered-is, asks, asks-is
+from package.proofs.Slots use Tells, is_some, is_some-is, known_self, not_above, nought, nought-is, self-is
+
+-- That at least so much of a token came in between u and v, by what the token itself says then. If it is 0, nothing is
+-- asked.
+abbrev pub Came : {Rest : Type 0} → Outside Rest → (token self a : ℕ) → Chain Rest → Chain Rest → Type 0
+Came O token self a u v = (a ≡ 0) ⊎ ((had : ℕ) × ((has : ℕ) × ((Has O token self had u.storage u × Has O token self has v.storage v) × (had + a ≤ has))))
+
+-- Whether nothing was stored since the answers were so many.
+abbrev pub at_rest : ℕ → SChain → Bool
+at_rest n s = eqb s.epoch n && elim s.stored [ [] ↦ true | ◌∷◌ w ws ↦ false ]
+
+abbrev asked_with : Facts → List Step → Exp → ℕ → ℕ → SRequest → SChain → Bool
+asked_with f p token n i q t = at_rest n t && (asks f q token SELF && answered p i)
+
+abbrev covered : List Step → Exp → Past → Past → Bool
+covered p a had has = seen (duo 16 (duo 1 (reply had.number 0) a) (reply had.number 0)) false p && seen (duo 17 (duo 1 (reply had.number 0) a) (reply has.number 0)) false p
+abbrev asked_twice : Facts → List Step → Exp → Exp → ℕ → ℕ → Bool
+asked_twice f p token a n m = is_some (λ had. is_some (covered p a had) (lookup (asked_with f p token m) p)) (lookup (asked_with f p token n) p)
+-- Whether so much came in between the time when the answers were n and when they were m.
+abbrev pub came : Facts → List Step → Exp → Exp → ℕ → ℕ → Bool
+came f p token a n m = or (nought f a) (known_self p && asked_twice f p token a n m)
+
+-- The call that told the caller, which was the last one that could change anything, when the answers were n.
+abbrev pub told_at : List Step → ℕ → ℕ → ℕ → SRequest → SChain → Bool
+told_at p n m i q t = (eqb m (suc i) && at_rest n t) && ((eqb q.kind 241 && is q.target (atom 0)) && (is q.value (num 0) && seen (got i) true p))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (all : List Step) (whole : Went G all) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  pub at_rest-is : (n : ℕ) → (s : SChain) → at_rest n s ≡ true → ((chain_of G s).rest ≡ (chain_at G n).rest) × ((x : ℕ) → (chain_of G s).storage x ≡ (chain_at G n).storage x)
+  at_rest-is n s h = let u : _ = both_true _ _ h in let e : s.epoch ≡ n = (eqb-eq-true_iff s.epoch n).0 (u.0) in
+    (ap (λ n. (chain_at G n).rest) e, λ x. none s.stored (u.1) x ∙ ap (λ n. (chain_at G n).storage x) e)
+    where
+      none : (ws : List (Exp × Exp)) → elim ws [ [] ↦ true | ◌∷◌ w ws ↦ false ] ≡ true → (x : ℕ) → written G (chain_at G s.epoch).storage ws x ≡ (chain_at G s.epoch).storage x
+      none [] h x = refl
+      none (w ∷ ws) h x = absurd (grind_qf h)
+
+  pub at_rest-same : (n : ℕ) → (s : SChain) → at_rest n s ≡ true → Same (chain_of G s).storage (chain_at G n).storage
+  at_rest-same n s h x away = (at_rest-is n s h).1 x
+
+  asked_with-is : known_self all ≡ true → (token : Exp) → (n : ℕ) → (h : Past) → asked_with f all token n h.number h.asks h.before ≡ true → Made G h →
+    Has G.outside (va token) G.call.self (va (reply h.number 0)) (chain_at G n).storage (chain_at G n)
+  asked_with-is me token n h k made =
+    let u : _ = both_true _ _ k in let v : _ = both_true _ _ (u.1) in let s : _ = answered-is G fair f kn all whole h.number (v.1) in
+    (request_of G h.asks, (chain_of G h.before, (((at_rest-is n h.before (u.0)).0, at_rest-same n h.before (u.0)), (subst (Asks (request_of G h.asks) (va token)) (self-is G fair f kn all whole me) (asks-is G fair f kn h.asks token SELF (v.0)),
+      (subst (λ a. a.result ≡ 0 → ⊥) made (s.0), (subst (λ a. 32 ≤ a.size) made (s.1), ap (λ a. fetch 32 a.bytes 0) made))))))
+
+  pub came-is : (token a : Exp) → (n m : ℕ) → came f all token a n m ≡ true → Came G.outside (va token) G.call.self (va a) (chain_at G n) (chain_at G m)
+  came-is token a n m h = or-is (nought f a) (known_self all && asked_twice f all token a n m) (λ q. inl (nought-is G fair f kn a q)) (λ q. inr (both q)) h
+    where
+      both : (known_self all && asked_twice f all token a n m) ≡ true →
+        (had : ℕ) × ((has : ℕ) × ((Has G.outside (va token) G.call.self had (chain_at G n).storage (chain_at G n) × Has G.outside (va token) G.call.self has (chain_at G m).storage (chain_at G m)) × (had + va a ≤ has)))
+      both q =
+        let u : _ = both_true _ _ q in let x : _ = is_some-is (λ had. is_some (covered all a had) (lookup (asked_with f all token m) all)) (lookup (asked_with f all token n) all) (u.1) in
+        let y : _ = is_some-is (covered all a x.0) (lookup (asked_with f all token m) all) (x.1.1) in
+        let lx : _ = lookup-is G (asked_with f all token n) all x.0 (x.1.0) whole in let ly : _ = lookup-is G (asked_with f all token m) all y.0 (y.1.0) whole in
+        let c : _ = both_true _ _ (y.1.1) in let A : Exp = reply x.0.number 0 in let B : Exp = reply y.0.number 0 in
+        (va A, (va B, ((asked_with-is (u.0) token n x.0 (lx.0) (lx.1), asked_with-is (u.0) token m y.0 (ly.0) (ly.1)),
+          not_above (va A) (va a) (va B) (eval-small G fair A) (eval-small G fair a) (seen-is G (duo 16 (duo 1 A a) A) false all (c.0) whole) (seen-is G (duo 17 (duo 1 A a) B) false all (c.1) whole))))
+
+  pub told_at-is : (n m : ℕ) → (h : Past) → lookup (told_at all n m) all ≡ some h → Tells G.outside G.call.caller (chain_at G n).storage (chain_at G n) (chain_at G m)
+  told_at-is n m h l = let k : _ = lookup-is G (told_at all n m) all h l whole in let u : _ = both_true _ _ (k.0) in let a : _ = both_true _ _ (u.0) in let v : _ = both_true _ _ (u.1) in
+    let x : _ = both_true _ _ (v.0) in let y : _ = both_true _ _ (v.1) in
+    (request_of G h.asks, (chain_of G h.before, (((at_rest-is n h.before (a.1)).0, at_rest-same n h.before (a.1)),
+      (((eqb-eq-true_iff h.asks.kind 241).0 (x.0), ap (λ e. va e % 2 ^ 160) (is-is h.asks.target (atom 0) (x.1)) ∙ mod-eq_of_lt fair.caller),
+        (ap va (is-is h.asks.value (num 0) (y.0)), (subst (λ a. a.result ≡ 0 → ⊥) (k.1) (seen-is G (got h.number) true all (y.1) whole),
+          ap (chain_at G) ((eqb-eq-true_iff m (suc h.number)).0 (a.0)) ∙ ap (λ a. a.chain) (k.1)))))))

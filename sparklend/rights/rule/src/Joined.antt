@@ -1,0 +1,343 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A contract and its libraries together. The contract runs a library's code by a DELEGATECALL, in its own storage. What the library
+-- may do is listed in words of the library's input. What these words are, the contract's own list says. So the library's rights can
+-- be said in words of the contract's own call, and then a call of the whole does nothing but what is listed for it.
+from Prim.Native.Nat use ℕ, suc, ◌*◌, ◌+◌, ◌%◌, ◌^◌, ◌<◌
+from lifter.Entries use some-if, some-same
+from lifter.Kept use Among, calls_to
+from lifter.Machine use Code, at, ended, nth, run
+from lifter.Places use both_true
+from lifter.Terms use Ordinary, Words
+from lifter.World use Call, Chain, Ending, Outside, Request, W, begun, evm, fetch, gives_back
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+
+from rights.Inside use Runs_as, inside
+from rights.Rights use All_given, Asks_as, Base, Given, Goes, Goes_so, How, Is_base, Is_given, Kept_by, Name, Numbers, Request_as, Rightful_request, Rightful_write, Rights, Writes_at, address, anyhow, anything, caller, entry_of, entry_of_any, entry_under, falls, held_at, lowered_by, more, named, number, place, points_to, rises, says, signed_by, within, word
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a request's word at this place in the input is, if the list says so. The first is behind the selector.
+abbrev word_from : List Given → ℕ → ℕ → Option Given
+word_from [] o i = none
+word_from (g ∷ gs) o i = cond (eqb o i) (some g) (word_from gs (o + 32) i)
+abbrev pub given_at : List Given → ℕ → Option Given
+given_at gs i = cond (ltb i W) (word_from gs 4 i) none
+
+-- A name's low 160 bits.
+abbrev low_name : Name → Name
+low_name (word i) = address i
+low_name (number n) = number (n % 2 ^ 160)
+low_name n = n
+abbrev as_name : Option Given → Option Name
+as_name (some (says n)) = some n
+as_name _ = none
+abbrev as_low : Option Given → Option Name
+as_low (some (says n)) = some (low_name n)
+as_low _ = none
+abbrev as_base : Option Given → Option Base
+as_base (some (says n)) = some (place n)
+as_base (some (points_to b)) = some b
+as_base _ = none
+abbrev into : List Given → ℕ → Option Given → Option Name
+into gs j (some (says (number o))) = as_low (given_at gs ((j % W + o % W) % W))
+into gs j _ = none
+
+-- A name, a place, and so on of the library's list, in words of the one who runs it.
+abbrev pub our_name : List Given → Name → Option Name
+our_name gs caller = some caller
+our_name gs (number n) = some (number n)
+our_name gs (word i) = as_name (given_at gs i)
+our_name gs (address i) = as_low (given_at gs i)
+our_name gs (within i j) = into gs j (given_at gs i)
+abbrev pub our_base : List Given → Base → Option Base
+our_base gs (place (word i)) = as_base (given_at gs i)
+our_base gs (place n) = elim (our_name gs n) [ none ↦ none | some m ↦ some (place m) ]
+our_base gs (entry_of m a) = elim (our_name gs m) [ none ↦ none | some n ↦ elim (our_name gs a) [ none ↦ none | some b ↦ some (entry_of n b) ] ]
+our_base gs (entry_of_any m) = elim (our_name gs m) [ none ↦ none | some n ↦ some (entry_of_any n) ]
+our_base gs (entry_under m a b) = elim (our_name gs m) [ none ↦ none | some n ↦ elim (our_name gs a) [ none ↦ none | some c ↦ elim (our_name gs b) [ none ↦ none | some d ↦ some (entry_under n c d) ] ] ]
+-- What a library's list says of a signature isn't said again here.
+abbrev pub our_how : List Given → How → Option How
+our_how gs (lowered_by n) = elim (our_name gs n) [ none ↦ none | some m ↦ some (lowered_by m) ]
+our_how gs (signed_by n ws) = none
+our_how gs h = some h
+abbrev pub our_given : List Given → Given → Option Given
+our_given gs (says n) = elim (our_name gs n) [ none ↦ none | some m ↦ some (says m) ]
+our_given gs (points_to b) = elim (our_base gs b) [ none ↦ none | some c ↦ some (points_to c) ]
+our_given gs (held_at b j) = elim (our_base gs b) [ none ↦ none | some c ↦ some (held_at c j) ]
+our_given gs anything = some anything
+abbrev pub our_givens : List Given → List Given → Option (List Given)
+our_givens gs [] = some []
+our_givens gs (h ∷ hs) = elim (our_given gs h) [ none ↦ none | some k ↦ elim (our_givens gs hs) [ none ↦ none | some ks ↦ some (k ∷ ks) ] ]
+abbrev pub our_writes : List Given → List Writes_at → Option (List Writes_at)
+our_writes gs [] = some []
+our_writes gs (p ∷ ps) = elim (our_base gs p.base) [ none ↦ none | some b ↦ elim (our_how gs p.how) [ none ↦ none | some h ↦ elim (our_writes gs ps) [ none ↦ none
+  | some qs ↦ some (record { base = b; behind = p.behind; how = h } ∷ qs) ] ] ]
+abbrev pub our_requests : List Given → List Request_as → Option (List Request_as)
+our_requests gs [] = some []
+our_requests gs (a ∷ rs) = elim (our_given gs a.to) [ none ↦ none | some t ↦ elim (our_givens gs a.words) [ none ↦ none | some ws ↦ elim (our_requests gs rs) [ none ↦ none
+  | some qs ↦ some (record { kind = a.kind; to = t; function = a.function; words = ws } ∷ qs) ] ] ]
+
+-- What is so of the library's run, with the call `D` that it sees, is so of the contract's own call `C`.
+mod _ {Rest : Type 0} (O : Outside Rest) (C D : Call) (who : C.caller < 2 ^ 160) (same : D.caller ≡ C.caller) (Come Later : Chain Rest → Type 0) (then_on : (e : Chain Rest) → Later e → Come e)
+    (gs : List Given) (reads : (i : ℕ) → (g : Given) → given_at gs i ≡ some g → Is_given O C Come g (fetch 32 D.input (i % W))) where
+  low_name-is : (n : Name) → named C n % 2 ^ 160 ≡ named C (low_name n)
+  low_name-is caller = mod-eq_of_lt who
+  low_name-is (number n) = omega
+  low_name-is (word i) = refl
+  low_name-is (address i) = omega
+  low_name-is (within i j) = omega
+
+  as_name-is : (i : ℕ) → (m : Name) → (o : Option Given) → given_at gs i ≡ o → as_name o ≡ some m → fetch 32 D.input (i % W) ≡ named C m
+  as_name-is i m (some (says n)) q h = reads i (says n) q ∙ ap (named C) (some-same h)
+  as_name-is i m (some (points_to _)) q h = absurd (grind_qf h)
+  as_name-is i m (some (held_at _ _)) q h = absurd (grind_qf h)
+  as_name-is i m (some anything) q h = absurd (grind_qf h)
+  as_name-is i m none q h = absurd (grind_qf h)
+  as_low-is : (i : ℕ) → (m : Name) → (o : Option Given) → given_at gs i ≡ o → as_low o ≡ some m → fetch 32 D.input (i % W) % 2 ^ 160 ≡ named C m
+  as_low-is i m (some (says n)) q h = ap (λ t. t % 2 ^ 160) (reads i (says n) q) ∙ low_name-is n ∙ ap (named C) (some-same h)
+  as_low-is i m (some (points_to _)) q h = absurd (grind_qf h)
+  as_low-is i m (some (held_at _ _)) q h = absurd (grind_qf h)
+  as_low-is i m (some anything) q h = absurd (grind_qf h)
+  as_low-is i m none q h = absurd (grind_qf h)
+
+  into-is : (i j : ℕ) → (m : Name) → (o : Option Given) → given_at gs i ≡ o → into gs j o ≡ some m → named D (within i j) ≡ named C m
+  into-is i j m (some (says (number n))) q h = ap (λ t. fetch 32 D.input ((j % W + t) % W) % 2 ^ 160) (reads i (says (number n)) q)
+    ∙ ap (λ t. fetch 32 D.input t % 2 ^ 160) {x = (j % W + n % W) % W} {y = (j % W + n % W) % W % W} omega ∙ as_low-is ((j % W + n % W) % W) m _ refl h
+  into-is i j m (some (says caller)) q h = absurd (grind_qf h)
+  into-is i j m (some (says (word _))) q h = absurd (grind_qf h)
+  into-is i j m (some (says (address _))) q h = absurd (grind_qf h)
+  into-is i j m (some (says (within _ _))) q h = absurd (grind_qf h)
+  into-is i j m (some (points_to _)) q h = absurd (grind_qf h)
+  into-is i j m (some (held_at _ _)) q h = absurd (grind_qf h)
+  into-is i j m (some anything) q h = absurd (grind_qf h)
+  into-is i j m none q h = absurd (grind_qf h)
+
+  our_name-is : (n m : Name) → our_name gs n ≡ some m → named D n ≡ named C m
+  our_name-is caller m h = same ∙ ap (named C) (some-same h)
+  our_name-is (number n) m h = ap (named C) (some-same h)
+  our_name-is (word i) m h = as_name-is i m _ refl h
+  our_name-is (address i) m h = as_low-is i m _ refl h
+  our_name-is (within i j) m h = into-is i j m _ refl h
+
+  placed : (n : Name) → (b : Base) → (x : ℕ) → elim (our_name gs n) [ none ↦ none | some m ↦ some (place m) ] ≡ some b → x ≡ named D n → Is_base O C b x
+  placed n b x h e = let u : _ = some-if (our_name gs n) h in subst (λ b. Is_base O C b x) (some-same (u.1.1)) (e ∙ our_name-is n (u.0) (u.1.0))
+  as_base-is : (i : ℕ) → (b : Base) → (o : Option Given) → given_at gs i ≡ o → as_base o ≡ some b → Is_base O C b (fetch 32 D.input (i % W))
+  as_base-is i b (some (says n)) q h = subst (λ b. Is_base O C b (fetch 32 D.input (i % W))) (some-same h) (reads i (says n) q)
+  as_base-is i b (some (points_to c)) q h = subst (λ b. Is_base O C b (fetch 32 D.input (i % W))) (some-same h) (reads i (points_to c) q)
+  as_base-is i b (some (held_at _ _)) q h = absurd (grind_qf h)
+  as_base-is i b (some anything) q h = absurd (grind_qf h)
+  as_base-is i b none q h = absurd (grind_qf h)
+
+  our_base-is : (b c : Base) → our_base gs b ≡ some c → (x : ℕ) → Is_base O D b x → Is_base O C c x
+  our_base-is (place (word i)) c h x e = subst (Is_base O C c) (sym e) (as_base-is i c _ refl h)
+  our_base-is (place caller) c h x e = placed caller c x h e
+  our_base-is (place (number n)) c h x e = placed (number n) c x h e
+  our_base-is (place (address i)) c h x e = placed (address i) c x h e
+  our_base-is (place (within i j)) c h x e = placed (within i j) c x h e
+  our_base-is (entry_of m a) c h x e = let u : _ = some-if (our_name gs m) h in let v : _ = some-if (our_name gs a) (u.1.1) in
+    subst (λ c. Is_base O C c x) (some-same (v.1.1)) (e ∙ (λ i. O.hash 64 (our_name-is a (v.0) (v.1.0) i * 256 ^ 32 + our_name-is m (u.0) (u.1.0) i)))
+  our_base-is (entry_of_any m) c h x (a, (l, e)) = let u : _ = some-if (our_name gs m) h in
+    subst (λ c. Is_base O C c x) (some-same (u.1.1)) (a, (l, e ∙ ap (λ t. O.hash 64 (a * 256 ^ 32 + t)) (our_name-is m (u.0) (u.1.0))))
+  our_base-is (entry_under m a b) c h x e = let u : _ = some-if (our_name gs m) h in let v : _ = some-if (our_name gs a) (u.1.1) in let w : _ = some-if (our_name gs b) (v.1.1) in
+    subst (λ c. Is_base O C c x) (some-same (w.1.1)) (e ∙ (λ i. O.hash 64 (our_name-is b (w.0) (w.1.0) i * 256 ^ 32 + O.hash 64 (our_name-is a (v.0) (v.1.0) i * 256 ^ 32 + our_name-is m (u.0) (u.1.0) i))))
+  our_how-is : (h k : How) → our_how gs h ≡ some k → (old new : ℕ) → Goes_so O D h old new → Goes_so O C k old new
+  our_how-is anyhow k h old new e = subst (λ k. Goes_so O C k old new) (some-same h) e
+  our_how-is more k h old new e = subst (λ k. Goes_so O C k old new) (some-same h) e
+  our_how-is rises k h old new e = subst (λ k. Goes_so O C k old new) (some-same h) e
+  our_how-is falls k h old new e = subst (λ k. Goes_so O C k old new) (some-same h) e
+  our_how-is (lowered_by n) k h old new e = let u : _ = some-if (our_name gs n) h in subst (λ k. Goes_so O C k old new) (some-same (u.1.1)) (ap (λ t. new + t) (sym (our_name-is n (u.0) (u.1.0))) ∙ e)
+  our_how-is (signed_by n ws) k h old new e = absurd (grind_qf h)
+
+  our_given-is : (g k : Given) → our_given gs g ≡ some k → (x : ℕ) → Is_given O D Later g x → Is_given O C Come k x
+  our_given-is (says n) k h x e = let u : _ = some-if (our_name gs n) h in subst (λ k. Is_given O C Come k x) (some-same (u.1.1)) (e ∙ our_name-is n (u.0) (u.1.0))
+  our_given-is (points_to b) k h x e = let u : _ = some-if (our_base gs b) h in subst (λ k. Is_given O C Come k x) (some-same (u.1.1)) (our_base-is b (u.0) (u.1.0) x e)
+  our_given-is (held_at b j) k h x (e, (l, (y, (is, q)))) = let u : _ = some-if (our_base gs b) h in
+    subst (λ k. Is_given O C Come k x) (some-same (u.1.1)) (e, (then_on e l, (y, (our_base-is b (u.0) (u.1.0) y is, q))))
+  our_given-is anything k h x e = subst (λ k. Is_given O C Come k x) (some-same h) tt
+  our_givens-is : (hs ks : List Given) → our_givens gs hs ≡ some ks → (xs : List ℕ) → All_given O D Later hs xs → All_given O C Come ks xs
+  our_givens-is [] ks h [] a = subst (λ ks. All_given O C Come ks []) (some-same h) tt
+  our_givens-is (g ∷ hs) ks h (x ∷ xs) a = let u : _ = some-if (our_given gs g) h in let v : _ = some-if (our_givens gs hs) (u.1.1) in
+    subst (λ ks. All_given O C Come ks (x ∷ xs)) (some-same (v.1.1)) (our_given-is g (u.0) (u.1.0) x (a.0), our_givens-is hs (v.0) (v.1.0) xs (a.1))
+  our_givens-is [] ks h (x ∷ xs) a = absurd a
+  our_givens-is (g ∷ hs) ks h [] a = absurd a
+
+  our_writes-is : (ps qs : List Writes_at) → our_writes gs ps ≡ some qs → (key old new : ℕ) → Rightful_write O D ps key old new → Rightful_write O C qs key old new
+  our_writes-is [] qs h key old new w = absurd w
+  our_writes-is (p ∷ ps) qs h key old new w = let u : _ = some-if (our_base gs p.base) h in let t : _ = some-if (our_how gs p.how) (u.1.1) in let v : _ = some-if (our_writes gs ps) (t.1.1) in
+      subst (λ qs. Rightful_write O C qs key old new) (some-same (v.1.1)) (go (u.0) (u.1.0) (t.0) (t.1.0) (v.0) (our_writes-is ps (v.0) (v.1.0) key old new) w)
+    where
+      go : (b : Base) → our_base gs p.base ≡ some b → (k : How) → our_how gs p.how ≡ some k → (qs : List Writes_at) → (Rightful_write O D ps key old new → Rightful_write O C qs key old new) → Rightful_write O D (p ∷ ps) key old new →
+        Rightful_write O C (record { base = b; behind = p.behind; how = k } ∷ qs) key old new
+      go b e k f qs rest (inl ((x, (is, there)), how)) = inl ((x, (our_base-is p.base b e x is, there)), our_how-is p.how k f old new how)
+      go b e k f qs rest (inr w) = inr (rest w)
+
+  our_requests-is : (rs qs : List Request_as) → our_requests gs rs ≡ some qs → (r : Request) → Rightful_request O D Later rs r → Rightful_request O C Come qs r
+  our_requests-is [] qs h r w = absurd w
+  our_requests-is (a ∷ rs) qs h r w = let t : _ = some-if (our_given gs a.to) h in let u : _ = some-if (our_givens gs a.words) (t.1.1) in let v : _ = some-if (our_requests gs rs) (u.1.1) in
+      subst (λ qs. Rightful_request O C Come qs r) (some-same (v.1.1)) (go (t.0) (t.1.0) (u.0) (u.1.0) (v.0) (our_requests-is rs (v.0) (v.1.0) r) w)
+    where
+      go : (t : Given) → our_given gs a.to ≡ some t → (ws : List Given) → our_givens gs a.words ≡ some ws → (qs : List Request_as) → (Rightful_request O D Later rs r → Rightful_request O C Come qs r) →
+        Rightful_request O D Later (a ∷ rs) r → Rightful_request O C Come (record { kind = a.kind; to = t; function = a.function; words = ws } ∷ qs) r
+      go t e ws f qs rest (inl (to, (xs, (asks, all)))) = inl (our_given-is a.to t e r.target to, (xs, (asks, our_givens-is a.words ws f xs all)))
+      go t e ws f qs rest (inr w) = inr (rest w)
+
+-- A library as the contract runs it: where it is, the function, what the contract gives as its first words, of which words the
+-- library's own proof wants to know which numbers they are, and what that proof lists.
+pub record Library : Type 0 where
+  pub target : ℕ
+  pub function : ℕ
+  pub given : List Given
+  pub numbers : List (ℕ × ℕ)
+  pub rights : Rights
+
+abbrev is_number : Option Given → ℕ → Bool
+is_number (some (says (number n))) x = eqb (n % W) (x % W)
+is_number _ x = false
+abbrev pub numbers_given : List Given → List (ℕ × ℕ) → Bool
+numbers_given gs [] = true
+numbers_given gs (q ∷ qs) = is_number (given_at gs q.0) q.1 && numbers_given gs qs
+
+-- What is asked of a library's code: its own rule, as `right-rule` proves it.
+abbrev pub Does_right : {Rest : Type 0} → Outside Rest → (Chain Rest → Chain Rest → Type 0) → Library → Code → Type 0
+Does_right {Rest = Rest} O Fine L code = (D : Call) → Ordinary O D → Among (calls_to L.function) D → Numbers D L.numbers → (d : Chain Rest) → Words d →
+  Kept_by O D L.rights Fine d → (m : ℕ) → (o : Ending Rest) → run (evm O D) code m (at 0 [] (begun O D d)) ≡ ended o → Goes O D Fine d o
+
+-- What a DELEGATECALL does. This is assumed, for the outside world is any here: a call of this kind to the library's address leaves
+-- the storage as it was, or it is a run of the library's code that ends well, with the request's input, the same caller and storage.
+abbrev pub Delegated : {Rest : Type 0} → Outside Rest → Call → ℕ → Code → Type 0
+Delegated {Rest = Rest} O C a code = (r : Request) → r.kind ≡ 244 → r.target ≡ a % W → (d : Chain Rest) → Words d →
+  ((d.storage ≡ (O.calls r d).chain.storage) × (d.rest ≡ (O.calls r d).chain.rest)) ⊎
+  ((D : Call) × (Runs_as O C r D × ((m n b : ℕ) × (run (evm O D) code m (at 0 [] (begun O D d)) ≡ ended (gives_back n b (O.calls r d).chain)))))
+
+-- What the contract itself does: what is listed as its own, and running its libraries.
+abbrev delegation : Library → Request_as
+delegation L = record { kind = 244; to = says (number L.target); function = L.function; words = L.given }
+abbrev delegations : List Library → List Request_as → List Request_as
+delegations [] qs = qs
+delegations (L ∷ Ls) qs = delegation L ∷ delegations Ls qs
+abbrev pub with_libraries : Rights → List Library → Rights
+with_libraries R Ls = record { writes = R.writes; requests = delegations Ls R.requests }
+
+-- What the whole does, in the contract's own words.
+abbrev pub whole : Rights → List Library → Option Rights
+whole R [] = some R
+whole R (L ∷ Ls) = elim (our_writes L.given L.rights.writes) [ none ↦ none | some ws ↦ elim (our_requests L.given L.rights.requests) [ none ↦ none | some qs ↦ elim (whole R Ls) [ none ↦ none
+  | some S ↦ cond (ltb L.function (2 ^ 32) && numbers_given L.given L.numbers) (some (record { writes = ws ++ S.writes; requests = qs ++ S.requests })) none ] ] ]
+
+if-is : {A : Type 0} → (t : Bool) → {x y : A} → cond t (some x) none ≡ some y → (t ≡ true) × (x ≡ y)
+if-is true h = (refl, some-same h)
+if-is false h = absurd (grind_qf h)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  write-left : (ps qs : List Writes_at) → (key old new : ℕ) → Rightful_write O C ps key old new → Rightful_write O C (ps ++ qs) key old new
+  write-left [] qs key old new w = absurd w
+  write-left (p ∷ ps) qs key old new (inl w) = inl w
+  write-left (p ∷ ps) qs key old new (inr w) = inr (write-left ps qs key old new w)
+  write-right : (ps qs : List Writes_at) → (key old new : ℕ) → Rightful_write O C qs key old new → Rightful_write O C (ps ++ qs) key old new
+  write-right [] qs key old new w = w
+  write-right (p ∷ ps) qs key old new w = inr (write-right ps qs key old new w)
+  request-left : (Come : Chain Rest → Type 0) → (ps qs : List Request_as) → (r : Request) → Rightful_request O C Come ps r → Rightful_request O C Come (ps ++ qs) r
+  request-left Come [] qs r w = absurd w
+  request-left Come (p ∷ ps) qs r (inl w) = inl w
+  request-left Come (p ∷ ps) qs r (inr w) = inr (request-left Come ps qs r w)
+  request-right : (Come : Chain Rest → Type 0) → (ps qs : List Request_as) → (r : Request) → Rightful_request O C Come qs r → Rightful_request O C Come (ps ++ qs) r
+  request-right Come [] qs r w = w
+  request-right Come (p ∷ ps) qs r w = inr (request-right Come ps qs r w)
+
+  -- A word that the request was made of, read by its place.
+  givens-at : (Come : Chain Rest → Type 0) → (m : ℕ → ℕ) → (gs : List Given) → (xs : List ℕ) → All_given O C Come gs xs → (o : ℕ) → ((k y : ℕ) → nth k xs ≡ some y → m (o + 32 * k) ≡ y) →
+    (i : ℕ) → (g : Given) → word_from gs o i ≡ some g → Is_given O C Come g (m i)
+  givens-at Come m [] xs a o rd i g h = absurd (grind_qf h)
+  givens-at Come m (g' ∷ gs) [] a o rd i g h = absurd a
+  givens-at Come m (g' ∷ gs) (x ∷ xs) a o rd i g h = go (givens-at Come m gs xs (a.1) (o + 32) (λ k y n. ap m {x = o + 32 + 32 * k} {y = o + 32 * suc k} omega ∙ rd (suc k) y n) i g) (eqb o i) refl h
+    where
+      go : (word_from gs (o + 32) i ≡ some g → Is_given O C Come g (m i)) → (t : Bool) → eqb o i ≡ t → cond t (some g') (word_from gs (o + 32) i) ≡ some g → Is_given O C Come g (m i)
+      go rest true q e = subst (λ g. Is_given O C Come g (m i)) (some-same e) (subst (Is_given O C Come g') (sym (rd 0 x refl) ∙ ap m {x = o + 32 * 0} {y = i} (omega ((eqb-eq-true_iff o i).0 q))) (a.0))
+      go rest false q e = rest e
+
+  mod _ (Fine : Chain Rest → Chain Rest → Type 0) (c : Chain Rest) (who : C.caller < 2 ^ 160) where
+    -- One library: its run from `d` on keeps to the relation, if all that the whole may do keeps to it.
+    by-library : (L : Library) → (code : Code) → Does_right O Fine L code → Delegated O C L.target code → (R : Rights) → Kept_by O C R Fine c →
+      (ws : List Writes_at) → our_writes L.given L.rights.writes ≡ some ws → ((key old new : ℕ) → Rightful_write O C ws key old new → Rightful_write O C R.writes key old new) →
+      (qs : List Request_as) → our_requests L.given L.rights.requests ≡ some qs → ((r : Request) → Rightful_request O C (Fine c) qs r → Rightful_request O C (Fine c) R.requests r) →
+      ltb L.function (2 ^ 32) ≡ true → numbers_given L.given L.numbers ≡ true →
+      (d : Chain Rest) → Words d → Fine c d → (r : Request) → Asks_as O C (Fine c) (delegation L) r → Fine d (O.calls r d).chain
+    by-library L code does runs R kept ws we wsub qs qe qsub short nums d wd now r (to, (xs, (asked, all))) = go (runs r asked.kind to d wd)
+      where
+        Runs_it : Type 0
+        Runs_it = (D : Call) × (Runs_as O C r D × ((m n b : ℕ) × (run (evm O D) code m (at 0 [] (begun O D d)) ≡ ended (gives_back n b (O.calls r d).chain))))
+        go : ((d.storage ≡ (O.calls r d).chain.storage) × (d.rest ≡ (O.calls r d).chain.rest)) ⊎ Runs_it → Fine d (O.calls r d).chain
+        go (inl (s, t)) = kept.beside _ _ s t
+        go (inr (D, (ran, (m, n, b, ends)))) = does D ran.ordinary (u.0) (numbers L.numbers nums) d wd theirs m _ ends
+          where
+            u : Among (calls_to L.function) D × ((k y : ℕ) → nth k xs ≡ some y → fetch 32 D.input (4 + 32 * k) ≡ y)
+            u = inside O C D r ran 244 L.function xs ((ltb-eq-true_iff _ _).0 short) asked
+            reads : (i : ℕ) → (g : Given) → given_at L.given i ≡ some g → Is_given O C (Fine c) g (fetch 32 D.input (i % W))
+            reads i g h = at_i (ltb i W) refl h
+              where
+                at_i : (t : Bool) → ltb i W ≡ t → cond t (word_from L.given 4 i) none ≡ some g → Is_given O C (Fine c) g (fetch 32 D.input (i % W))
+                at_i true q e = subst (λ j. Is_given O C (Fine c) g (fetch 32 D.input j)) (sym (mod-eq_of_lt ((ltb-eq-true_iff i W).0 q))) (givens-at (Fine c) (fetch 32 D.input) L.given xs all 4 (u.1) i g e)
+                at_i false q e = absurd (grind_qf e)
+            numbers : (ns : List (ℕ × ℕ)) → numbers_given L.given ns ≡ true → Numbers D ns
+            numbers [] h = tt
+            numbers (q ∷ ns) h = let v : _ = both_true _ _ h in (one (given_at L.given q.0) refl (v.0), numbers ns (v.1))
+              where
+                one : (o : Option Given) → given_at L.given q.0 ≡ o → is_number o q.1 ≡ true → fetch 32 D.input (q.0 % W) ≡ q.1 % W
+                one (some (says (number n))) e t = reads q.0 (says (number n)) e ∙ (eqb-eq-true_iff _ _).0 t
+                one (some (says caller)) e t = absurd (grind_qf t)
+                one (some (says (word _))) e t = absurd (grind_qf t)
+                one (some (says (address _))) e t = absurd (grind_qf t)
+                one (some (says (within _ _))) e t = absurd (grind_qf t)
+                one (some (points_to _)) e t = absurd (grind_qf t)
+                one (some (held_at _ _)) e t = absurd (grind_qf t)
+                one (some anything) e t = absurd (grind_qf t)
+                one none e t = absurd (grind_qf t)
+            then_on : (e : Chain Rest) → Fine d e → Fine c e
+            then_on e l = kept.both _ _ _ now l
+            theirs : Kept_by O D L.rights Fine d
+            theirs = record { both = kept.both; beside = kept.beside;
+              wrote = λ e l key new w. kept.wrote e (then_on e l) key new (wsub key (e.storage key) new (our_writes-is O C D who ran.caller (Fine c) (Fine d) then_on L.given reads L.rights.writes ws we key (e.storage key) new w));
+              asked = λ e we' l q w. kept.asked e we' (then_on e l) q (qsub q (our_requests-is O C D who ran.caller (Fine c) (Fine d) then_on L.given reads L.rights.requests qs qe q w)) }
+
+    -- For each library, the rule of its code, and that a DELEGATECALL runs that code.
+    abbrev pub All_run : List Library → List Code → Type 0
+    All_run [] codes = Unit
+    All_run (L ∷ Ls) [] = ⊥
+    All_run (L ∷ Ls) (code ∷ codes) = Does_right O Fine L code × (Delegated O C L.target code × All_run Ls codes)
+
+    -- A relation to which all keeps that the whole may do. Then all that the contract does keeps to it, running its libraries too. So
+    -- `right-rule` for the contract's own code says it of the whole.
+    pub joined : (R S : Rights) → (Ls : List Library) → (codes : List Code) → All_run Ls codes → whole R Ls ≡ some S → Kept_by O C S Fine c → Kept_by O C (with_libraries R Ls) Fine c
+    joined R S Ls codes runs is kept = record { both = kept.both; beside = kept.beside;
+        wrote = λ d now key new w. kept.wrote d now key new (own-writes Ls S is key (d.storage key) new w);
+        asked = λ d wd now r w. requests Ls S codes runs is kept d wd now r w }
+      where
+        Parts : Library → List Library → Rights → Type 0
+        Parts L Ls S = (ws : List Writes_at) × ((our_writes L.given L.rights.writes ≡ some ws) × ((qs : List Request_as) × ((our_requests L.given L.rights.requests ≡ some qs) × ((T : Rights) ×
+          ((whole R Ls ≡ some T) × (((ltb L.function (2 ^ 32) ≡ true) × (numbers_given L.given L.numbers ≡ true)) × (record { writes = ws ++ T.writes; requests = qs ++ T.requests } ≡ S)))))))
+        parts : (L : Library) → (Ls : List Library) → (S : Rights) → whole R (L ∷ Ls) ≡ some S → Parts L Ls S
+        parts L Ls S h = let u : _ = some-if (our_writes L.given L.rights.writes) h in let v : _ = some-if (our_requests L.given L.rights.requests) (u.1.1) in let t : _ = some-if (whole R Ls) (v.1.1) in
+          let e : _ = if-is _ (t.1.1) in (u.0, (u.1.0, (v.0, (v.1.0, (t.0, (t.1.0, (both_true _ _ (e.0), e.1)))))))
+        own-writes : (Ls : List Library) → (S : Rights) → whole R Ls ≡ some S → (key old new : ℕ) → Rightful_write O C R.writes key old new → Rightful_write O C S.writes key old new
+        own-writes [] S is key old new w = subst (λ S. Rightful_write O C S.writes key old new) (some-same is) w
+        own-writes (L ∷ Ls) S is key old new w = let p : Parts L Ls S = parts L Ls S is in
+          subst (λ S. Rightful_write O C S.writes key old new) (p.1.1.1.1.1.1.1) (write-right (p.0) (p.1.1.1.1.0.writes) key old new (own-writes Ls (p.1.1.1.1.0) (p.1.1.1.1.1.0) key old new w))
+        requests : (Ls : List Library) → (S : Rights) → (codes : List Code) → All_run Ls codes → whole R Ls ≡ some S → Kept_by O C S Fine c → (d : Chain Rest) → Words d → Fine c d → (r : Request) →
+          Rightful_request O C (Fine c) (delegations Ls R.requests) r → Fine d (O.calls r d).chain
+        requests [] S codes runs is kept d wd now r w = kept.asked d wd now r (subst (λ S. Rightful_request O C (Fine c) S.requests r) (some-same is) w)
+        requests (L ∷ Ls) S [] runs is kept d wd now r w = absurd runs
+        requests (L ∷ Ls) S (code ∷ codes) (does, (runs, rest)) is kept d wd now r w = two (λ T te k a. requests Ls T codes rest te k d wd now r a) (parts L Ls S is) w
+          where
+            two : ((T : Rights) → whole R Ls ≡ some T → Kept_by O C T Fine c → Rightful_request O C (Fine c) (delegations Ls R.requests) r → Fine d (O.calls r d).chain) →
+              Parts L Ls S → Asks_as O C (Fine c) (delegation L) r ⊎ Rightful_request O C (Fine c) (delegations Ls R.requests) r → Fine d (O.calls r d).chain
+            two later (ws, (we, (qs, (qe, (T, (te, ((short, nums), e))))))) (inl a) = by-library L code does runs S kept
+              ws we (λ key old new w. subst (λ S. Rightful_write O C S.writes key old new) e (write-left ws T.writes key old new w))
+              qs qe (λ r w. subst (λ S. Rightful_request O C (Fine c) S.requests r) e (request-left (Fine c) qs T.requests r w)) short nums d wd now r a
+            two later (ws, (we, (qs, (qe, (T, (te, (_, e))))))) (inr a) = later T te
+              (record { both = kept.both; beside = kept.beside;
+                wrote = λ d now key new w. kept.wrote d now key new (subst (λ S. Rightful_write O C S.writes key (d.storage key) new) e (write-right ws T.writes key (d.storage key) new w));
+                asked = λ d wd now r w. kept.asked d wd now r (subst (λ S. Rightful_request O C (Fine c) S.requests r) e (request-right (Fine c) qs T.requests r w)) }) a

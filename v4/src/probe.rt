@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+//! A contract that calls one function of the math, to compare it with the original.
+
+use crate::fail::silent;
+use crate::{fees, full, liquidity, price, step, tick};
+use evm::{Bytes, Env, I256, U256};
+
+fn one(x: U256) -> Bytes {
+    Bytes::of(x)
+}
+
+fn flag(env: &Env, i: u32) -> bool {
+    env.argument(i) != U256::ZERO
+}
+
+fn number(x: u32) -> U256 {
+    U256::from(x as u128)
+}
+
+fn answer(env: &Env) -> Result<Bytes, Bytes> {
+    let (a, b, c, d) = (env.argument(0), env.argument(1), env.argument(2), env.argument(3));
+    let out = match env.selector() {
+        1 => one(full::mul_div(a, b, c)?),
+        2 => one(full::mul_div_up(a, b, c)?),
+        // The original refuses zero, which the pool never asks about.
+        3 | 4 if a == U256::ZERO => return Err(silent()),
+        3 => one(number(full::highest_bit(a))),
+        4 => one(number(full::lowest_bit(a))),
+        5 => one(tick::price_at(I256::of(a).low() as i32)?),
+        6 => one(tick::word_of(tick::tick_at(a)?)),
+        7 => one(price::after_input(a, b.low(), c, d != U256::ZERO)?),
+        8 => one(price::after_output(a, b.low(), c, d != U256::ZERO)?),
+        9 => one(price::amount0(a, b, c.low(), d != U256::ZERO)?),
+        10 => one(price::amount1(a, b, c.low(), d != U256::ZERO)?),
+        11 => one(price::change0(a, b, I256::of(c).low())?.bits()),
+        12 => one(price::change1(a, b, I256::of(c).low())?.bits()),
+        13 => {
+            let s = step::step(a, b, c.low(), I256::of(d), env.argument(4).low() as u32)?;
+            let mut out = Bytes::new(128);
+            out.set_word(0, s.price);
+            out.set_word(32, s.paid);
+            out.set_word(64, s.received);
+            out.set_word(96, s.fee);
+            out
+        }
+        14 => one(step::target(flag(env, 0), b, c)),
+        15 => one(number(fees::together(a.low() as u32, b.low() as u32))),
+        16 => one(U256::from(liquidity::changed(a.low(), I256::of(b).low())?)),
+        _ => return Err(silent()),
+    };
+    Ok(out)
+}
+
+pub fn main(env: &mut Env) -> Result<Bytes, Bytes> {
+    answer(env)
+}

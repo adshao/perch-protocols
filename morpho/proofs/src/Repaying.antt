@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What is paid back.
+from package.proofs.Calls use repay
+from package.proofs.Rules use Right_for_all
+from std.Path use refl
+
+pub repay-right : Right_for_all repay
+unfolding lifter.World.binary lifter.World.unary
+repay-right = (refl, refl)

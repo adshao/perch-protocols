@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The functions that write entries of lists, of roles and of permissions: which slots each may write, and who may call it.
+from Prim.Native.Nat use ℕ
+from lifter.Places use Facts
+from lifter.Terms use Exp, atom, code_at, duo, held, input, num
+from package.proofs.Calls use MANAGER, ROLES, calling, role_of, under
+from package.proofs.Rules use Who, anybody, with_role
+from package.proofs.Shaped use Family, Right_shape, any_of, any_two, first_row, one, row_of
+from package.proofs.Stretch use after
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl
+
+-- OpenZeppelin's set of addresses at the slot k: how many there are, the rows with each, and where each is.
+abbrev pub set_at : Exp → List Family
+set_at k = one k ∷ row_of k ∷ any_of (after 1 k) ∷ []
+
+-- Hashes are taken not to be the same as others by chance: here the set's slot, and these, are none of the rows and entries
+-- that a removal has to do with.
+abbrev pub differ : Exp → Exp → Facts
+differ a b = (duo 20 a b, 0) ∷ (duo 20 b a, 0) ∷ []
+abbrev pub differ_all : List Exp → List Exp → Facts
+differ_all [] ys = []
+differ_all (x ∷ xs) [] = []
+differ_all (x ∷ xs) (y ∷ ys) = differ x y ++ (differ_all (x ∷ []) ys ++ differ_all xs (y ∷ ys))
+abbrev pub last_at : Exp → Exp
+last_at k = duo 1 (first_row k) (duo 3 (held 0 k) (num 1))
+-- The row of `who`, the last row, where `who` is said to be, and where the one in the last row is.
+abbrev pub removing : Exp → Exp → List Exp
+removing k who = duo 1 (first_row k) (duo 3 (held 0 (under who (after 1 k))) (num 1)) ∷ last_at k ∷ under who (after 1 k) ∷ under (duo 28 (num 0) (held 0 (last_at k))) (after 1 k) ∷ []
+
+abbrev pub LIST : Exp
+LIST = under (input (num 4)) (num 11)
+abbrev pub LISTING : Facts
+LISTING = calling 0xfaf50e65 ++ differ_all (LIST ∷ []) (duo 1 (first_row LIST) (held 0 LIST) ∷ removing LIST (input (num 36)))
+pub setWhiteList-right : Right_shape LISTING (set_at LIST) (with_role (role_of MANAGER (atom 0)))
+unfolding lifter.World.binary lifter.World.unary
+setWhiteList-right = (refl, refl)
+
+-- Only the nonce of the signer that the call names, and entries of isAuthorized. It isn't said here that the entry is the
+-- signer's: the answer of the precompile that recovers the signer goes to memory in a way that the tree doesn't follow.
+abbrev pub SIGNING : Facts
+SIGNING = calling 0x8069218f
+pub setAuthorizationWithSig-right : Right_shape SIGNING (one (under (input (num 4)) (num 6)) ∷ any_two (num 5) ∷ []) anybody
+unfolding lifter.World.binary lifter.World.unary
+setAuthorizationWithSig-right = (refl, refl)
+
+-- Who has a role, and OpenZeppelin's list of them.
+abbrev pub MEMBERS : Exp
+MEMBERS = under (input (num 4)) ROLES
+abbrev pub ROLE_SET : Exp
+ROLE_SET = under (input (num 4)) (code_at (num 23158))
+abbrev pub role_slots : List Family
+role_slots = any_of MEMBERS ∷ set_at ROLE_SET
+abbrev pub HAS : Exp
+HAS = under (input (num 36)) MEMBERS
+abbrev pub taking_role : ℕ → Facts
+taking_role s = calling s ++ (differ HAS ROLE_SET ++ differ_all (HAS ∷ ROLE_SET ∷ []) (removing ROLE_SET (input (num 36))))
+-- Whoever has the role that the storage names as the one that gives this role.
+abbrev pub ITS_ADMIN : Who
+ITS_ADMIN = with_role (role_of (under (held 0 (after 1 MEMBERS)) ROLES) (atom 0))
+pub grantRole-right : Right_shape (calling 0x2f2ff15d) role_slots ITS_ADMIN
+unfolding lifter.World.binary lifter.World.unary
+grantRole-right = (refl, refl)
+pub revokeRole-right : Right_shape (taking_role 0xd547741f) role_slots ITS_ADMIN
+unfolding lifter.World.binary lifter.World.unary
+revokeRole-right = (refl, refl)
+pub renounceRole-right : Right_shape (taking_role 0x36568abe) role_slots anybody
+unfolding lifter.World.binary lifter.World.unary
+renounceRole-right = (refl, refl)

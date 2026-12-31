@@ -1,0 +1,308 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- The pair's storage, and checks that several of its functions share.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went
+from lifter.Places use Facts, Known, both_true, by_case, less-not, more-not, numbered
+from lifter.Rule use seen, seen-is
+from lifter.Sums use returns, returns-is
+from lifter.Terms use Exp, Fair, Scene, atom, duo, eval, eval-small, held, input, num, same
+from lifter.World use Call, W, binary, bit, fetch, unary
+from native.Bits use bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and-zero, bit_and_comm, bit_or-div-two-pow, bit_or-mod-two-pow, bit_or-zero, bit_or_comm
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb-eq-false_iff
+from native.Nat use mod-add-div, mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Slot 8 has both reserves, of 112 bits each, and the time of the last change.
+abbrev pub reserve0 : (ℕ → ℕ) → ℕ
+reserve0 s = s 8 % 2 ^ 112
+abbrev pub reserve1 : (ℕ → ℕ) → ℕ
+reserve1 s = s 8 / 2 ^ 112 % 2 ^ 112
+
+-- What is known of a call to the function with this selector.
+abbrev pub calling : ℕ → Facts
+calling s = (duo 28 (num 224) (input (num 0)), s) ∷ (duo 16 (atom 3) (num 4), 0) ∷ []
+
+-- Whether the call is one to the function with this selector.
+abbrev pub To : ℕ → Call → Type 0
+To s C = (4 ≤ C.size) × (fetch 32 C.input 0 / 2 ^ 224 ≡ s)
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  pub calling-is : (s : ℕ) → s < 2 ^ 32 → To s G.call → Known G (calling s)
+  unfolding binary
+  calling-is s l to = (to.1 ∙ sym (mod-eq_of_lt {n = s} {m = W} (omega l)), (ap bit ((ltb-eq-false_iff G.call.size 4).1 (to.0)), tt))
+
+abbrev pub MOST : Exp
+MOST = num (2 ^ 112 - 1)
+abbrev pub OLD0 : Exp
+OLD0 = duo 22 MOST (held 0 (num 8))
+abbrev pub OLD1 : Exp
+OLD1 = duo 22 MOST (duo 28 (num 112) (held 0 (num 8)))
+
+abbrev pub is : Exp → Exp → Bool
+is a b = elim (same a b) [ some _ ↦ true | none ↦ false ]
+
+pub is-is : (a b : Exp) → is a b ≡ true → a ≡ b
+is-is a b h = go (same a b) h
+  where
+    go : (o : Option (a ≡ b)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → a ≡ b
+    go none h = absurd (grind_qf h)
+    go (some p) h = p
+
+-- A new word for slot 8, and its parts. Our compiler puts it together from its three fields, `(t << 224 | y << 112) | x`.
+-- Solidity's writes one field after another into the old word, with a mask for each. So these look for the lowest 112
+-- bits and for the 112 above them, through what doesn't touch them.
+abbrev LOW : ℕ
+LOW = 2 ^ 112
+
+abbrev says : Exp → (ℕ → Bool) → Bool
+says e f = elim (numbered e) [ some q ↦ f (q.0 % W) | none ↦ false ]
+
+-- Which numbers shift a word past the lowest field, or past both.
+abbrev past_one : ℕ → Bool
+past_one k = cond (eqb k 112) true (eqb k 224)
+abbrev mask_low : ℕ → Bool
+mask_low m = eqb (m % LOW) (LOW - 1)
+abbrev mask_middle : ℕ → Bool
+mask_middle m = eqb (m / LOW % LOW) (LOW - 1)
+
+-- That the lowest field is empty.
+abbrev no_low : Exp → Bool
+no_low (duo o a b) = cond (eqb o 27) (says a past_one) (cond (eqb o 23) (no_low a && no_low b) (eqb o 22 && says a (λ m. eqb (m % LOW) 0)))
+no_low e = false
+
+abbrev lowest : Exp → Exp
+lowest (duo o a b) = cond (eqb o 23 && no_low a) (lowest b) (cond (eqb o 23 && no_low b) (lowest a) (cond (eqb o 22 && says a mask_low) (lowest b) (duo o a b)))
+lowest e = e
+
+-- That the field above it is empty.
+abbrev no_middle : List Step → Exp → Bool
+no_middle p (duo o a b) = cond (eqb o 27 && says a (λ k. eqb k 224)) true (cond (eqb o 22 && says a (λ m. eqb (m / LOW % LOW) 0)) true (seen (duo 17 (duo o a b) MOST) false p))
+no_middle p e = seen (duo 17 e MOST) false p
+
+-- Whether something was shifted into that field.
+abbrev has_middle : Exp → Bool
+has_middle (duo o a b) = cond (eqb o 27) (says a (λ k. eqb k 112)) (cond (eqb o 23) (cond (has_middle a) true (has_middle b)) (eqb o 22 && has_middle b))
+has_middle e = false
+abbrev middle : Exp → Exp
+middle (duo o a b) = cond (eqb o 23) (cond (has_middle a) (middle a) (middle b)) (cond (eqb o 22) (middle b) b)
+middle e = e
+abbrev middle_right : List Step → Exp → Bool
+middle_right p (duo o a b) = cond (eqb o 23) (cond (has_middle a) (middle_right p a && no_middle p b) (middle_right p b && no_middle p a))
+  (cond (eqb o 22) (says a mask_middle && middle_right p b) (eqb o 27 && says a (λ k. eqb k 112)))
+middle_right p e = false
+
+abbrev pub new0 : Exp → Exp
+new0 w = lowest w
+abbrev pub new1 : Exp → Exp
+new1 w = middle w
+abbrev pub packs : Exp → List Step → Bool
+packs w p = middle_right p w && (seen (duo 17 (new0 w) MOST) false p && seen (duo 17 (new1 w) MOST) false p)
+
+or-low : (a b : ℕ) → a % LOW ≡ 0 → bit_or a b % LOW ≡ b % LOW
+or-low a b h = bit_or-mod-two-pow 112 a b ∙ ap (λ t. bit_or t (b % LOW)) h ∙ bit_or_comm 0 (b % LOW) ∙ bit_or-zero (b % LOW)
+or-middle : (a b : ℕ) → a / LOW % LOW ≡ 0 → bit_or a b / LOW % LOW ≡ b / LOW % LOW
+or-middle a b h = ap (λ t. t % LOW) (bit_or-div-two-pow 112 a b) ∙ or-low (a / LOW) (b / LOW) h
+and-low : (m b : ℕ) → m % LOW ≡ LOW - 1 → bit_and m b % LOW ≡ b % LOW
+and-low m b h = bit_and-mod-two-pow 112 m b ∙ ap (λ t. bit_and t (b % LOW)) h ∙ bit_and_comm (LOW - 1) (b % LOW) ∙ bit_and-two-pow-sub-one 112 (b % LOW) ∙ twice b
+  where
+    twice : (b : ℕ) → b % LOW % LOW ≡ b % LOW
+    twice b = omega
+and-middle : (m b : ℕ) → m / LOW % LOW ≡ LOW - 1 → bit_and m b / LOW % LOW ≡ b / LOW % LOW
+and-middle m b h = ap (λ t. t % LOW) (bit_and-div-two-pow 112 m b) ∙ and-low (m / LOW) (b / LOW) h
+and-no-low : (m b : ℕ) → m % LOW ≡ 0 → bit_and m b % LOW ≡ 0
+and-no-low m b h = bit_and-mod-two-pow 112 m b ∙ ap (λ t. bit_and t (b % LOW)) h ∙ bit_and_comm 0 (b % LOW) ∙ bit_and-zero (b % LOW)
+and-no-middle : (m b : ℕ) → m / LOW % LOW ≡ 0 → bit_and m b / LOW % LOW ≡ 0
+and-no-middle m b h = ap (λ t. t % LOW) (bit_and-div-two-pow 112 m b) ∙ and-no-low (m / LOW) (b / LOW) h
+
+shift-one : (k y : ℕ) → eqb k 112 ≡ true → (binary 27 k y % LOW ≡ 0) × (binary 27 k y / LOW % LOW ≡ y % LOW)
+unfolding binary
+shift-one k y h = subst (λ k. (binary 27 k y % LOW ≡ 0) × (binary 27 k y / LOW % LOW ≡ y % LOW)) (sym ((eqb-eq-true_iff k 112).0 h)) (here y)
+  where
+    here : (y : ℕ) → (y * 2 ^ 112 % W % LOW ≡ 0) × (y * 2 ^ 112 % W / LOW % LOW ≡ y % LOW)
+    here y = (omega, omega)
+shift-two : (k y : ℕ) → eqb k 224 ≡ true → (binary 27 k y % LOW ≡ 0) × (binary 27 k y / LOW % LOW ≡ 0)
+unfolding binary
+shift-two k y h = subst (λ k. (binary 27 k y % LOW ≡ 0) × (binary 27 k y / LOW % LOW ≡ 0)) (sym ((eqb-eq-true_iff k 224).0 h)) (here y)
+  where
+    here : (y : ℕ) → (y * 2 ^ 224 % W % LOW ≡ 0) × (y * 2 ^ 224 % W / LOW % LOW ≡ 0)
+    here y = (omega, omega)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  pub at-most : (x : Exp) → (n : ℕ) → n < W → eval G (duo 17 x (num n)) ≡ 0 → eval G x ≤ n
+  at-most x n l h = subst (λ t. eval G x ≤ t) (mod-eq_of_lt {n = n} {m = W} l) (more-not (eval G x) (n % W) h)
+
+  mask-is : (x : Exp) → va (duo 22 MOST x) ≡ va x % 2 ^ 112
+  unfolding binary
+  mask-is x = bit_and_comm (2 ^ 112 - 1) (va x) ∙ bit_and-two-pow-sub-one 112 (va x)
+
+  pub old0-is : va OLD0 ≡ reserve0 G.first.storage
+  old0-is = mask-is (held 0 (num 8))
+  pub old1-is : va OLD1 ≡ reserve1 G.first.storage
+  unfolding binary
+  old1-is = mask-is (duo 28 (num 112) (held 0 (num 8)))
+
+  says-is : (e : Exp) → (f : ℕ → Bool) → says e f ≡ true → f (va e) ≡ true
+  says-is e f h = go (numbered e) h
+    where
+      go : (o : Option ((k : ℕ) × (e ≡ num k))) → elim o [ some q ↦ f (q.0 % W) | none ↦ false ] ≡ true → f (va e) ≡ true
+      go none h = absurd (grind_qf h)
+      go (some q) h = subst (λ x. f (va x) ≡ true) (sym (q.1)) h
+
+  -- What an operation gives, from its number.
+  op-is : (o k : ℕ) → (a b : Exp) → eqb o k ≡ true → va (duo o a b) ≡ binary k (va a) (va b)
+  op-is o k a b h = ap (λ t. binary t (va a) (va b)) ((eqb-eq-true_iff o k).0 h)
+
+  equals : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+  equals a b h = (eqb-eq-true_iff a b).0 h
+
+  no_low-is : (e : Exp) → no_low e ≡ true → va e % LOW ≡ 0
+  unfolding binary
+  no_low-is (duo o a b) h = by_case _ (eqb o 27)
+    (λ q. let u : past_one (va a) ≡ true = says-is a past_one (subst (λ t. cond t (says a past_one) B ≡ true) q h) in
+      ap (λ t. t % LOW) (op-is o 27 a b q) ∙ by_case _ (eqb (va a) 112) (λ r. (shift-one (va a) (va b) r).0) (λ r. (shift-two (va a) (va b) (subst (λ t. cond t true (eqb (va a) 224) ≡ true) r u)).0))
+    (λ q. let h : B ≡ true = subst (λ t. cond t (says a past_one) B ≡ true) q h in by_case _ (eqb o 23)
+      (λ r. let u : _ = both_true _ _ (subst (λ t. cond t (no_low a && no_low b) C ≡ true) r h) in
+        ap (λ t. t % LOW) (op-is o 23 a b r) ∙ or-low (va a) (va b) (no_low-is a (u.0)) ∙ no_low-is b (u.1))
+      (λ r. let u : _ = both_true _ _ (subst (λ t. cond t (no_low a && no_low b) C ≡ true) r h) in
+        ap (λ t. t % LOW) (op-is o 22 a b (u.0)) ∙ and-no-low (va a) (va b) (equals _ _ (says-is a (λ m. eqb (m % LOW) 0) (u.1)))))
+    where
+      C : Bool
+      C = eqb o 22 && says a (λ m. eqb (m % LOW) 0)
+      B : Bool
+      B = cond (eqb o 23) (no_low a && no_low b) C
+  no_low-is e h = absurd (grind_qf h)
+
+  lowest-is : (e : Exp) → va e % LOW ≡ va (lowest e) % LOW
+  unfolding binary
+  lowest-is (duo o a b) = by_case _ (eqb o 23 && no_low a)
+    (λ q. let u : _ = both_true _ _ q in ap (λ t. t % LOW) (op-is o 23 a b (u.0)) ∙ or-low (va a) (va b) (no_low-is a (u.1)) ∙ lowest-is b ∙ ap (λ t. va (cond t (lowest b) B) % LOW) (sym q))
+    (λ q. by_case _ (eqb o 23 && no_low b)
+      (λ r. let u : _ = both_true _ _ r in ap (λ t. t % LOW) (op-is o 23 a b (u.0) ∙ bit_or_comm (va a) (va b)) ∙ or-low (va b) (va a) (no_low-is b (u.1)) ∙ lowest-is a
+        ∙ (λ i. va (cond (sym q i) (lowest b) (cond (sym r i) (lowest a) D)) % LOW))
+      (λ r. by_case _ (eqb o 22 && says a mask_low)
+        (λ s. let u : _ = both_true _ _ s in ap (λ t. t % LOW) (op-is o 22 a b (u.0)) ∙ and-low (va a) (va b) (equals _ _ (says-is a mask_low (u.1))) ∙ lowest-is b
+          ∙ (λ i. va (cond (sym q i) (lowest b) (cond (sym r i) (lowest a) (cond (sym s i) (lowest b) (duo o a b)))) % LOW))
+        (λ s. λ i. va (cond (sym q i) (lowest b) (cond (sym r i) (lowest a) (cond (sym s i) (lowest b) (duo o a b)))) % LOW)))
+    where
+      D : Exp
+      D = cond (eqb o 22 && says a mask_low) (lowest b) (duo o a b)
+      B : Exp
+      B = cond (eqb o 23 && no_low b) (lowest a) D
+  lowest-is e = refl
+
+  mod _ (p : List Step) (w : Went G p) where
+    small-no-middle : (e : Exp) → seen (duo 17 e MOST) false p ≡ true → va e / LOW % LOW ≡ 0
+    small-no-middle e h = gone (va e) (at-most e (LOW - 1) omega (seen-is G _ false p h w))
+      where
+        gone : (x : ℕ) → x ≤ LOW - 1 → x / LOW % LOW ≡ 0
+        gone x h = omega h
+
+    no_middle-is : (e : Exp) → no_middle p e ≡ true → va e / LOW % LOW ≡ 0
+    unfolding binary
+    no_middle-is (duo o a b) h = by_case _ (eqb o 27 && says a (λ k. eqb k 224))
+      (λ q. let u : _ = both_true _ _ q in ap (λ t. t / LOW % LOW) (op-is o 27 a b (u.0)) ∙ (shift-two (va a) (va b) (says-is a (λ k. eqb k 224) (u.1))).1)
+      (λ q. let h : cond (eqb o 22 && says a (λ m. eqb (m / LOW % LOW) 0)) true (seen (duo 17 (duo o a b) MOST) false p) ≡ true = subst (λ t. cond t true (cond (eqb o 22 && says a (λ m. eqb (m / LOW % LOW) 0)) true (seen (duo 17 (duo o a b) MOST) false p)) ≡ true) q h in
+        by_case _ (eqb o 22 && says a (λ m. eqb (m / LOW % LOW) 0))
+          (λ r. let u : _ = both_true _ _ r in ap (λ t. t / LOW % LOW) (op-is o 22 a b (u.0)) ∙ and-no-middle (va a) (va b) (equals _ _ (says-is a (λ m. eqb (m / LOW % LOW) 0) (u.1))))
+          (λ r. small-no-middle (duo o a b) (subst (λ t. cond t true (seen (duo 17 (duo o a b) MOST) false p) ≡ true) r h)))
+    no_middle-is e h = small-no-middle e h
+
+    middle-is : (e : Exp) → middle_right p e ≡ true → va e / LOW % LOW ≡ va (middle e) % LOW
+    unfolding binary
+    middle-is (duo o a b) h = by_case _ (eqb o 23)
+      (λ q. ap (λ t. t / LOW % LOW) (op-is o 23 a b q) ∙ ors (middle-is a) (middle-is b) (subst (λ t. cond t A (cond (eqb o 22) B C) ≡ true) q h) ∙ ap (λ t. va (cond t (cond (has_middle a) (middle a) (middle b)) (cond (eqb o 22) (middle b) b)) % LOW) (sym q))
+      (λ q. let h : cond (eqb o 22) B C ≡ true = subst (λ t. cond t A (cond (eqb o 22) B C) ≡ true) q h in
+        by_case _ (eqb o 22)
+          (λ r. let u : _ = both_true _ _ (subst (λ t. cond t B C ≡ true) r h) in
+            ap (λ t. t / LOW % LOW) (op-is o 22 a b r) ∙ and-middle (va a) (va b) (equals _ _ (says-is a mask_middle (u.0))) ∙ middle-is b (u.1)
+              ∙ (λ i. va (cond (sym q i) (cond (has_middle a) (middle a) (middle b)) (cond (sym r i) (middle b) b)) % LOW))
+          (λ r. let u : _ = both_true _ _ (subst (λ t. cond t B C ≡ true) r h) in
+            ap (λ t. t / LOW % LOW) (op-is o 27 a b (u.0)) ∙ (shift-one (va a) (va b) (says-is a (λ k. eqb k 112) (u.1))).1
+              ∙ (λ i. va (cond (sym q i) (cond (has_middle a) (middle a) (middle b)) (cond (sym r i) (middle b) b)) % LOW)))
+      where
+        A : Bool
+        A = cond (has_middle a) (middle_right p a && no_middle p b) (middle_right p b && no_middle p a)
+        B : Bool
+        B = says a mask_middle && middle_right p b
+        C : Bool
+        C = eqb o 27 && says a (λ k. eqb k 112)
+        ors : (middle_right p a ≡ true → va a / LOW % LOW ≡ va (middle a) % LOW) → (middle_right p b ≡ true → va b / LOW % LOW ≡ va (middle b) % LOW) → A ≡ true → bit_or (va a) (va b) / LOW % LOW ≡ va (cond (has_middle a) (middle a) (middle b)) % LOW
+        ors la lb h = by_case _ (has_middle a)
+          (λ q. let u : _ = both_true _ _ (subst (λ t. cond t (middle_right p a && no_middle p b) (middle_right p b && no_middle p a) ≡ true) q h) in
+            ap (λ t. t / LOW % LOW) (bit_or_comm (va a) (va b)) ∙ or-middle (va b) (va a) (no_middle-is b (u.1)) ∙ la (u.0) ∙ ap (λ t. va (cond t (middle a) (middle b)) % LOW) (sym q))
+          (λ q. let u : _ = both_true _ _ (subst (λ t. cond t (middle_right p a && no_middle p b) (middle_right p b && no_middle p a) ≡ true) q h) in
+            or-middle (va a) (va b) (no_middle-is a (u.1)) ∙ lb (u.0) ∙ ap (λ t. va (cond t (middle a) (middle b)) % LOW) (sym q))
+    middle-is e h = absurd (grind_qf h)
+
+  -- The reserves in such a word.
+  pub packs-is : (w : Exp) → (p : List Step) → packs w p ≡ true → Went G p →
+    ((va w % 2 ^ 112 ≡ va (new0 w)) × (va w / 2 ^ 112 % 2 ^ 112 ≡ va (new1 w))) × ((va (new0 w) < 2 ^ 112) × (va (new1 w) < 2 ^ 112))
+  packs-is w p h k =
+    let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in
+    let x : va (new0 w) < 2 ^ 112 = omega (at-most (new0 w) (2 ^ 112 - 1) omega (seen-is G _ false p (b.0) k)) in
+    let y : va (new1 w) < 2 ^ 112 = omega (at-most (new1 w) (2 ^ 112 - 1) omega (seen-is G _ false p (b.1) k)) in
+    ((lowest-is w ∙ mod-eq_of_lt {n = va (new0 w)} {m = 2 ^ 112} x, middle-is p k w (a.0) ∙ mod-eq_of_lt {n = va (new1 w)} {m = 2 ^ 112} y), (x, y))
+
+-- What the pair asks before it adds, subtracts or multiplies, so that the result is right.
+abbrev pub sum_asked : Exp → Exp → Exp
+sum_asked a b = duo 16 (duo 1 a b) a
+abbrev pub sum_right : List Step → Exp → Exp → Bool
+sum_right p a b = seen (sum_asked a b) false p
+-- Solidity's library subtracts first, and then looks whether that gave more.
+abbrev pub rest_right : List Step → Exp → Exp → Bool
+rest_right p a b = cond (seen (duo 17 b a) false p) true (seen (duo 17 (duo 3 a b) a) false p)
+abbrev pub product_right : List Step → Exp → Exp → Bool
+product_right p a b = returns p (duo 2 a b) b a
+
+-- What a product is written as. Solidity's library gives 0 without multiplying, if the second number is 0.
+abbrev pub times : List Step → Exp → Exp → Exp
+times p a b = cond (product_right p a b) (duo 2 a b) (num 0)
+abbrev pub times_right : List Step → Exp → Exp → Bool
+times_right p a b = cond (product_right p a b) true (seen b false p)
+
+sum-lemma : (a b : ℕ) → a < W → b < W → binary 16 (binary 1 a b) a ≡ 0 → binary 1 a b ≡ a + b
+unfolding binary
+sum-lemma a b ha hb h = let l : a ≤ (a + b) % W = less-not _ _ h in omega (l, ha, hb)
+
+rest-lemma : (a b : ℕ) → a < W → b < W → binary 17 b a ≡ 0 → (b ≤ a) × (binary 3 a b ≡ a - b)
+unfolding binary
+rest-lemma a b ha hb h = let l : b ≤ a = more-not _ _ h in (l, omega (l, ha, hb))
+
+less-lemma : (a b : ℕ) → a < W → b < W → binary 17 (binary 3 a b) a ≡ 0 → (b ≤ a) × (binary 3 a b ≡ a - b)
+unfolding binary
+less-lemma a b ha hb h = let l : (a + W - b) % W ≤ a = more-not _ _ h in (omega (l, ha, hb), omega (l, ha, hb))
+
+product-lemma : (a b : ℕ) → (binary 23 (unary 21 b) (binary 20 (binary 4 (binary 2 a b) b) a) ≡ 0 → ⊥) → binary 2 a b ≡ a * b
+unfolding binary unary
+product-lemma a zero h = omega
+product-lemma a (suc b) h = by_case _ (eqb (a * suc b % W / suc b) a)
+  (λ q. let e : a * suc b % W / suc b ≡ a = (eqb-eq-true_iff _ _).0 q in
+    let m : a * suc b % W % suc b + suc b * (a * suc b % W / suc b) ≡ a * suc b % W = mod-add-div (a * suc b % W) (suc b) in
+    let n : suc b * (a * suc b % W / suc b) ≡ suc b * a = ap (λ t. suc b * t) e in
+    let c : suc b * a ≡ a * suc b = grind in
+    let l : a * suc b % W < W = mod-lt _ omega in
+    mod-eq_of_lt {n = a * suc b} {m = W} (omega (m, n, c, l)))
+  (λ q. absurd (h ((λ i. bit_or (bit ((eqb-eq-false_iff (suc b) 0).1 (λ e. absurd (omega e)) i)) (bit (q i))))))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (p : List Step) (w : Went G p) where
+  pub sum-is : (a b : Exp) → sum_right p a b ≡ true → eval G (duo 1 a b) ≡ eval G a + eval G b
+  sum-is a b h = sum-lemma _ _ (eval-small G fair a) (eval-small G fair b) (seen-is G (sum_asked a b) false p h w)
+  pub rest-is : (a b : Exp) → rest_right p a b ≡ true → (eval G b ≤ eval G a) × (eval G (duo 3 a b) ≡ eval G a - eval G b)
+  rest-is a b h = by_case _ (seen (duo 17 b a) false p)
+    (λ q. rest-lemma _ _ (eval-small G fair a) (eval-small G fair b) (seen-is G (duo 17 b a) false p q w))
+    (λ q. less-lemma _ _ (eval-small G fair a) (eval-small G fair b) (seen-is G (duo 17 (duo 3 a b) a) false p (subst (λ t. cond t true (seen (duo 17 (duo 3 a b) a) false p) ≡ true) q h) w))
+  pub product-is : (a b : Exp) → product_right p a b ≡ true → eval G (duo 2 a b) ≡ eval G a * eval G b
+  product-is a b h = product-lemma _ _ (returns-is G fair p w (duo 2 a b) b a h)
+  pub times-is : (a b : Exp) → times_right p a b ≡ true → eval G (times p a b) ≡ eval G a * eval G b
+  times-is a b h = by_case _ (product_right p a b)
+    (λ q. ap (λ t. eval G (cond t (duo 2 a b) (num 0))) q ∙ product-is a b q)
+    (λ q. ap (λ t. eval G (cond t (duo 2 a b) (num 0))) q ∙ nothing (eval G a) (eval G b) (seen-is G b false p (subst (λ t. cond t true (seen b false p) ≡ true) q h) w))
+    where
+      nothing : (x y : ℕ) → y ≡ 0 → 0 % W ≡ x * y
+      nothing x y h = grind h

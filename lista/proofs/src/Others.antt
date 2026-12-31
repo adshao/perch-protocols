@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The functions that touch no market: which slots each may write, and who may call it.
+from lifter.Terms use atom, input, num, reply
+from package.proofs.Books use Book
+from package.proofs.Calls use IMPLEMENTATION, MANAGER, PAUSED, PAUSER, ROLES, calling, role_of, under
+from package.proofs.Rules use Right_for_others, anybody, with_role
+from std.List use [], ◌∷◌
+from std.Path use refl
+
+pub setFeeRecipient-right : Right_for_others (with_role (role_of MANAGER (atom 0))) (calling 0xe74b981b) (num 0 ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setFeeRecipient-right = (refl, refl)
+pub setMinLoanValue-right : Right_for_others (with_role (role_of MANAGER (atom 0))) (calling 0x45b21a55) (num 9 ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setMinLoanValue-right = (refl, refl)
+pub enableIrm-right : Right_for_others (with_role (role_of MANAGER (atom 0))) (calling 0x5a64f51e) (under (input (num 4)) (num 3) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+enableIrm-right = (refl, refl)
+pub enableLltv-right : Right_for_others (with_role (role_of MANAGER (atom 0))) (calling 0x4d98a93b) (under (input (num 4)) (num 4) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+enableLltv-right = (refl, refl)
+pub setVaultBlacklist-right : Right_for_others (with_role (role_of MANAGER (atom 0))) (calling 0x3c39cb81) (under (input (num 4)) (num 14) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setVaultBlacklist-right = (refl, refl)
+pub setFlashLoanTokenBlacklist-right : Right_for_others (with_role (role_of MANAGER (atom 0))) (calling 0x8d493096) (under (input (num 4)) (num 13) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setFlashLoanTokenBlacklist-right = (refl, refl)
+pub setProvider-right : Right_for_others (with_role (role_of MANAGER (atom 0))) (calling 0x26fce440) (under (reply 0 0) (under (input (num 4)) (num 10)) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setProvider-right = (refl, refl)
+pub setMarketBroker-right : Right_for_others (with_role (role_of MANAGER (atom 0))) (calling 0x4d7dd360) (under (input (num 4)) (num 15) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setMarketBroker-right = (refl, refl)
+pub pause-right : Right_for_others (with_role (role_of (under PAUSER ROLES) (atom 0))) (calling 0x8456cb59) (PAUSED ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+pause-right = (refl, refl)
+pub unpause-right : Right_for_others (with_role (role_of MANAGER (atom 0))) (calling 0x3f4ba83a) (PAUSED ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+unpause-right = (refl, refl)
+pub setAuthorization-right : Right_for_others (anybody) (calling 0xeecea000) (under (input (num 4)) (under (atom 0) (num 5)) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setAuthorization-right = (refl, refl)
+pub upgradeToAndCall-right : Right_for_others (with_role (role_of (under (num 0) ROLES) (atom 0))) (calling 0x4f1ef286) (IMPLEMENTATION ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+upgradeToAndCall-right = (refl, refl)
+
+-- A flash loan moves tokens but nothing in the books: what was sent out has come back by the end.
+abbrev pub LENT : Book
+LENT = record { plus = []; minus = []; token = input (num 4); other = num 0; receiver = atom 0 }
+pub flashLoan-right : Right_for_others (anybody) (calling 0xe0232b42) ([]) (LENT ∷ [])
+unfolding lifter.World.binary lifter.World.unary
+flashLoan-right = (refl, refl)

@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT
+//! Why the pool refuses. After `Errors`: every reason is a number, given as text.
+
+use evm::abi::because;
+use evm::{Bytes, Outcome, U256};
+
+pub const CALLER_NOT_POOL_ADMIN: u32 = 1;
+pub const CALLER_NOT_BRIDGE: u32 = 6;
+pub const NOT_CONTRACT: u32 = 9;
+pub const CALLER_NOT_POOL_CONFIGURATOR: u32 = 10;
+pub const CALLER_NOT_ATOKEN: u32 = 11;
+pub const INVALID_ADDRESSES_PROVIDER: u32 = 12;
+pub const INVALID_FLASHLOAN_EXECUTOR_RETURN: u32 = 13;
+pub const RESERVE_ALREADY_ADDED: u32 = 14;
+pub const NO_MORE_RESERVES_ALLOWED: u32 = 15;
+pub const EMODE_CATEGORY_RESERVED: u32 = 16;
+pub const INVALID_AMOUNT: u32 = 26;
+pub const RESERVE_INACTIVE: u32 = 27;
+pub const RESERVE_FROZEN: u32 = 28;
+pub const RESERVE_PAUSED: u32 = 29;
+pub const BORROWING_NOT_ENABLED: u32 = 30;
+pub const STABLE_BORROWING_NOT_ENABLED: u32 = 31;
+pub const NOT_ENOUGH_AVAILABLE_USER_BALANCE: u32 = 32;
+pub const INVALID_INTEREST_RATE_MODE_SELECTED: u32 = 33;
+pub const COLLATERAL_BALANCE_IS_ZERO: u32 = 34;
+pub const HEALTH_FACTOR_LOWER_THAN_LIQUIDATION_THRESHOLD: u32 = 35;
+pub const COLLATERAL_CANNOT_COVER_NEW_BORROW: u32 = 36;
+pub const COLLATERAL_SAME_AS_BORROWING_CURRENCY: u32 = 37;
+pub const AMOUNT_BIGGER_THAN_MAX_LOAN_SIZE_STABLE: u32 = 38;
+pub const NO_DEBT_OF_SELECTED_TYPE: u32 = 39;
+pub const NO_EXPLICIT_AMOUNT_TO_REPAY_ON_BEHALF: u32 = 40;
+pub const NO_OUTSTANDING_STABLE_DEBT: u32 = 41;
+pub const NO_OUTSTANDING_VARIABLE_DEBT: u32 = 42;
+pub const UNDERLYING_BALANCE_ZERO: u32 = 43;
+pub const INTEREST_RATE_REBALANCE_CONDITIONS_NOT_MET: u32 = 44;
+pub const HEALTH_FACTOR_NOT_BELOW_THRESHOLD: u32 = 45;
+pub const COLLATERAL_CANNOT_BE_LIQUIDATED: u32 = 46;
+pub const SPECIFIED_CURRENCY_NOT_BORROWED_BY_USER: u32 = 47;
+pub const INCONSISTENT_FLASHLOAN_PARAMS: u32 = 49;
+pub const BORROW_CAP_EXCEEDED: u32 = 50;
+pub const SUPPLY_CAP_EXCEEDED: u32 = 51;
+pub const UNBACKED_MINT_CAP_EXCEEDED: u32 = 52;
+pub const DEBT_CEILING_EXCEEDED: u32 = 53;
+pub const UNDERLYING_CLAIMABLE_RIGHTS_NOT_ZERO: u32 = 54;
+pub const STABLE_DEBT_NOT_ZERO: u32 = 55;
+pub const VARIABLE_DEBT_SUPPLY_NOT_ZERO: u32 = 56;
+pub const LTV_VALIDATION_FAILED: u32 = 57;
+pub const INCONSISTENT_EMODE_CATEGORY: u32 = 58;
+pub const PRICE_ORACLE_SENTINEL_CHECK_FAILED: u32 = 59;
+pub const ASSET_NOT_BORROWABLE_IN_ISOLATION: u32 = 60;
+pub const RESERVE_ALREADY_INITIALIZED: u32 = 61;
+pub const USER_IN_ISOLATION_MODE_OR_LTV_ZERO: u32 = 62;
+pub const INVALID_RESERVE_INDEX: u32 = 74;
+pub const ZERO_ADDRESS_NOT_VALID: u32 = 77;
+pub const DEBT_CEILING_NOT_ZERO: u32 = 81;
+pub const ASSET_NOT_LISTED: u32 = 82;
+pub const SILOED_BORROWING_VIOLATION: u32 = 89;
+pub const FLASHLOAN_DISABLED: u32 = 91;
+
+/// `Error(string)` with this number's one or two digits.
+pub fn numbered(number: u32) -> Bytes {
+    let (tens, ones) = (number / 10, 48 + number % 10);
+    let (len, digits) = if tens == 0 { (1, 256 * ones) } else { (2, 256 * (48 + tens) + ones) };
+    let mut text = Bytes::new(len);
+    text.set_last(0, U256::from(digits as u128) << 240);
+    because(&text)
+}
+
+pub fn require(so: bool, number: u32) -> Outcome<()> {
+    if so { Ok(()) } else { Err(numbered(number)) }
+}

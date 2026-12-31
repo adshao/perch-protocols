@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Where the pool keeps what it owes on a position.
+from Prim.Native.Nat use ℕ, bit_and, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌
+from lifter.Fields use alike, alike-is
+from lifter.Terms use Exp, Fair, Scene, atom, duo, empty, eval, hashed, num, part
+from lifter.World use Outside, W, binary
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from std.Bool use true
+from std.List use []
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- The slot with what is owed on this account's position between these two ticks: the fourth of the position's, which
+-- are found by a hash of the three.
+abbrev pub owed_at : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → ℕ
+owed_at O who lower upper = (3 + O.hash 64 (O.hash 26 ((who * 2 ^ 24 + lower % 2 ^ 24) * 2 ^ 24 + upper % 2 ^ 24) * W + 7)) % W
+
+-- The caller's, between the ticks that these terms have in their last 24 bits.
+abbrev pub PLAIN : Exp → Exp → Exp
+PLAIN lower upper = duo 1 (num 3) (hashed (part 32 (hashed (part 20 (atom 0) (part 3 (duo 22 (num (2 ^ 24 - 1)) lower) (part 3 (duo 22 (num (2 ^ 24 - 1)) upper) empty)))) (part 32 (num 7) empty)))
+
+-- However a compiler puts it.
+pub owed-is : {Rest : Type 0} → (G : Scene Rest) → Fair G → (e lower upper : Exp) → alike 20 [] e (PLAIN lower upper) ≡ true → eval G e ≡ owed_at G.outside G.call.caller (eval G lower) (eval G upper)
+unfolding binary
+owed-is G fair e lower upper h = alike-is G fair [] tt 20 e (PLAIN lower upper) h ∙ plain (eval G lower) (eval G upper)
+  where
+    who : ℕ
+    who = G.call.caller
+    hash : ℕ → ℕ → ℕ
+    hash = G.outside.hash
+    cut : (x : ℕ) → bit_and (2 ^ 24 - 1) x ≡ x % 2 ^ 24
+    cut x = bit_and_comm (2 ^ 24 - 1) x ∙ bit_and-two-pow-sub-one 24 x
+    outer : (h : ℕ) → (0 * 256 ^ 32 + h) * 256 ^ 32 + 7 ≡ h * W + 7
+    outer h = omega
+    inner : (a l u : ℕ) → ((0 * 256 ^ 20 + a) * 256 ^ 3 + l) * 256 ^ 3 + u ≡ (a * 2 ^ 24 + l) * 2 ^ 24 + u
+    inner a l u = omega
+    plain : (l u : ℕ) → (3 + hash 64 ((0 * 256 ^ 32 + hash 26 (((0 * 256 ^ 20 + who) * 256 ^ 3 + bit_and (2 ^ 24 - 1) l) * 256 ^ 3 + bit_and (2 ^ 24 - 1) u)) * 256 ^ 32 + 7)) % W ≡ owed_at G.outside who l u
+    plain l u = ap (λ h. (3 + hash 64 h) % W) (outer (hash 26 (((0 * 256 ^ 20 + who) * 256 ^ 3 + bit_and (2 ^ 24 - 1) l) * 256 ^ 3 + bit_and (2 ^ 24 - 1) u)))
+      ∙ ap (λ h. (3 + hash 64 (hash 26 h * W + 7)) % W) (inner who (bit_and (2 ^ 24 - 1) l) (bit_and (2 ^ 24 - 1) u))
+      ∙ (λ i. (3 + hash 64 (hash 26 ((who * 2 ^ 24 + cut l i) * 2 ^ 24 + cut u i) * W + 7)) % W)

@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MIT
+//! Selling the collateral of those who owe too much, and categories. After `LiquidationLogic` and `EModeLogic`.
+
+use crate::abi::events;
+use crate::account::{Measure, account};
+use crate::borrowing::{debts, less_isolated};
+use crate::checks::check_health;
+use crate::contract::{State, measure};
+use crate::i_deposit_token;
+use crate::i_oracle;
+use crate::i_sentinel;
+use crate::i_stable_token;
+use crate::i_token;
+use crate::i_variable_token;
+use crate::math::{WAD, percent_div, percent_mul, ray_div, ray_mul, unit};
+use crate::refusal::*;
+use crate::reserve::{Cache, Terms, open, set_rates};
+use crate::supplying::{start, stop};
+use crate::tokens;
+use crate::user::{is_borrowing, is_collateral, set_borrowing};
+use evm::{Address, Env, Outcome, U256};
+
+/// Below this health, all of a debt can be paid instead of half of it, and nothing has to wait for the oracle.
+const BAD_HEALTH: U256 = U256::from(950_000_000_000_000_000);
+
+#[derive(Drop)]
+pub struct Liquidation {
+    pub collateral: Address,
+    pub debt: Address,
+    pub user: Address,
+    /// The most of the debt that the caller pays.
+    pub amount: U256,
+    /// Whether the caller takes the deposit as it is, instead of the asset.
+    pub keeps_tokens: bool,
+    pub by: Measure,
+    pub sentinel: Address,
+}
+
+/// What a liquidation moves.
+#[derive(Drop)]
+struct Sale {
+    collateral: U256,
+    debt: U256,
+    /// The treasury's part, on top of the collateral.
+    fee: U256,
+}
+
+pub fn liquidate(env: &mut Env, state: &mut State, given: &Liquidation) -> Outcome<()> {
+    let (user, caller) = (given.user, env.caller());
+    let mut cache = open(env, state.reserve_mut(given.debt))?;
+    let health = account(env, state, state.uses_of(user), user, &given.by)?.health;
+    let (stable, variable) = debts(env, state, &cache, user)?;
+    let owed = stable + variable;
+    let most = percent_mul(owed, U256::from(if health > BAD_HEALTH { 5000 } else { 10000 }))?;
+    let pays = if given.amount > most { most } else { given.amount };
+    check(env, state, given, &cache, owed, health)?;
+    let a_token = Address::of(state.reserve(given.collateral).a_token.get());
+    let balance = i_token::balance_of(env, state, a_token, user)?;
+    let mut sale = priced(env, state, given, cache.terms, pays, balance)?;
+    if owed == sale.debt {
+        let id = state.reserve(given.debt).id();
+        set_borrowing(state.uses.at_mut(user.bits()), id, false)?;
+    }
+    if sale.collateral + sale.fee == balance {
+        stop(env, state, given.collateral, user)?;
+    }
+    burn_debt(env, state, &mut cache, user, sale.debt, variable)?;
+    set_rates(env, state.reserve_mut(given.debt), &cache, given.debt, sale.debt, U256::ZERO)?;
+    less_isolated(env, state, user, &cache, sale.debt)?;
+    if given.keeps_tokens {
+        let before = i_token::balance_of(env, state, a_token, caller)?;
+        i_deposit_token::transfer_on_liquidation(env, state, a_token, user, caller, sale.collateral)?;
+        if before == U256::ZERO {
+            let reserve = state.reserve(given.collateral);
+            let (terms, token) = (reserve.terms(), Address::of(reserve.a_token.get()));
+            start(env, state, given.collateral, caller, terms, token)?;
+        }
+    } else {
+        let reserve = state.reserve_mut(given.collateral);
+        let kept = open(env, reserve)?;
+        set_rates(env, reserve, &kept, given.collateral, U256::ZERO, sale.collateral)?;
+        i_deposit_token::burn(env, state, a_token, user, caller, sale.collateral, kept.next_income)?;
+    }
+    if sale.fee != U256::ZERO {
+        take_fee(env, state, given.collateral, a_token, user, sale.fee)?;
+    }
+    tokens::take(env, state, given.debt, caller, cache.a_token, sale.debt)?;
+    i_deposit_token::handle_repayment(env, state, cache.a_token, caller, user, sale.debt)?;
+    events::liquidation_call(
+        env,
+        given.collateral,
+        given.debt,
+        user,
+        sale.debt,
+        sale.collateral,
+        caller,
+        given.keeps_tokens,
+    );
+    Ok(())
+}
+
+fn check(
+    env: &mut Env,
+    state: &State,
+    given: &Liquidation,
+    cache: &Cache,
+    owed: U256,
+    health: U256,
+) -> Outcome<()> {
+    let collateral = state.reserve(given.collateral);
+    let (terms, debt_terms) = (collateral.terms(), cache.terms);
+    require(terms.is_active() && debt_terms.is_active(), RESERVE_INACTIVE)?;
+    require(!terms.is_paused() && !debt_terms.is_paused(), RESERVE_PAUSED)?;
+    let allowed = given.sentinel.bits() == U256::ZERO
+        || health < BAD_HEALTH
+        || i_sentinel::is_liquidation_allowed(env, state, given.sentinel)?;
+    require(allowed, PRICE_ORACLE_SENTINEL_CHECK_FAILED)?;
+    require(health < WAD, HEALTH_FACTOR_NOT_BELOW_THRESHOLD)?;
+    let counts = terms.threshold() != U256::ZERO && is_collateral(state.uses_of(given.user), collateral.id())?;
+    require(counts, COLLATERAL_CANNOT_BE_LIQUIDATED)?;
+    require(owed != U256::ZERO, SPECIFIED_CURRENCY_NOT_BORROWED_BY_USER)
+}
+
+/// How much collateral this debt buys. If the user has less, less debt is paid.
+fn priced(
+    env: &mut Env,
+    state: &State,
+    given: &Liquidation,
+    debt_terms: Terms,
+    pays: U256,
+    balance: U256,
+) -> Outcome<Sale> {
+    let terms = state.reserve(given.collateral).terms();
+    let (mut bonus, mut priced, mut debt_priced) = (terms.bonus(), given.collateral, given.debt);
+    if given.by.category != 0 {
+        let category = state.category(given.by.category);
+        let source = category.source();
+        let has_source = source.bits() != U256::ZERO;
+        if terms.category() == given.by.category {
+            bonus = category.bonus();
+            if has_source {
+                priced = source;
+            }
+        }
+        if has_source {
+            debt_priced = source;
+        }
+    }
+    let price = i_oracle::get_asset_price(env, state, given.by.oracle, priced)?;
+    let debt_price = i_oracle::get_asset_price(env, state, given.by.oracle, debt_priced)?;
+    let (one, debt_one) = (unit(terms.decimals()), unit(debt_terms.decimals()));
+    let wanted = percent_mul((debt_price * pays * one) / (price * debt_one), bonus)?;
+    let (mut amount, mut debt) = (wanted, pays);
+    if wanted > balance {
+        amount = balance;
+        debt = percent_div((price * balance * debt_one) / (debt_price * one), bonus)?;
+    }
+    let mut fee = U256::ZERO;
+    if terms.liquidation_fee() != U256::ZERO {
+        fee = percent_mul(amount - percent_div(amount, bonus)?, terms.liquidation_fee())?;
+    }
+    Ok(Sale { collateral: amount - fee, debt, fee })
+}
+
+/// The debt with the variable rate goes first.
+fn burn_debt(
+    env: &mut Env,
+    state: &mut State,
+    cache: &mut Cache,
+    user: Address,
+    amount: U256,
+    variable: U256,
+) -> Outcome<()> {
+    let first = if variable >= amount { amount } else { variable };
+    if variable >= amount || variable != U256::ZERO {
+        cache.next_scaled_debt =
+            i_variable_token::burn(env, state, cache.variable_token, user, first, cache.next_debt)?;
+    }
+    if variable < amount {
+        let (debt, rate) = i_stable_token::burn(env, state, cache.stable_token, user, amount - variable)?;
+        (cache.next_stable_debt, cache.next_stable_rate) = (debt, rate);
+    }
+    Ok(())
+}
+
+fn take_fee(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    a_token: Address,
+    user: Address,
+    fee: U256,
+) -> Outcome<()> {
+    let income = state.reserve(asset).income_now(env)?;
+    let scaled = i_deposit_token::scaled_balance_of(env, state, a_token, user)?;
+    // Rounding can leave the user with a little less than the fee.
+    let fee = if ray_div(fee, income)? > scaled { ray_mul(scaled, income)? } else { fee };
+    let treasury = i_deposit_token::reserve_treasury_address(env, state, a_token)?;
+    i_deposit_token::transfer_on_liquidation(env, state, a_token, user, treasury, fee)
+}
+
+/// Choose a category for all of the caller's debt, or none.
+pub fn set_mode(env: &mut Env, state: &mut State, category: u32) -> Outcome<()> {
+    let caller = env.caller();
+    let mut by = measure(env, state, caller)?;
+    let before = by.category;
+    by.category = category;
+    if category != 0 {
+        require(state.category(category).threshold() != U256::ZERO, INCONSISTENT_EMODE_CATEGORY)?;
+        let uses = state.uses_of(caller);
+        let mut i = 0;
+        while uses != U256::ZERO && i < by.count {
+            if is_borrowing(uses, i)? {
+                let same = state.reserve(state.asset(i)).terms().category() == category;
+                require(same, INCONSISTENT_EMODE_CATEGORY)?;
+            }
+            i += 1;
+        }
+    }
+    let mode = state.modes.at_mut(caller.bits());
+    mode.set(U256::from(category as u128));
+    if before != 0 {
+        check_health(env, state, caller, &by)?;
+    }
+    events::user_e_mode_set(env, caller, category);
+    Ok(())
+}

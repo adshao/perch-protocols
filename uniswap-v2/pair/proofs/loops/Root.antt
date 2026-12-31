@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- The square root is the pair's only loop. Here is what it gives, whichever compiler wrote it.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from lifter.Places use by_case
+from lifter.World use W
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use le_refl, mod-add-div, mod-eq_of_lt, mod-lt, mul-le-mul
+from std.Bool use Bool, cond
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- Each guess is the middle of the last one and what y divided by it is, until they don't get smaller.
+abbrev pub guesses : ℕ → ℕ → ℕ → ℕ → ℕ
+guesses zero x z y = z
+guesses (suc n) x z y = cond (ltb x z) (guesses n ((y / x + x) % W / 2) x y) z
+
+unfoldable pub root : ℕ → ℕ
+root y = cond (ltb 3 y) (guesses y ((1 + y / 2) % W) y y) (cond (ltb 0 y) 1 0)
+
+-- The square of what the loop gives isn't more than the number.
+low : (x z y : ℕ) → z ≤ x → x ≡ (y / z + z) % W / 2 → z * z ≤ y
+low zero zero y g e = omega
+low (suc x) zero y g e = omega
+low x (suc z) y g e =
+  let a : suc z ≤ y / suc z = omega (g, e) in
+  let b : suc z * suc z ≤ suc z * (y / suc z) = mul-le-mul (le_refl (suc z)) a in
+  omega (b, mod-add-div y (suc z))
+
+guesses-low : (n x z y : ℕ) → z ≤ n → (z ≤ x → x ≡ (y / z + z) % W / 2) → guesses n x z y * guesses n x z y ≤ y
+guesses-low zero x z y l h = low x z y (omega l) (h (omega l))
+guesses-low (suc n) x z y l h = by_case _ (ltb x z)
+  (λ q. subst (λ t. cond t (guesses n ((y / x + x) % W / 2) x y) z * cond t (guesses n ((y / x + x) % W / 2) x y) z ≤ y) (sym q)
+    (guesses-low n _ x y (omega (l, (ltb-eq-true_iff x z).0 q)) (λ _. refl)))
+  (λ q. subst (λ t. cond t (guesses n ((y / x + x) % W / 2) x y) z * cond t (guesses n ((y / x + x) % W / 2) x y) z ≤ y) (sym q)
+    (low x z y ((ltb-eq-false_iff x z).0 q) (h ((ltb-eq-false_iff x z).0 q))))
+
+pub root-low : (y : ℕ) → y < W → root y * root y ≤ y
+unfolding root
+root-low y small = by_case _ (ltb 3 y)
+  (λ q. let b : 3 < y = (ltb-eq-true_iff 3 y).0 q in
+    subst (λ t. value t * value t ≤ y) (sym q) (guesses-low y _ y y omega (λ g. absurd (omega (b, g, small)))))
+  (λ q. let b : y ≤ 3 = (ltb-eq-false_iff 3 y).0 q in
+    subst (λ t. value t * value t ≤ y) (sym q) (by_case _ (ltb 0 y)
+      (λ r. subst (λ t. cond t 1 0 * cond t 1 0 ≤ y) (sym r) (omega ((ltb-eq-true_iff 0 y).0 r)))
+      (λ r. subst (λ t. cond t 1 0 * cond t 1 0 ≤ y) (sym r) omega)))
+  where
+    value : Bool → ℕ
+    value t = cond t (guesses y ((1 + y / 2) % W) y y) (cond (ltb 0 y) 1 0)
+
+root-small : (y : ℕ) → y < W → root y < W
+root-small y small = square (root y) y (root-low y small) small
+  where
+    square : (r y : ℕ) → r * r ≤ y → y < W → r < W
+    square zero y h s = omega
+    square (suc r) y h s = let t : suc r * suc r ≡ suc r + r * suc r = grind in omega (h, t, s)
+
+unfoldable pub names : ℕ → ℕ → ℕ
+names zero y = root (y % W)
+names (suc k) y = 0
+
+pub names-small : (k y : ℕ) → names k y < W
+unfolding names
+names-small zero y = root-small (y % W) (mod-lt y omega)
+names-small (suc k) y = omega
+
+pub named-root : (y : ℕ) → y < W → names 0 y ≡ root y
+unfolding names
+named-root y l = ap root (mod-eq_of_lt {n = y} {m = W} l)

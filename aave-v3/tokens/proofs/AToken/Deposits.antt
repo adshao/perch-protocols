@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The token for deposits, AToken, from the bytecode that Solidity makes of the original: whatever is sent and whatever
+-- others do, only the pool makes shares and takes them away, as many as the amount is worth but for half a share, and
+-- what is paid out is that amount.
+from Prim.Native.Nat use ℕ
+from lifter.Course use Rule
+from lifter.Places use Facts, Known
+from lifter.Terms use Exp, Ordinary, Scene, Words, eval, held, input, num
+from lifter.World use Call, Chain, Outside
+from reading use scene
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use refl
+from package.proofs.Layout use TOTAL, TREASURY
+from package.proofs.Orders use Done, Order, Right, Runs, Terms_of, To, called, done, free, once
+from package.proofs.Shares use Made, Made_if_any, Taken, made, made-is, made_if_any, made_if_any-is, taken, taken-is
+from package.proofs.Slots use apart, calling, user_of
+
+-- mint(caller, onBehalfOf, amount, index)
+abbrev pub minting : Order
+minting = record { who = input (num 36); to = num 0; amount = input (num 68); writes = user_of (input (num 36)) ∷ num TOTAL ∷ [] }
+-- burn(from, receiverOfUnderlying, amount, index)
+abbrev pub burning : Order
+burning = record { who = input (num 4); to = input (num 36); amount = input (num 68); writes = user_of (input (num 4)) ∷ num TOTAL ∷ [] }
+-- mintToTreasury(amount, index)
+abbrev pub earning : Order
+earning = record { who = held 0 (num TREASURY); to = num 0; amount = input (num 4); writes = user_of (held 0 (num TREASURY)) ∷ num TOTAL ∷ [] }
+
+abbrev MINT : ℕ
+MINT = 0xb3f1c93d
+abbrev BURN : ℕ
+BURN = 0xd7020d0a
+abbrev EARN : ℕ
+EARN = 0x7df5bd3b
+
+abbrev facts : ℕ → Order → Facts
+facts s o = calling s ++ apart (user_of o.who)
+
+mint-right : Right (facts MINT minting) minting free (λ f. made f (user_of minting.who) minting.amount (input (num 100)))
+unfolding lifter.World.binary lifter.World.unary
+mint-right = (refl, refl)
+burn-right : Right (facts BURN burning) burning once (λ f. taken f (user_of burning.who) burning.amount (input (num 100)))
+unfolding lifter.World.binary lifter.World.unary
+burn-right = (refl, refl)
+earn-right : Right (facts EARN earning) earning free (λ f. made_if_any f (user_of earning.who) earning.amount (input (num 36)))
+unfolding lifter.World.binary lifter.World.unary
+earn-right = (refl, refl)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ok : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  abbrev at : ℕ → Order → Scene Rest
+  at s o = scene O C ok c w (facts s o)
+
+  -- If it is a call to this function, and the user's word is none of the first ones, then the run ends, and if it isn't
+  -- undone: the pool called, shares changed by R, once, and nothing was asked of others but this.
+  abbrev Holds : ℕ → Order → Terms_of → (ℕ → ℕ → ℕ → Rule) → Exp → Type 0
+  Holds s o k R index = let G : Scene Rest = at s o in To s C → Known G (apart (user_of o.who)) →
+    Runs O C c (Done G o k (R (eval G (user_of o.who)) (eval G o.amount) (eval G index)))
+
+  pub mint-holds : Holds MINT minting free Made (input (num 100))
+  mint-holds to k = done O C ok c w (facts MINT minting) minting free _ _ mint-right (called (at MINT minting) MINT omega (apart (user_of minting.who)) to k)
+    (λ fair t kn p w s h. made-is (at MINT minting) fair t kn (user_of minting.who) minting.amount (input (num 100)) p w s h)
+  pub burn-holds : Holds BURN burning once Taken (input (num 100))
+  burn-holds to k = done O C ok c w (facts BURN burning) burning once _ _ burn-right (called (at BURN burning) BURN omega (apart (user_of burning.who)) to k)
+    (λ fair t kn p w s h. taken-is (at BURN burning) fair t kn (user_of burning.who) burning.amount (input (num 100)) p w s h)
+  pub mintToTreasury-holds : Holds EARN earning free Made_if_any (input (num 36))
+  mintToTreasury-holds to k = done O C ok c w (facts EARN earning) earning free _ _ earn-right (called (at EARN earning) EARN omega (apart (user_of earning.who)) to k)
+    (λ fair t kn p w s h. made_if_any-is (at EARN earning) fair t kn (user_of earning.who) earning.amount (input (num 36)) p w s h)

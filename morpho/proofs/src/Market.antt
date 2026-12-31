@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- A market's accounts, and the law that whatever Morpho writes keeps to.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌
+from lifter.Course use Rule
+from lifter.World use W
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Prices use chained
+
+-- Three words from `m` on hold a market: what is supplied and its shares, what is borrowed and its shares,
+-- and the time of the last interest with the part of it that is the fee. The first of two is the low half.
+abbrev pub supplied : ℕ → (ℕ → ℕ) → ℕ
+supplied m s = s m % 2 ^ 128
+abbrev pub supply_shares : ℕ → (ℕ → ℕ) → ℕ
+supply_shares m s = s m / 2 ^ 128
+abbrev pub borrowed : ℕ → (ℕ → ℕ) → ℕ
+borrowed m s = s ((1 + m) % W) % 2 ^ 128
+abbrev pub borrow_shares : ℕ → (ℕ → ℕ) → ℕ
+borrow_shares m s = s ((1 + m) % W) / 2 ^ 128
+abbrev pub fee : ℕ → (ℕ → ℕ) → ℕ
+fee m s = s ((2 + m) % W) / 2 ^ 128
+
+-- A quarter of the interest, in units of 10^-18.
+abbrev pub MOST : ℕ
+MOST = 250000000000000000
+-- Shares that nobody owns, but that count for the price.
+abbrev pub VIRTUAL : ℕ
+VIRTUAL = 1000000
+
+-- A share of the supply is worth no less in t than in s.
+abbrev pub No_loss : ℕ → Rule
+No_loss m s t = (1 + supplied m s) * (VIRTUAL + supply_shares m t) ≤ (1 + supplied m t) * (VIRTUAL + supply_shares m s)
+
+-- As long as the fee is no more than a quarter, it stays so, no share loses, and no more is lent than there is.
+abbrev pub Sound_market : ℕ → Rule
+Sound_market m s t = fee m s ≤ MOST → (fee m t ≤ MOST) × (No_loss m s t × (borrowed m s ≤ supplied m s → borrowed m t ≤ supplied m t))
+
+-- What these slots add up to.
+abbrev pub sum : (ℕ → ℕ) → List ℕ → ℕ
+sum s [] = 0
+sum s (k ∷ ks) = s k + sum s ks
+
+abbrev pub low_half : (ℕ → ℕ) → ℕ → ℕ
+low_half s k = s k % 2 ^ 128
+
+-- The total of the shares changes by as much as those of all holders together. `ks` has the slots of the
+-- suppliers' shares, `ds` those of the debts, with the borrowers' shares in the low half.
+abbrev pub Even_shares : List ℕ → ℕ → Rule
+Even_shares ks m s t = supply_shares m t + sum s ks ≡ supply_shares m s + sum t ks
+abbrev pub Even_debts : List ℕ → ℕ → Rule
+Even_debts ds m s t = borrow_shares m t + sum (low_half s) ds ≡ borrow_shares m s + sum (low_half t) ds
+
+abbrev pub Law : List ℕ → List ℕ → ℕ → Rule
+Law ks ds m s t = Sound_market m s t × (Even_shares ks m s t × Even_debts ds m s t)
+
+-- The law without what a share is worth, for the function that may cost the suppliers something.
+abbrev pub Law_but_for_losses : List ℕ → List ℕ → ℕ → Rule
+Law_but_for_losses ks ds m s t = (fee m s ≤ MOST → (fee m t ≤ MOST) × (borrowed m s ≤ supplied m s → borrowed m t ≤ supplied m t)) × (Even_shares ks m s t × Even_debts ds m s t)
+
+pub law-chained : (ks ds : List ℕ) → (m : ℕ) → (s t u : ℕ → ℕ) → Law ks ds m s t → Law ks ds m t u → Law ks ds m s u
+law-chained ks ds m s t u a b =
+  ((λ f. let x : _ = a.0 f in let y : _ = b.0 (x.0) in (y.0,
+      (chained (1 + supplied m s) (VIRTUAL + supply_shares m s) (1 + supplied m t) (VIRTUAL + supply_shares m t) (1 + supplied m u) (VIRTUAL + supply_shares m u) omega (x.1.0) (y.1.0),
+        λ l. y.1.1 (x.1.1 l)))),
+    (omega (a.1.0, b.1.0), omega (a.1.1, b.1.1)))
+
+abbrev pub In : ℕ → List ℕ → Type 0
+In k [] = ⊥
+In k (x ∷ xs) = (k ≡ x) ⊎ In k xs
+
+abbrev pub Distinct : List ℕ → Type 0
+Distinct [] = Unit
+Distinct (x ∷ xs) = (In x xs → ⊥) × Distinct xs
+
+pub sum-same : (s t : ℕ → ℕ) → (ks : List ℕ) → ((x : ℕ) → In x ks → t x ≡ s x) → sum t ks ≡ sum s ks
+sum-same s t [] h = omega
+sum-same s t (k ∷ ks) h = omega (h k (inl (λ i. k)), sum-same s t ks (λ x l. h x (inr l)))
+
+pub sum-one : (s t : ℕ → ℕ) → (k : ℕ) → (ks : List ℕ) → Distinct ks → In k ks → ((x : ℕ) → In x ks → (x ≡ k → ⊥) → t x ≡ s x) → sum t ks + s k ≡ sum s ks + t k
+sum-one s t k [] d l h = absurd l
+sum-one s t k (x ∷ ks) d (inl e) h =
+  let r : sum t ks ≡ sum s ks = sum-same s t ks (λ y l. h y (inr l) (λ q. (d.0) (moved ks (q ∙ e) l))) in
+  omega (r, ap s e, ap t e)
+  where
+    moved : (zs : List ℕ) → {y z : ℕ} → y ≡ z → In y zs → In z zs
+    moved zs q l = subst (λ v. In v zs) q l
+sum-one s t k (x ∷ ks) d (inr l) h =
+  let r : _ = sum-one s t k ks (d.1) l (λ y q. h y (inr q)) in
+  omega (r, h x (inl (λ i. x)) (λ e. (d.0) (subst (λ v. In v ks) (sym e) l)))
+
+pub sum-two : (s t : ℕ → ℕ) → (k l : ℕ) → (k ≡ l → ⊥) → (ks : List ℕ) → Distinct ks → In k ks → In l ks → ((x : ℕ) → In x ks → (x ≡ k → ⊥) → (x ≡ l → ⊥) → t x ≡ s x) →
+  sum t ks + (s k + s l) ≡ sum s ks + (t k + t l)
+sum-two s t k l n [] d a b h = absurd a
+sum-two s t k l n (x ∷ ks) d (inl e) (inl g) h = absurd (n (e ∙ sym g))
+sum-two s t k l n (x ∷ ks) d (inl e) (inr b) h =
+  let r : _ = sum-one s t l ks (d.1) b (λ y q z. h y (inr q) (λ w. (d.0) (subst (λ v. In v ks) (w ∙ e) q)) z) in
+  omega (r, ap s e, ap t e)
+sum-two s t k l n (x ∷ ks) d (inr a) (inl g) h =
+  let r : _ = sum-one s t k ks (d.1) a (λ y q z. h y (inr q) z (λ w. (d.0) (subst (λ v. In v ks) (w ∙ g) q))) in
+  omega (r, ap s g, ap t g)
+sum-two s t k l n (x ∷ ks) d (inr a) (inr b) h =
+  let r : _ = sum-two s t k l n ks (d.1) a b (λ y q. h y (inr q)) in
+  omega (r, h x (inl (λ i. x)) (λ e. (d.0) (subst (λ v. In v ks) (sym e) a)) (λ e. (d.0) (subst (λ v. In v ks) (sym e) b)))

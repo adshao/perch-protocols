@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+//! Two amounts together, one for each currency. After `BalanceDelta` and `BeforeSwapDelta`.
+
+use crate::fail::{Outcome, overflow};
+use evm::{I256, U256};
+
+/// What an account gets of each currency, or pays if it is negative.
+#[derive(Clone, Copy)]
+pub struct Delta {
+    pub first: i128,
+    pub second: i128,
+}
+
+pub const NOTHING: Delta = Delta { first: 0, second: 0 };
+
+pub fn short(x: I256) -> Outcome<i128> {
+    let low = x.low();
+    if I256::from(low) == x { Ok(low) } else { Err(overflow()) }
+}
+
+/// An amount without a sign.
+pub fn amount(x: U256) -> Outcome<i128> {
+    if x >> 127 == U256::ZERO { Ok(I256::of(x).low()) } else { Err(overflow()) }
+}
+
+/// The same with the other sign. The least number stays as it is.
+pub fn negated(x: i128) -> i128 {
+    I256::from(x).wrapping_neg().low()
+}
+
+impl Delta {
+    /// Both in one word, the first at the top.
+    pub fn word(self) -> U256 {
+        (I256::from(self.first).bits() << 128) | U256::from(self.second.cast_unsigned())
+    }
+
+    pub fn of(word: U256) -> Delta {
+        Delta { first: I256::of(word).right(128).low(), second: I256::of(word).low() }
+    }
+
+    pub fn is_nothing(self) -> bool {
+        self.first == 0 && self.second == 0
+    }
+
+    pub fn plus(self, other: Delta) -> Outcome<Delta> {
+        let first = short(I256::from(self.first).wrapping_add(I256::from(other.first)))?;
+        let second = short(I256::from(self.second).wrapping_add(I256::from(other.second)))?;
+        Ok(Delta { first, second })
+    }
+
+    pub fn minus(self, other: Delta) -> Outcome<Delta> {
+        let first = short(I256::from(self.first).wrapping_sub(I256::from(other.first)))?;
+        let second = short(I256::from(self.second).wrapping_sub(I256::from(other.second)))?;
+        Ok(Delta { first, second })
+    }
+}

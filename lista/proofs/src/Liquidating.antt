@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Liquidation, by which suppliers may lose what a borrower cannot pay any more: every call is in one of the 16 cases.
+from lifter.Terms use Ordinary, Words
+from lifter.World use Call, Chain, Outside
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, false, true
+from std.List use List
+from package.proofs.Cases use Case, liquidate_in
+from package.proofs.Joining use Liquidates, liquidates-if
+from package.proofs.LiquidatingS000 use case-000-same
+from package.proofs.LiquidatingS001 use case-001-same
+from package.proofs.LiquidatingS010 use case-010-same
+from package.proofs.LiquidatingS011 use case-011-same
+from package.proofs.LiquidatingS100 use case-100-same
+from package.proofs.LiquidatingS101 use case-101-same
+from package.proofs.LiquidatingS110 use case-110-same
+from package.proofs.LiquidatingS111 use case-111-same
+from package.proofs.LiquidatingL000 use case-000-later
+from package.proofs.LiquidatingL001 use case-001-later
+from package.proofs.LiquidatingL010 use case-010-later
+from package.proofs.LiquidatingL011 use case-011-later
+from package.proofs.LiquidatingL100 use case-100-later
+from package.proofs.LiquidatingL101 use case-101-later
+from package.proofs.LiquidatingL110 use case-110-later
+from package.proofs.LiquidatingL111 use case-111-later
+from package.proofs.Rules use Right_if_unhealthy, TO_LIQUIDATE
+
+each : (l s d t : Bool) → Right_if_unhealthy TO_LIQUIDATE 164 (liquidate_in (record { listed = l; seizes = s; calls_back = d; later = t }))
+each false false false false = case-000-same
+each false false true false = case-001-same
+each false true false false = case-010-same
+each false true true false = case-011-same
+each true false false false = case-100-same
+each true false true false = case-101-same
+each true true false false = case-110-same
+each true true true false = case-111-same
+each false false false true = case-000-later
+each false false true true = case-001-later
+each false true false true = case-010-later
+each false true true true = case-011-later
+each true false false true = case-100-later
+each true false true true = case-101-later
+each true true false true = case-110-later
+each true true true true = case-111-later
+
+pub liquidate-right : (k : Case) → Right_if_unhealthy TO_LIQUIDATE 164 (liquidate_in k)
+liquidate-right k = each k.listed k.seizes k.calls_back k.later
+
+pub liquidate-holds : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → (ks ds : List ℕ) → Liquidates O C o c w ks ds
+liquidate-holds O C o c w ks ds = liquidates-if O C o c w ks ds liquidate-right

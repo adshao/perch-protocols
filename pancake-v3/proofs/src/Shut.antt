@@ -1,0 +1,165 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- While one of the pool's functions runs, no other call changes anything in the pool but who `lmPool` is: whoever sends it,
+-- whatever it says, and however deep it is in calls of tokens, of `lmPool` or of who gets a callback.
+from Prim.Native.Nat use ℕ, bit_and, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use End, Step, ending, gave, refused
+from lifter.Course use only, only-is
+from lifter.Places use Facts, Known, both_true, by_case
+from lifter.Terms use Exp, Ordinary, Scene, Words, atom, duo, held, input, num, uno
+from lifter.Walk use SChain
+from lifter.World use Call, Chain, Ending, Outside, W, binary, bit, fetch, gives_back, reverts, unary
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from package.proofs.Pool use Ends, LM_POOL, Passes, called, calling, calling-is, ends, joined, open_byte, price, scene
+from package.proofs.Sent use Same
+
+-- That the pool has a price, and that one of its functions runs.
+abbrev pub Shut : (ℕ → ℕ) → Type 0
+Shut s = (open_byte s ≡ 0) × (price s ≡ 0 → ⊥)
+
+abbrev SLOT : Exp
+SLOT = held 0 (num 0)
+abbrev SHUT : Facts
+SHUT = (duo 22 (num 255) (duo 28 (num 32) (held 0 (num 1))), 0) ∷ (uno 21 (duo 22 (num (2 ^ 160 - 1)) SLOT), 0) ∷ (uno 21 (duo 22 (num (2 ^ 160 - 1)) (duo 28 (num 0) SLOT)), 0) ∷ []
+
+shut-known : {Rest : Type 0} → (G : Scene Rest) → Shut G.first.storage → Known G SHUT
+unfolding binary unary
+shut-known G h =
+  let s : ℕ = G.first.storage 0 in let l : ℕ = G.first.storage 1 in
+  let p : (x : ℕ) → bit_and (2 ^ 160 - 1) x ≡ x % 2 ^ 160 = λ x. bit_and_comm (2 ^ 160 - 1) x ∙ bit_and-two-pow-sub-one 160 x in
+  let one : eqb (bit_and (2 ^ 160 - 1) s) 0 ≡ false = (eqb-eq-false_iff _ _).1 (λ e. h.1 (sym (p s) ∙ e)) in
+  (bit_and_comm 255 (l / 2 ^ 32) ∙ bit_and-two-pow-sub-one 8 (l / 2 ^ 32) ∙ h.0,
+    (ap bit one, (ap (λ t. bit (eqb (bit_and (2 ^ 160 - 1) t) 0)) {x = s / 2 ^ 0} {y = s} (native.Nat.div-one s) ∙ ap bit one, tt)))
+
+abbrev none_written : SChain → Bool
+none_written s = eqb s.epoch 0 && elim s.stored [ [] ↦ true | _ ∷ _ ↦ false ]
+abbrev pub quiet : List Step → End → Bool
+quiet p (gave d s) = none_written s
+quiet p (refused d) = true
+
+-- What a call leaves in the pool: what it found, if it is undone.
+abbrev pub left_by : {Rest : Type 0} → Chain Rest → Ending Rest → ℕ → ℕ
+left_by c (gives_back n b d) = d.storage
+left_by c (reverts n b) = c.storage
+
+abbrev pub Unmoved : {Rest : Type 0} → Chain Rest → Ending Rest → Type 0
+Unmoved c e = (x : ℕ) → left_by c e x ≡ c.storage x
+
+quiet-is : {Rest : Type 0} → (G : Scene Rest) → (p : List Step) → (e : End) → quiet p e ≡ true → Unmoved G.first (ending G e)
+quiet-is G p (refused d) h x = refl
+quiet-is G p (gave d s) h x = let u : _ = both_true _ _ h in go s.stored (u.1) ∙ ap (λ n. (lifter.Terms.chain_at G n).storage x) ((eqb-eq-true_iff _ _).0 (u.0))
+  where
+    go : (ws : List (Exp × Exp)) → elim ws [ [] ↦ true | _ ∷ _ ↦ false ] ≡ true → lifter.Facts.written G (lifter.Terms.chain_at G s.epoch).storage ws x ≡ (lifter.Terms.chain_at G s.epoch).storage x
+    go [] h = refl
+    go (w ∷ ws) h = absurd (grind_qf h)
+
+-- All functions but `observe` and `setLmPool`.
+abbrev pub FUNCTIONS : List ℕ
+FUNCTIONS = 0xa34123a7 ∷ 0x4f1eb3d8 ∷ 0x85b66729 ∷ 0xc45a0155 ∷ 0xddca3f43 ∷ 0xf3058399 ∷ 0x46141319 ∷ 0x490e6cbc ∷ 0x32148f67 ∷ 0xf637731d ∷ 0x1a686502 ∷ 0x70cf754a ∷
+  0x3c8a7d8d ∷ 0x252c09d7 ∷ 0x514ea4bf ∷ 0x1ad8b03b ∷ 0xb0d0d211 ∷ 0x3850c7bd ∷ 0xa38807f2 ∷ 0x128acb08 ∷ 0x5339c296 ∷ 0xd0c93a7c ∷ 0xf30dba93 ∷ 0x0dfe1681 ∷ 0xd21220a7 ∷ 0x540d4918 ∷ []
+abbrev pub OBSERVE : ℕ
+OBSERVE = 0x883bdbfd
+abbrev pub SET_LM_POOL : ℕ
+SET_LM_POOL = 0xcc7e7fa2
+
+abbrev one_quiet : ℕ → Type 0
+one_quiet s = Passes (calling s ++ SHUT) quiet
+abbrev all_quiet : List ℕ → Type 0
+all_quiet [] = Unit
+all_quiet (s ∷ ss) = ((ltb s (2 ^ 32) ≡ true) × one_quiet s) × all_quiet ss
+
+each : all_quiet FUNCTIONS
+unfolding binary unary lifter.World.power
+each = ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), ((refl, (refl, refl)), tt))))))))))))))))))))))))))
+
+-- What `setLmPool` may write.
+abbrev quiet_but : List Step → End → Bool
+quiet_but p (gave d s) = eqb s.epoch 0 && only (num LM_POOL ∷ []) s.stored
+quiet_but p (refused d) = true
+abbrev pub Unmoved_but : {Rest : Type 0} → Chain Rest → Ending Rest → Type 0
+Unmoved_but c e = Same (left_by c e) c.storage
+
+quiet_but-is : {Rest : Type 0} → (G : Scene Rest) → (p : List Step) → (e : End) → quiet_but p e ≡ true → Unmoved_but G.first (ending G e)
+quiet_but-is G p (refused d) h x away = refl
+quiet_but-is G p (gave d s) h x away = let u : _ = both_true _ _ h in
+  only-is G (num LM_POOL ∷ []) (lifter.Terms.chain_at G s.epoch).storage s.stored (u.1) x (away, tt) ∙ ap (λ n. (lifter.Terms.chain_at G n).storage x) ((eqb-eq-true_iff _ _).0 (u.0))
+
+set-right : Passes (calling SET_LM_POOL) quiet_but
+unfolding binary unary lifter.World.power
+set-right = (refl, refl)
+
+-- That the call isn't to any of these.
+abbrev not_to : List ℕ → Facts
+not_to [] = []
+not_to (s ∷ ss) = (duo 20 (num s) (duo 28 (num 224) (input (num 0))), 0) ∷ not_to ss
+abbrev short : Facts
+short = (duo 16 (atom 3) (num 4), 1) ∷ []
+
+to-none : Passes (not_to (OBSERVE ∷ SET_LM_POOL ∷ FUNCTIONS)) quiet
+unfolding binary unary lifter.World.power
+to-none = (refl, refl)
+too-short : Passes short quiet
+unfolding binary unary lifter.World.power
+too-short = (refl, refl)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  -- However the call goes, it ends, and what is in the pool's storage stays.
+  abbrev pub Stays : Type 0
+  Stays = Ends O C c (Unmoved c)
+
+  stays : (f : Facts) → Passes f quiet → Known (scene O C o c w f) f → Stays
+  stays f right kn = ends O C o c w f quiet (Unmoved c) right kn (λ fair p v e h. quiet-is (scene O C o c w f) p e h)
+
+  abbrev None : List ℕ → Type 0
+  None [] = Unit
+  None (s ∷ ss) = (s ≡ called C → ⊥) × None ss
+
+  not-to-is : (G : Scene Rest) → G.call ≡ C → (s : ℕ) → s < 2 ^ 32 → (s ≡ called C → ⊥) → binary 20 (s % W) (binary 28 (224 % W) (fetch 32 G.call.input (0 % W))) ≡ 0
+  unfolding binary
+  not-to-is G q s l h = ap bit ((eqb-eq-false_iff _ _).1 (λ p. h (sym (mod-eq_of_lt {n = s} {m = W} (omega l)) ∙ p ∙ ap called q)))
+
+  none-of : (G : Scene Rest) → G.call ≡ C → (ss : List ℕ) → all_quiet ss → None ss → Known G (not_to ss)
+  none-of G q [] r h = tt
+  none-of G q (s ∷ ss) r h = (not-to-is G q s ((ltb-eq-true_iff _ _).0 (r.0.0)) (h.0), none-of G q ss (r.1) (h.1))
+
+  find : Shut c.storage → 4 ≤ C.size → (ss : List ℕ) → all_quiet ss → (None ss → Stays) → Stays
+  find z l [] r other = other tt
+  find z l (s ∷ ss) r other = by_case _ (eqb s (called C))
+    (λ q. stays (calling s ++ SHUT) (r.0.1) (let G : Scene Rest = scene O C o c w (calling s ++ SHUT) in
+      joined G (calling s) SHUT (calling-is G s ((ltb-eq-true_iff _ _).0 (r.0.0)) (l, sym ((eqb-eq-true_iff _ _).0 q))) (shut-known G z)))
+    (λ q. find z l ss (r.1) (λ h. other ((eqb-eq-false_iff _ _).0 q, h)))
+
+  short-is : ltb C.size 4 ≡ true → Known (scene O C o c w short) short
+  unfolding binary
+  short-is q = (ap bit q, tt)
+
+  -- Any call at all but one to `observe` or to `setLmPool`.
+  pub others-shut : Shut c.storage → (called C ≡ OBSERVE → ⊥) → (called C ≡ SET_LM_POOL → ⊥) → Stays
+  others-shut z other also = by_case _ (ltb C.size 4)
+    (λ q. stays short too-short (short-is q))
+    (λ q. find z ((ltb-eq-false_iff _ _).0 q) FUNCTIONS each (λ h. let G : Scene Rest = scene O C o c w (not_to (OBSERVE ∷ SET_LM_POOL ∷ FUNCTIONS)) in
+      stays (not_to (OBSERVE ∷ SET_LM_POOL ∷ FUNCTIONS)) to-none
+        (not-to-is G refl OBSERVE omega (λ e. other (sym e)), (not-to-is G refl SET_LM_POOL omega (λ e. also (sym e)), none-of G refl FUNCTIONS each h))))
+
+  -- Any call at all but one to `observe` leaves all but the slot that says who `lmPool` is.
+  pub every-shut : Shut c.storage → (called C ≡ OBSERVE → ⊥) → Ends O C c (Unmoved_but c)
+  every-shut z other = by_case _ (ltb C.size 4)
+    (λ q. weaker (others-shut z other) q)
+    (λ q. by_case _ (eqb (called C) SET_LM_POOL)
+      (λ r. ends O C o c w (calling SET_LM_POOL) quiet_but (Unmoved_but c) set-right (calling-is (scene O C o c w (calling SET_LM_POOL)) SET_LM_POOL omega ((ltb-eq-false_iff _ _).0 q, (eqb-eq-true_iff _ _).0 r))
+        (λ fair p v e h. quiet_but-is (scene O C o c w (calling SET_LM_POOL)) p e h))
+      (λ r. weak (others-shut z other ((eqb-eq-false_iff _ _).0 r))))
+    where
+      weak : Stays → Ends O C c (Unmoved_but c)
+      weak s = (s.0, (s.1.0, λ x away. s.1.1 x))
+      weaker : ((called C ≡ SET_LM_POOL → ⊥) → Stays) → ltb C.size 4 ≡ true → Ends O C c (Unmoved_but c)
+      weaker f q = weak (stays short too-short (short-is q))
+
+-- What this says of all calls that others send here, as far as it matters to what the pool does itself. That may be other
+-- code than this contract's, so it is a premise of what follows, and `every-shut` is why it holds.
+abbrev pub Left_alone : {Rest : Type 0} → Outside Rest → Type 0
+Left_alone O = (r : _) → (d : Chain _) → Shut d.storage → Same (O.calls r d).chain.storage d.storage

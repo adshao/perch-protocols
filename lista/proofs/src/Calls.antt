@@ -1,0 +1,152 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The functions that touch a market, with the slots that each of them uses, and what is assumed of hashes.
+from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
+from lifter.Places use Facts, near
+from lifter.Terms use Exp, atom, code_at, duo, empty, hashed, held, input, num, part
+from reading use shown
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from package.proofs.Books use Book
+from package.proofs.Stretch use Slots, after
+
+-- An address that shares its word with others: the last 20 bytes.
+abbrev pub shown_word : Exp → Exp
+shown_word a = duo 22 (num (2 ^ 160 - 1)) a
+
+-- The slot of what a mapping has for this key.
+abbrev pub under : Exp → Exp → Exp
+under a slot = hashed (part 32 a (part 32 slot empty))
+
+-- A market's name is the hash of the five words that say what it is for, which the call has first.
+abbrev pub MARKET_ID : Exp
+MARKET_ID = hashed (part 32 (input (num 4)) (part 32 (input (num 36)) (part 32 (input (num 68)) (part 32 (input (num 100)) (part 32 (input (num 132)) empty)))))
+abbrev pub MARKET : Exp
+MARKET = under MARKET_ID (num 2)
+abbrev pub POSITIONS : Exp
+POSITIONS = under MARKET_ID (num 1)
+-- Who gets the fee after the first call to another contract, which is the one for the interest rate.
+abbrev pub TAKER : Exp
+TAKER = under (shown (held 1 (num 0))) POSITIONS
+abbrev pub user_at : ℕ → Exp
+user_at i = under (input (num i)) POSITIONS
+abbrev pub allowed_at : ℕ → Exp
+allowed_at i = under (atom 0) (under (input (num i)) (num 5))
+
+-- The lock, and whether all is paused: OpenZeppelin's own slots.
+abbrev pub LOCK : Exp
+LOCK = code_at (num 23382)
+abbrev pub PAUSED : Exp
+PAUSED = code_at (num 23350)
+-- OpenZeppelin's slot for the roles, the name of the pauser's, and where the proxy keeps its implementation.
+abbrev pub ROLES : Exp
+ROLES = code_at (num 23318)
+abbrev pub PAUSER : Exp
+PAUSER = code_at (num 23286)
+abbrev pub IMPLEMENTATION : Exp
+IMPLEMENTATION = code_at (num 23254)
+-- The least loan's value.
+abbrev pub LEAST : Exp
+LEAST = num 9
+-- A list of addresses that the market may have, kept at this number: how long it is, and where this address is in it.
+abbrev pub list_at : ℕ → Exp
+list_at k = under MARKET_ID (num k)
+abbrev pub listed : ℕ → Exp → Exp
+listed k who = under who (duo 1 (num 1) (list_at k))
+-- Who the market's broker is, and its provider for the token whose address is the word at i.
+abbrev pub BROKER : Exp
+BROKER = under MARKET_ID (num 15)
+abbrev pub provider_of : ℕ → Exp
+provider_of i = under (input (num i)) (under MARKET_ID (num 10))
+
+-- That neither of two keys comes within 65536 slots of the other. They are hashes.
+abbrev pub far_apart : Exp → Exp → Facts
+far_apart x y = (near x y, 0) ∷ (near y x, 0) ∷ []
+abbrev pub apart : Exp → Exp → Facts
+apart x y = (duo 20 x y, 0) ∷ far_apart x y
+abbrev pub from_all : Exp → List Exp → Facts
+from_all x [] = []
+from_all x (y ∷ ys) = apart x y ++ from_all x ys
+abbrev pub all_apart : List Exp → Facts
+all_apart [] = []
+all_apart (x ∷ xs) = from_all x xs ++ all_apart xs
+
+abbrev pub calling : ℕ → Facts
+calling s = (duo 28 (num 224) (input (num 0)), s) ∷ (duo 16 (atom 3) (num 4), 0) ∷ []
+
+pub record Entry : Type 0 where
+  pub selector : ℕ
+  -- What is assumed of the keys.
+  pub hashes : Facts
+  pub slots : Slots
+  -- What has to be even at the end.
+  pub books : List Book
+
+-- What is owed to those who supplied, less what borrowers owe: the tokens of the loan that Moolah has to hold.
+abbrev pub loan : Exp → Book
+loan to = record { plus = (MARKET, true) ∷ []; minus = (after 1 MARKET, true) ∷ []; token = input (num 4); other = input (num 36); receiver = to }
+-- The collateral of the user whose address is the word at i.
+abbrev pub pledge : ℕ → Exp → Book
+pledge i to = record { plus = (after 1 (user_at i), false) ∷ []; minus = []; token = input (num 36); other = input (num 4); receiver = to }
+
+-- Each of the first keys against all others.
+abbrev pub against : List Exp → List Exp → Facts
+against [] ys = []
+against (x ∷ xs) ys = from_all x ys ++ against xs ys
+
+-- A function for a user whose address is the word at i. The fee may go to the user. What is sent out goes to `to`. It
+-- takes the lock, and reads what is in `more`.
+abbrev pub for_user : ℕ → ℕ → List Exp → Exp → Entry
+for_user s i more to = record { selector = s;
+  hashes = far_apart TAKER (user_at i) ++ (all_apart (TAKER ∷ MARKET ∷ []) ++ (all_apart (user_at i ∷ MARKET ∷ []) ++
+    (against (TAKER ∷ user_at i ∷ MARKET ∷ []) (num 0 ∷ LOCK ∷ LEAST ∷ more) ++ from_all LOCK (num 0 ∷ LEAST ∷ more))));
+  slots = record { market = MARKET; taker = TAKER; holder = user_at i; debt = after 1 (user_at i); others = LOCK ∷ [] };
+  books = loan to ∷ pledge i to ∷ [] }
+
+-- A function for no user: only the fee is paid in shares.
+abbrev pub for_none : ℕ → List Exp → Entry
+for_none s more = record { selector = s; hashes = all_apart (TAKER ∷ MARKET ∷ []) ++ against (TAKER ∷ MARKET ∷ []) (num 0 ∷ more);
+  slots = record { market = MARKET; taker = TAKER; holder = TAKER; debt = after 1 TAKER; others = [] }; books = loan (num 0) ∷ [] }
+
+abbrev pub facts_of : Entry → Facts
+facts_of e = calling e.selector ++ e.hashes
+
+abbrev pub accrueInterest : Entry
+accrueInterest = for_none 0x151c1ade []
+abbrev pub supply : Entry
+supply = for_user 0xa99aad89 228 (list_at 11 ∷ listed 11 (input (num 228)) ∷ under (input (num 228)) (num 14) ∷ []) (num 0)
+abbrev pub withdraw : Entry
+withdraw = for_user 0x5c2bea49 228 (allowed_at 228 ∷ []) (input (num 260))
+abbrev pub borrow : Entry
+borrow = for_user 0x50d8cd4b 228 (allowed_at 228 ∷ list_at 11 ∷ listed 11 (input (num 228)) ∷ BROKER ∷ provider_of 4 ∷ []) (input (num 260))
+abbrev pub repay : Entry
+repay = for_user 0x20b76e81 228 (BROKER ∷ []) (num 0)
+abbrev pub supplyCollateral : Entry
+supplyCollateral = for_user 0x238d6579 196 (list_at 11 ∷ listed 11 (input (num 196)) ∷ provider_of 36 ∷ []) (num 0)
+abbrev pub withdrawCollateral : Entry
+withdrawCollateral = for_user 0x8720316d 196 (allowed_at 196 ∷ BROKER ∷ provider_of 36 ∷ []) (input (num 228))
+abbrev pub liquidate : Entry
+liquidate = for_user 0xd8eabcb8 164 (list_at 8 ∷ listed 8 (atom 0) ∷ BROKER ∷ provider_of 36 ∷ []) (atom 0)
+abbrev pub liquidateBrokerPosition : Entry
+liquidateBrokerPosition = for_user 0xab953674 164 (BROKER ∷ []) (num 0)
+
+-- OpenZeppelin's roles: whether somebody has one, in a mapping of the role's own. The compiler worked out where the
+-- manager's is: it's the hash of the role, which is that of "MANAGER", and of the slot that OpenZeppelin has for roles.
+abbrev pub role_of : Exp → Exp → Exp
+role_of members who = under who members
+abbrev pub MANAGER : Exp
+MANAGER = num 0x511d0314ee32589a99ab73eccd900c257efd9224711c0e5aadda466017c07f6c
+abbrev pub setFee : Entry
+setFee = for_none 0x2b4f013c (role_of MANAGER (atom 0) ∷ [])
+
+-- What a market is for is kept in five slots of its own.
+abbrev pub TERMS : Exp
+TERMS = under MARKET_ID (num 7)
+-- A new market has the fee that is the default. That it's no more than a quarter is taken for granted here: whoever sets
+-- it is refused more than that.
+abbrev pub DEFAULT_FEE : Exp
+DEFAULT_FEE = duo 22 (num (2 ^ 128 - 1)) (held 0 (num 12))
+abbrev pub fair_default : Facts
+fair_default = (duo 17 DEFAULT_FEE (num 250000000000000000), 0) ∷ []
+abbrev pub createMarket : Entry
+createMarket = record { selector = 0x8c1358a2; hashes = all_apart (TAKER ∷ TERMS ∷ MARKET ∷ []) ++ against (TAKER ∷ TERMS ∷ MARKET ∷ []) (num 0 ∷ num 12 ∷ []) ++ fair_default;
+  slots = record { market = MARKET; taker = TAKER; holder = TAKER; debt = after 1 TAKER; others = TERMS ∷ after 1 TERMS ∷ after 2 TERMS ∷ after 3 TERMS ∷ after 4 TERMS ∷ [] }; books = loan (num 0) ∷ [] }

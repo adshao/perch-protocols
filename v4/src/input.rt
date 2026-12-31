@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MIT
+//! A call's arguments, refused where Solidity refuses them.
+
+use crate::fail::{Outcome, silent};
+use crate::tick::word_of;
+use evm::{Address, Bytes, Env, I256, U256};
+
+/// What names a pool.
+#[derive(Clone, Copy)]
+pub struct Key {
+    pub currency0: Address,
+    pub currency1: Address,
+    pub fee: u32,
+    pub spacing: i32,
+    pub hooks: Address,
+}
+
+/// Bytes in the input.
+#[derive(Clone, Copy)]
+pub struct Span {
+    pub at: u32,
+    pub len: u32,
+}
+
+/// Refuse a call with fewer arguments than this.
+pub fn need(env: &Env, words: u32) -> Outcome<()> {
+    if env.size() < 4 + 32 * words { Err(silent()) } else { Ok(()) }
+}
+
+pub fn address(env: &Env, i: u32) -> Outcome<Address> {
+    let word = env.argument(i);
+    if word >> 160 == U256::ZERO { Ok(Address::of(word)) } else { Err(silent()) }
+}
+
+/// 160 bits that aren't an address.
+pub fn price(env: &Env, i: u32) -> Outcome<U256> {
+    Ok(address(env, i)?.bits())
+}
+
+pub fn fee(env: &Env, i: u32) -> Outcome<u32> {
+    let word = env.argument(i);
+    if word >> 24 == U256::ZERO { Ok(word.low() as u32) } else { Err(silent()) }
+}
+
+pub fn tick(env: &Env, i: u32) -> Outcome<i32> {
+    let word = env.argument(i);
+    let tick = (I256::of(word << 232).right(232)).low() as i32;
+    if word_of(tick) == word { Ok(tick) } else { Err(silent()) }
+}
+
+pub fn flag(env: &Env, i: u32) -> Outcome<bool> {
+    let word = env.argument(i);
+    if word > U256::ONE { Err(silent()) } else { Ok(word == U256::ONE) }
+}
+
+/// The key that is the first argument.
+pub fn key(env: &Env) -> Outcome<Key> {
+    let currency0 = address(env, 0)?;
+    let currency1 = address(env, 1)?;
+    let fee = fee(env, 2)?;
+    let spacing = tick(env, 3)?;
+    let hooks = address(env, 4)?;
+    Ok(Key { currency0, currency1, fee, spacing, hooks })
+}
+
+/// An argument that says where a list is, whose items have this size.
+pub fn list(env: &Env, i: u32, size: u32) -> Outcome<Span> {
+    let (offset, end) = (env.argument(i), U256::from(env.size() as u128));
+    if offset >> 32 != U256::ZERO || offset.wrapping_add(U256::from(4 + 31)) >= end {
+        return Err(silent());
+    }
+    let at = offset.low() as u32 + 4;
+    let count = env.word(at);
+    let bytes = count.wrapping_mul(U256::from(size as u128));
+    if count >> 32 != U256::ZERO || U256::from(at as u128 + 32).wrapping_add(bytes) > end {
+        return Err(silent());
+    }
+    Ok(Span { at: at + 32, len: count.low() as u32 })
+}
+
+pub fn bytes(env: &Env, i: u32) -> Outcome<Span> {
+    list(env, i, 1)
+}
+
+impl Key {
+    /// Write it as five words.
+    pub fn write(&self, out: &mut Bytes, at: u32) {
+        out.set_word(at, self.currency0.bits());
+        out.set_word(at + 32, self.currency1.bits());
+        out.set_word(at + 64, U256::from(self.fee as u128));
+        out.set_word(at + 96, word_of(self.spacing));
+        out.set_word(at + 128, self.hooks.bits());
+    }
+
+    pub fn id(&self) -> U256 {
+        let mut out = Bytes::new(160);
+        self.write(&mut out, 0);
+        out.hash()
+    }
+}

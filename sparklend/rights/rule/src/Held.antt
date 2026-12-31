@@ -1,0 +1,143 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What a list of rights means for one word of the contract's own storage, such as somebody's shares in a token: what is written there
+-- keeps to a relation between numbers, or isn't written there at all.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌%◌, ◌^◌, ◌≤◌
+from lifter.Places use by_case
+from lifter.Terms use Words
+from lifter.World use Call, Chain, Outside, Request, W, write
+from native.Bool use eqb, eqb-eq-true_iff
+from rights.Rights use Base, Goes_so, How, Is_base, Kept_by, Rightful_request, Rightful_write, Rights, Writes_at, anyhow, entry_of, entry_under, falls, lowered_by, more, named, number, rises, signed_by
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Two numbers of shares, each in the low half of a word, and two amounts.
+abbrev pub No_fewer : ℕ → ℕ → Type 0
+No_fewer old new = old % 2 ^ 128 ≤ new % 2 ^ 128
+abbrev pub No_more : ℕ → ℕ → Type 0
+No_more old new = new % 2 ^ 128 ≤ old % 2 ^ 128
+abbrev pub No_larger : ℕ → ℕ → Type 0
+No_larger old new = new ≤ old
+
+-- That what is listed so isn't the word at `k`.
+abbrev pub Misses : {Rest : Type 0} → Outside Rest → Call → ℕ → Writes_at → Type 0
+Misses O C k p = (x : ℕ) → Is_base O C p.base x → (p.behind % W + x) % W ≡ k → ⊥
+-- That each of these isn't, but for those that are good for whoever has it.
+abbrev pub Clear : {Rest : Type 0} → Outside Rest → Call → (How → Bool) → ℕ → List Writes_at → Type 0
+Clear O C good k [] = Unit
+Clear O C good k (p ∷ ps) = cond (good p.how) Unit (Misses O C k p) × Clear O C good k ps
+
+abbrev pub At_word : {Rest : Type 0} → (ℕ → ℕ → Type 0) → ℕ → Chain Rest → Chain Rest → Type 0
+At_word F k d e = F (d.storage k) (e.storage k)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (F : ℕ → ℕ → Type 0) (same : (n : ℕ) → F n n) (chained : (a b c : ℕ) → F a b → F b c → F a c)
+    (good : How → Bool) (is-good : (h : How) → good h ≡ true → (old new : ℕ) → Goes_so O C h old new → F old new) (k : ℕ) where
+  written : (ps : List Writes_at) → Clear O C good k ps → (s : ℕ → ℕ) → (key new : ℕ) → Rightful_write O C ps key (s key) new → F (s k) (write s key new k)
+  unfolding write
+  written [] free s key new h = absurd h
+  written (p ∷ ps) free s key new (inr h) = written ps (free.1) s key new h
+  written (p ∷ ps) free s key new (inl ((x, (is, there)), how)) = by_case _ (eqb k key)
+    (λ q. subst (λ t. F (s k) (cond t new (s k))) (sym q) (let e : k ≡ key = (eqb-eq-true_iff k key).0 q in here (good p.how) refl (free.0) e))
+    (λ q. subst (λ t. F (s k) (cond t new (s k))) (sym q) (same (s k)))
+    where
+      here : (t : Bool) → good p.how ≡ t → cond t Unit (Misses O C k p) → k ≡ key → F (s k) new
+      here true g u e = subst (λ j. F (s j) new) (sym e) (is-good p.how g (s key) new how)
+      here false g off e = absurd (off x is (sym there ∙ sym e))
+
+  -- So the word fares well by all that is listed, if it does by what others do when they are asked.
+  pub word-kept : (R : Rights) → Clear O C good k R.writes → (c : Chain Rest) →
+    ((d : Chain Rest) → Words d → At_word F k c d → (r : Request) → Rightful_request O C (At_word F k c) R.requests r → At_word F k d (O.calls r d).chain) → Kept_by O C R (At_word F k) c
+  word-kept R free c others = record {
+    both = λ d e f p q. chained _ _ _ p q;
+    beside = λ d e p q. subst (λ s. F (d.storage k) (s k)) p (same (d.storage k));
+    wrote = λ d now key new h. written R.writes free d.storage key new h;
+    asked = λ d w now r h. others d w now r h }
+
+-- Which of the ways to write are good for whom: shares that rise for who has a deposit, shares that fall for who has a debt, and an
+-- allowance that is used up for who gave it.
+abbrev pub for_deposit : How → Bool
+for_deposit rises = true
+for_deposit _ = false
+abbrev pub for_debt : How → Bool
+for_debt falls = true
+for_debt _ = false
+abbrev pub for_giver : How → Bool
+for_giver (lowered_by _) = true
+for_giver _ = false
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  pub deposit-good : (h : How) → for_deposit h ≡ true → (old new : ℕ) → Goes_so O C h old new → No_fewer old new
+  deposit-good rises g old new h = h
+  deposit-good anyhow g old new h = absurd (grind_qf g)
+  deposit-good more g old new h = absurd (grind_qf g)
+  deposit-good falls g old new h = absurd (grind_qf g)
+  deposit-good (lowered_by _) g old new h = absurd (grind_qf g)
+  deposit-good (signed_by _ _) g old new h = absurd (grind_qf g)
+  pub debt-good : (h : How) → for_debt h ≡ true → (old new : ℕ) → Goes_so O C h old new → No_more old new
+  debt-good falls g old new h = h
+  debt-good anyhow g old new h = absurd (grind_qf g)
+  debt-good more g old new h = absurd (grind_qf g)
+  debt-good rises g old new h = absurd (grind_qf g)
+  debt-good (lowered_by _) g old new h = absurd (grind_qf g)
+  debt-good (signed_by _ _) g old new h = absurd (grind_qf g)
+  pub giver-good : (h : How) → for_giver h ≡ true → (old new : ℕ) → Goes_so O C h old new → No_larger old new
+  giver-good (lowered_by _) g old new h = omega h
+  giver-good anyhow g old new h = absurd (grind_qf g)
+  giver-good more g old new h = absurd (grind_qf g)
+  giver-good rises g old new h = absurd (grind_qf g)
+  giver-good falls g old new h = absurd (grind_qf g)
+  giver-good (signed_by _ _) g old new h = absurd (grind_qf g)
+
+  -- What a call makes of somebody's shares and of what they allowed, by the list for it.
+  pub deposit-kept : (k : ℕ) → (R : Rights) → Clear O C for_deposit k R.writes → (c : Chain Rest) →
+    ((d : Chain Rest) → Words d → At_word No_fewer k c d → (r : Request) → Rightful_request O C (At_word No_fewer k c) R.requests r → At_word No_fewer k d (O.calls r d).chain) → Kept_by O C R (At_word No_fewer k) c
+  deposit-kept k = word-kept O C No_fewer (λ n. omega) (λ a b c p q. omega (p, q)) for_deposit deposit-good k
+  pub debt-kept : (k : ℕ) → (R : Rights) → Clear O C for_debt k R.writes → (c : Chain Rest) →
+    ((d : Chain Rest) → Words d → At_word No_more k c d → (r : Request) → Rightful_request O C (At_word No_more k c) R.requests r → At_word No_more k d (O.calls r d).chain) → Kept_by O C R (At_word No_more k) c
+  debt-kept k = word-kept O C No_more (λ n. omega) (λ a b c p q. omega (p, q)) for_debt debt-good k
+  pub giver-kept : (k : ℕ) → (R : Rights) → Clear O C for_giver k R.writes → (c : Chain Rest) →
+    ((d : Chain Rest) → Words d → At_word No_larger k c d → (r : Request) → Rightful_request O C (At_word No_larger k c) R.requests r → At_word No_larger k d (O.calls r d).chain) → Kept_by O C R (At_word No_larger k) c
+  giver-kept k = word-kept O C No_larger (λ n. omega) (λ a b c p q. omega (p, q)) for_giver giver-good k
+
+-- Whose word is meant: somebody's entry in the mapping `m`, or what `u` lets `b` do.
+abbrev pub entry : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ
+entry O m u = O.hash 64 (u * 256 ^ 32 + m)
+abbrev pub under : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → ℕ
+under O m u b = O.hash 64 (b * 256 ^ 32 + O.hash 64 (u * 256 ^ 32 + m))
+-- That a list names this very word: the entry of `u`, or what `u` lets `b` do.
+abbrev pub Its_entry : ℕ → ℕ → Call → Base → Type 0
+Its_entry m u C (entry_of (number a) n) = cond (eqb a m) (named C n ≡ u) ⊥
+Its_entry m u C _ = ⊥
+abbrev pub Its_leave : ℕ → ℕ → ℕ → Call → Base → Type 0
+Its_leave m u b C (entry_under (number a) n k) = cond (eqb a m) ((named C n ≡ u) × (named C k ≡ b)) ⊥
+Its_leave m u b C _ = ⊥
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (Its : Base → Type 0) (good : How → Bool) (k : ℕ) where
+  -- That a list names the word only in a good way.
+  abbrev pub Free : List Writes_at → Type 0
+  Free [] = Unit
+  Free (p ∷ ps) = cond (good p.how) Unit (Its p.base → ⊥) × Free ps
+  -- That whatever else it names isn't at the same place, so that no two hashes of this call are the same by chance.
+  abbrev pub Apart : List Writes_at → Type 0
+  Apart [] = Unit
+  Apart (p ∷ ps) = cond (good p.how) Unit ((Its p.base → ⊥) → Misses O C k p) × Apart ps
+  pub clear : (ps : List Writes_at) → Free ps → Apart ps → Clear O C good k ps
+  clear [] free apart = tt
+  clear (p ∷ ps) free apart = (one (good p.how) (free.0) (apart.0), clear ps (free.1) (apart.1))
+    where
+      one : (t : Bool) → cond t Unit (Its p.base → ⊥) → cond t Unit ((Its p.base → ⊥) → Misses O C k p) → cond t Unit (Misses O C k p)
+      one true f a = tt
+      one false f a = a f
+
+  -- What is left to ask of a call with this list: that its places are apart, and that those whom it asks for something, as listed,
+  -- leave the word no worse.
+  abbrev pub Around : (F : ℕ → ℕ → Type 0) → Rights → Chain Rest → Type 0
+  Around F R c = Apart R.writes × ((d : Chain Rest) → Words d → At_word F k c d → (r : Request) → Rightful_request O C (At_word F k c) R.requests r → At_word F k d (O.calls r d).chain)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (u : ℕ) (R : Rights) (c : Chain Rest) where
+  pub deposit-stays : Free O C (Its_entry 52 u C) for_deposit (entry O 52 u) R.writes → Around O C (Its_entry 52 u C) for_deposit (entry O 52 u) No_fewer R c → Kept_by O C R (At_word No_fewer (entry O 52 u)) c
+  deposit-stays free a = deposit-kept O C (entry O 52 u) R (clear O C (Its_entry 52 u C) for_deposit (entry O 52 u) R.writes free (a.0)) c (a.1)
+  pub debt-stays : Free O C (Its_entry 56 u C) for_debt (entry O 56 u) R.writes → Around O C (Its_entry 56 u C) for_debt (entry O 56 u) No_more R c → Kept_by O C R (At_word No_more (entry O 56 u)) c
+  debt-stays free a = debt-kept O C (entry O 56 u) R (clear O C (Its_entry 56 u C) for_debt (entry O 56 u) R.writes free (a.0)) c (a.1)
+  pub leave-stays : (b : ℕ) → Free O C (Its_leave 54 u b C) for_giver (under O 54 u b) R.writes → Around O C (Its_leave 54 u b C) for_giver (under O 54 u b) No_larger R c → Kept_by O C R (At_word No_larger (under O 54 u b)) c
+  leave-stays b free a = giver-kept O C (under O 54 u b) R (clear O C (Its_leave 54 u b C) for_giver (under O 54 u b) R.writes free (a.0)) c (a.1)

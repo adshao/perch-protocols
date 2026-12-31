@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: MIT
+//! What the pool knows about each asset, and how that changes with time.
+//! After `ReserveConfiguration` and `ReserveLogic`.
+
+use crate::abi::events;
+use crate::i_deposit_token;
+use crate::i_stable_token;
+use crate::i_strategy::{self, CalculateInterestRatesParams};
+use crate::math::{RAY, compound_interest, linear_interest, narrow, percent_mul, ray_div, ray_mul, wad_to_ray};
+use evm::{Address, Env, Halves, Outcome, Slot, Stored, U256};
+
+pub struct Reserve {
+    /// See `Terms`.
+    pub terms: Slot,
+    /// What a deposit has grown to since the start, in rays, and the yearly rate.
+    pub income: Halves,
+    /// The same for debt with a variable rate.
+    pub debt: Halves,
+    /// `uint128 currentStableBorrowRate`, `uint40 lastUpdateTimestamp` and `uint16 id`
+    pub rest: Slot,
+    pub a_token: Slot,
+    pub stable_token: Slot,
+    pub variable_token: Slot,
+    pub strategy: Slot,
+    /// What the treasury can claim, scaled down by the income, and what a bridge minted with nothing behind it.
+    pub claims: Halves,
+    /// In the first half: the debt against this asset of users in isolation mode, with two decimals.
+    pub isolated: Halves,
+}
+
+impl Stored for Reserve {
+    fn empty() -> Reserve {
+        Reserve {
+            terms: Slot::empty(),
+            income: Halves::empty(),
+            debt: Halves::empty(),
+            rest: Slot::empty(),
+            a_token: Slot::empty(),
+            stable_token: Slot::empty(),
+            variable_token: Slot::empty(),
+            strategy: Slot::empty(),
+            claims: Halves::empty(),
+            isolated: Halves::empty(),
+        }
+    }
+}
+
+/// What may be done with an asset, in one word.
+#[derive(Clone, Copy)]
+pub struct Terms {
+    pub word: U256,
+}
+
+impl Terms {
+    #[inline]
+    fn flag(self, at: u32) -> bool {
+        self.word.part(at, 1) != U256::ZERO
+    }
+
+    /// How much may be borrowed against this asset, in hundredths of a percent.
+    #[inline]
+    pub fn ltv(self) -> U256 {
+        self.word.part(0, 16)
+    }
+
+    /// At how much debt this asset stops to be enough.
+    #[inline]
+    pub fn threshold(self) -> U256 {
+        self.word.part(16, 16)
+    }
+
+    #[inline]
+    pub fn bonus(self) -> U256 {
+        self.word.part(32, 16)
+    }
+
+    #[inline]
+    pub fn decimals(self) -> u32 {
+        self.word.part(48, 8).low() as u32
+    }
+
+    #[inline]
+    pub fn is_active(self) -> bool {
+        self.flag(56)
+    }
+
+    #[inline]
+    pub fn is_frozen(self) -> bool {
+        self.flag(57)
+    }
+
+    #[inline]
+    pub fn can_be_borrowed(self) -> bool {
+        self.flag(58)
+    }
+
+    #[inline]
+    pub fn has_stable_rate(self) -> bool {
+        self.flag(59)
+    }
+
+    #[inline]
+    pub fn is_paused(self) -> bool {
+        self.flag(60)
+    }
+
+    #[inline]
+    pub fn is_for_isolated(self) -> bool {
+        self.flag(61)
+    }
+
+    #[inline]
+    pub fn is_siloed(self) -> bool {
+        self.flag(62)
+    }
+
+    #[inline]
+    pub fn has_flash_loans(self) -> bool {
+        self.flag(63)
+    }
+
+    /// The treasury's part of the interest.
+    #[inline]
+    pub fn factor(self) -> U256 {
+        self.word.part(64, 16)
+    }
+
+    #[inline]
+    pub fn borrow_cap(self) -> U256 {
+        self.word.part(80, 36)
+    }
+
+    #[inline]
+    pub fn supply_cap(self) -> U256 {
+        self.word.part(116, 36)
+    }
+
+    /// The treasury's part of the bonus.
+    #[inline]
+    pub fn liquidation_fee(self) -> U256 {
+        self.word.part(152, 16)
+    }
+
+    #[inline]
+    pub fn category(self) -> u32 {
+        self.word.part(168, 8).low() as u32
+    }
+
+    #[inline]
+    pub fn unbacked_cap(self) -> U256 {
+        self.word.part(176, 36)
+    }
+
+    #[inline]
+    pub fn debt_ceiling(self) -> U256 {
+        self.word.part(212, 40)
+    }
+}
+
+impl Reserve {
+    #[inline]
+    pub fn terms(&self) -> Terms {
+        Terms { word: self.terms.get() }
+    }
+
+    #[inline]
+    pub fn stable_rate(&self) -> U256 {
+        self.rest.get().part(0, 128)
+    }
+
+    #[inline]
+    pub fn updated(&self) -> U256 {
+        self.rest.get().part(128, 40)
+    }
+
+    #[inline]
+    pub fn id(&self) -> u32 {
+        self.rest.get().part(168, 16).low() as u32
+    }
+
+    #[inline]
+    pub fn set_id(&mut self, id: u32) {
+        self.rest.set(self.rest.get().with_part(168, 16, U256::from(id as u128)));
+    }
+
+    /// What a deposit has grown to until now.
+    pub fn income_now(&self, env: &Env) -> Outcome<U256> {
+        let (index, updated) = (U256::from(self.income.first()), self.updated());
+        if updated == env.time() {
+            return Ok(index);
+        }
+        ray_mul(linear_interest(U256::from(self.income.second()), env.time() - updated), index)
+    }
+
+    pub fn debt_now(&self, env: &Env) -> Outcome<U256> {
+        let (index, updated) = (U256::from(self.debt.first()), self.updated());
+        if updated == env.time() {
+            return Ok(index);
+        }
+        ray_mul(compound_interest(U256::from(self.debt.second()), env.time() - updated)?, index)
+    }
+
+    pub fn accrue(&mut self, scaled: U256) -> Outcome<()> {
+        let scaled = narrow(scaled)?;
+        self.claims.set_first(self.claims.first() + scaled);
+        Ok(())
+    }
+
+    /// Share an amount among all who lend. Gives the new income.
+    pub fn share(&mut self, total: U256, amount: U256) -> Outcome<U256> {
+        let grown = ray_div(wad_to_ray(amount)?, wad_to_ray(total)?)? + RAY;
+        let income = ray_mul(grown, U256::from(self.income.first()))?;
+        self.income.set_first(narrow(income)?);
+        Ok(income)
+    }
+}
+
+/// A reserve while a call works with it: how it was, and in `next_` how it will be.
+#[derive(Drop)]
+pub struct Cache {
+    pub terms: Terms,
+    pub scaled_debt: U256,
+    pub next_scaled_debt: U256,
+    pub stable_principal: U256,
+    pub stable_debt: U256,
+    pub next_stable_debt: U256,
+    pub stable_rate: U256,
+    pub next_stable_rate: U256,
+    pub income: U256,
+    pub next_income: U256,
+    pub income_rate: U256,
+    pub debt: U256,
+    pub next_debt: U256,
+    pub debt_rate: U256,
+    pub a_token: Address,
+    pub stable_token: Address,
+    pub variable_token: Address,
+    pub updated: U256,
+    pub stable_updated: U256,
+}
+
+/// Read a reserve, and bring it up to now.
+pub fn open(env: &mut Env, reserve: &mut Reserve) -> Outcome<Cache> {
+    let (income, debt) = (U256::from(reserve.income.first()), U256::from(reserve.debt.first()));
+    let stable_token = Address::of(reserve.stable_token.get());
+    let variable_token = Address::of(reserve.variable_token.get());
+    let scaled_debt = i_deposit_token::scaled_total_supply(env, reserve, variable_token)?;
+    let (stable_principal, stable_debt, stable_rate, stable_updated) =
+        i_stable_token::get_supply_data(env, reserve, stable_token)?;
+    let mut cache = Cache {
+        terms: reserve.terms(),
+        scaled_debt,
+        next_scaled_debt: scaled_debt,
+        stable_principal,
+        stable_debt,
+        next_stable_debt: stable_debt,
+        stable_rate,
+        next_stable_rate: stable_rate,
+        income,
+        next_income: income,
+        income_rate: U256::from(reserve.income.second()),
+        debt,
+        next_debt: debt,
+        debt_rate: U256::from(reserve.debt.second()),
+        a_token: Address::of(reserve.a_token.get()),
+        stable_token,
+        variable_token,
+        updated: reserve.updated(),
+        stable_updated: U256::from(stable_updated as u128),
+    };
+    update(env, reserve, &mut cache)?;
+    Ok(cache)
+}
+
+fn update(env: &Env, reserve: &mut Reserve, cache: &mut Cache) -> Outcome<()> {
+    let now = env.time().part(0, 40);
+    if cache.updated == now {
+        return Ok(());
+    }
+    if cache.income_rate != U256::ZERO {
+        cache.next_income = ray_mul(linear_interest(cache.income_rate, env.time() - cache.updated), cache.income)?;
+        reserve.income.set_first(narrow(cache.next_income)?);
+    }
+    if cache.scaled_debt != U256::ZERO {
+        cache.next_debt = ray_mul(compound_interest(cache.debt_rate, env.time() - cache.updated)?, cache.debt)?;
+        reserve.debt.set_first(narrow(cache.next_debt)?);
+    }
+    let factor = cache.terms.factor();
+    if factor != U256::ZERO {
+        // The interest since the last time, on both kinds of debt.
+        let variable_before = ray_mul(cache.scaled_debt, cache.debt)?;
+        let variable_now = ray_mul(cache.scaled_debt, cache.next_debt)?;
+        let grown = compound_interest(cache.stable_rate, cache.updated - cache.stable_updated)?;
+        let stable_before = ray_mul(cache.stable_principal, grown)?;
+        let interest = variable_now + cache.stable_debt - variable_before - stable_before;
+        let part = percent_mul(interest, factor)?;
+        if part != U256::ZERO {
+            reserve.accrue(ray_div(part, cache.next_income)?)?;
+        }
+    }
+    reserve.rest.set(reserve.rest.get().with_part(128, 40, now));
+    Ok(())
+}
+
+/// Set the rates that follow from what is lent now, with `added` and `taken` of the asset still to come and go.
+pub fn set_rates(
+    env: &mut Env,
+    reserve: &mut Reserve,
+    cache: &Cache,
+    asset: Address,
+    added: U256,
+    taken: U256,
+) -> Outcome<()> {
+    let given = CalculateInterestRatesParams {
+        unbacked: U256::from(reserve.claims.second()),
+        liquidity_added: added,
+        liquidity_taken: taken,
+        total_stable_debt: cache.next_stable_debt,
+        total_variable_debt: ray_mul(cache.next_scaled_debt, cache.next_debt)?,
+        average_stable_borrow_rate: cache.next_stable_rate,
+        reserve_factor: cache.terms.factor(),
+        reserve: asset,
+        a_token: cache.a_token,
+    };
+    let strategy = Address::of(reserve.strategy.get());
+    let (income, stable, variable) = i_strategy::calculate_interest_rates(env, reserve, strategy, given)?;
+    reserve.income.set_second(narrow(income)?);
+    reserve.rest.set(reserve.rest.get().with_part(0, 128, U256::from(narrow(stable)?)));
+    reserve.debt.set_second(narrow(variable)?);
+    events::reserve_data_updated(env, asset, income, stable, variable, cache.next_income, cache.next_debt);
+    Ok(())
+}

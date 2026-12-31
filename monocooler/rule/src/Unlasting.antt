@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What `Lasting.antt` finds of each way through a leg, for `backing.py`. Nothing is proved here, and no proof rests on this.
+from Prim.Native.Nat use ℕ, suc
+from cooler.Backed use Truth, Vault, Way, all_there, did_what, strange, truths_at, way_at
+from cooler.Lasting use harmless, last_checks, lasts, may_first, name_at, name_there
+from cooler.Unbacked use Where, all_data, behind, comes, ended, needed, nowhere, post, with_data
+from lifter.Cases use Step, call, gave, staged, test, worked
+from lifter.Kept use start_of, yes
+from lifter.Legs use Post
+from lifter.Terms use Data, Exp
+from lifter.Walk use SChain, SRequest, Tree, asking, back, clouding, fails, gives, noting, split, staging, undone, working
+from native.Bool use eqb
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none
+
+-- What isn't right: it isn't clear that whoever calls may do this, the address that the call names isn't where it is said to be,
+-- something isn't true at the next post, a call of which nothing is known, or a write that may make an address have less.
+pub data Amiss : Type 0 where
+  anyone : List Step → Amiss
+  lost_name : List Exp → Amiss
+  untrue : Amiss
+  asks : SRequest → Amiss
+  less : Exp → Exp → Amiss
+
+abbrev writes : List Step → Vault → List Truth → Option Exp → List Step → ℕ → List (Exp × Exp) → List Amiss
+writes w V T y p e [] = []
+writes w V T y p e (u ∷ ws) = cond (harmless w V T y p e ws u.0 u.1) [] (less u.0 u.1 ∷ []) ++ writes w V T y p e ws
+abbrev wrong : List Step → Vault → List Truth → Option Exp → List Step → ℕ → List (Exp × Exp) → List Amiss
+wrong w V T y [] e ws = writes w V T y [] e ws
+wrong w V T y (call i q t ∷ p) e ws = cond (eqb e (suc i)) (wrong w V T y p t.epoch t.stored ++ (cond (yes (did_what w V T p i t q)) [] (asks q ∷ []) ++ writes w V T y (call i q t ∷ p) e ws)) (wrong w V T y p e ws)
+wrong w V T y (test _ _ ∷ p) e ws = wrong w V T y p e ws
+wrong w V T y (worked _ _ _ ∷ p) e ws = wrong w V T y p e ws
+wrong w V T y (staged _ _ _ _ _ _ _ ∷ p) e ws = []
+
+abbrev goes : Vault → List Truth → List (List Truth) → ℕ → Option ℕ → List Way → ℕ → List Step → List Exp → SChain → Where → List Amiss
+goes V T ts m but ks i p xs s h = cond (strange p V T p) [] (cond (may_first i p m but) [] (anyone p ∷ []) ++ (cond (lasts p V T (name_at but ks i) (start_of i) p s.epoch s.stored) [] (wrong p V T (name_at but ks i) p s.epoch s.stored) ++ there h))
+  where
+    there : Where → List Amiss
+    there (post j l) = cond (name_there (way_at ks j) (name_at but ks i) xs) [] (lost_name xs ∷ []) ++ cond (all_there p V T xs s (truths_at ts j)) [] (untrue ∷ [])
+    there _ = []
+
+-- `i` is the number of the leg: 0 for the first, or one more than that of the post where it begins.
+abbrev pub unlasting : Vault → List Post → List (List Truth) → List Truth → ℕ → Option ℕ → List Way → ℕ → List Step → Tree → List (Where × List Amiss)
+unlasting V ps ts T m but ks i p (split e t u) = unlasting V ps ts T m but ks i (test e false ∷ p) t ++ unlasting V ps ts T m but ks i (test e true ∷ p) u
+unlasting V ps ts T m but ks i p (asking j q c t) = unlasting V ps ts T m but ks i (call j q c ∷ p) t
+unlasting V ps ts T m but ks i p (noting _ _ _ _ _ t) = unlasting V ps ts T m but ks i p t
+unlasting V ps ts T m but ks i p (clouding _ _ t) = unlasting V ps ts T m but ks i p t
+unlasting V ps ts T m but ks i p (working j k xs t) = unlasting V ps ts T m but ks i (worked j k xs ∷ p) t
+unlasting V ps ts T m but ks i p (staging j k xs s l h zs t) = unlasting V ps ts T m but ks i (staged j k xs s l h zs ∷ p) t
+unlasting V ps ts T m but ks i p (gives d c) = (ended, goes (with_data V (all_data V T p [] c)) T ts m but ks i p [] c ended) ∷ []
+unlasting V ps ts T m but ks i p (undone d) = []
+unlasting V ps ts T m but ks i p fails = []
+unlasting V ps ts T m but ks i p (back xs s) = let h : _ = comes ps xs s in (h, goes (with_data V (all_data V T p (behind xs) s.chain)) T ts m but ks i p (behind xs) s.chain h) ∷ []
+unlasting V ps ts T m but ks i p _ = (nowhere, []) ∷ []
+
+-- What the second rule needs of each way.
+abbrev pub lasting_needs : Vault → List Post → List (List Truth) → ℕ → Option ℕ → List Way → ℕ → List Truth → List Step → Tree → List (Option (List Data))
+lasting_needs V ps ts m but ks i T p (split e t u) = lasting_needs V ps ts m but ks i T (test e false ∷ p) t ++ lasting_needs V ps ts m but ks i T (test e true ∷ p) u
+lasting_needs V ps ts m but ks i T p (asking j q c t) = lasting_needs V ps ts m but ks i T (call j q c ∷ p) t
+lasting_needs V ps ts m but ks i T p (noting _ _ _ _ _ t) = lasting_needs V ps ts m but ks i T p t
+lasting_needs V ps ts m but ks i T p (clouding _ _ t) = lasting_needs V ps ts m but ks i T p t
+lasting_needs V ps ts m but ks i T p (working j k xs t) = lasting_needs V ps ts m but ks i T (worked j k xs ∷ p) t
+lasting_needs V ps ts m but ks i T p (staging j k xs s l h zs t) = lasting_needs V ps ts m but ks i T (staged j k xs s l h zs ∷ p) t
+lasting_needs V ps ts m but ks i T p (gives d c) = needed (λ L. (last_checks (with_data V L) m but ks ts).ends i p (gave d c)) (all_data V T p [] c) ∷ []
+lasting_needs V ps ts m but ks i T p (back xs s) = elim (comes ps xs s) [ ended ↦ none | nowhere ↦ none | post j l ↦
+  needed (λ L. (last_checks (with_data V L) m but ks ts).leaves i j p (behind xs) s) (all_data V T p (behind xs) s.chain) ] ∷ []
+lasting_needs V ps ts m but ks i T p _ = []

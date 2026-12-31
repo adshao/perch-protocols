@@ -1,0 +1,309 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What only the factory and its owner may do: say which part of the fees the protocol gets, collect that part, and say who
+-- `lmPool` is.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use End, Step, Went, call, ending, gave, refused, test, staged, worked
+from lifter.Course use only, only-is, value-is, value_at
+from lifter.Facts use chain_of, request_of, written
+from lifter.Fields use field, field-is, same_bytes, same_bytes-is
+from lifter.Places use Facts, Known, both_true, by_case, left, right
+from lifter.Rule use seen, seen-is
+from lifter.Sums use is, is-is, or, or-is, told, told-is
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, atom, chain_at, duo, empty, eval, eval-small, got, held, input, num, part, reply
+from lifter.Walk use SChain, SRequest
+from lifter.World use Call, Chain, Ending, Outside, Request, W, binary, bit, fetch, gives_back, reverts
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb-eq-false_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from loops use FACTORY, TOKEN0, TOKEN1, factory, factory-is, token0, token0-is, token1, token1-is
+from package.proofs.Pay use All, But_one, Order, Settled, but_one, but_one-is, compared, compared-is, equals, equals-is, settles, settles-is
+from package.proofs.Pool use Ends, LM_POOL, Passes, To, calling, calling-is, ends, price, scene
+from package.proofs.Sent use with_open
+from package.proofs.Shut use Left_alone, SET_LM_POOL
+
+-- Slot 1 with these in the 32 bits of the protocol's parts, and in the byte that says whether the pool is open.
+abbrev pub with_part : ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+with_part v b s x = cond (eqb x 1) (v + (b * 2 ^ 32 + s 1 / 2 ^ 40 * 2 ^ 40)) (s x)
+-- And with this account as `lmPool`.
+abbrev pub with_lm_pool : ℕ → (ℕ → ℕ) → ℕ → ℕ
+with_lm_pool a s x = cond (eqb x LM_POOL) (a + s LM_POOL / 2 ^ 160 * 2 ^ 160) (s x)
+
+-- That the caller is the factory, or else whom the factory names as its owner, asked while this is in the storage and
+-- nothing else changed.
+abbrev pub Owner : {Rest : Type 0} → Outside Rest → Call → (ℕ → ℕ) → Chain Rest → Type 0
+Owner O C then c = (C.caller ≡ factory C) ⊎ ((r : Request) × ((d : Chain _) × ((((r.kind ≡ 250) × (r.target ≡ factory C % 2 ^ 160)) × ((r.size ≡ 4) × (r.input ≡ 0x8da5cb5b))) ×
+  (((d.rest ≡ c.rest) × ((x : ℕ) → d.storage x ≡ then x)) × (((O.calls r d).result ≡ 0 → ⊥) × (C.caller ≡ fetch 32 (O.calls r d).bytes 0 % 2 ^ 160))))))
+
+abbrev S1 : Exp
+S1 = held 0 (num 1)
+-- That only slot 1 was written, and there only the parts, with what passes, and the byte after them, with b.
+abbrev slot_so : Facts → List (Exp × Exp) → (Exp → Bool) → ℕ → Bool
+slot_so f ws good b = only (num 1 ∷ []) ws && elim (value_at f 0 (num 1) ws) [ none ↦ false | some z ↦
+  is (field f z 40 216) (field f S1 40 216) && (good (field f z 0 32) && is (field f z 32 8) (num b)) ]
+
+some_true : {A : Type 0} → (o : Option A) → (k : A → Bool) → elim o [ none ↦ false | some v ↦ k v ] ≡ true → (v : A) × ((o ≡ some v) × (k v ≡ true))
+some_true none k h = absurd (grind_qf h)
+some_true (some v) k h = (v, (refl, h))
+
+-- What was stored when the owner was asked for: that the pool is shut, or nothing.
+abbrev shuts : Facts → List (Exp × Exp) → Bool
+shuts f ws = slot_so f ws (λ v. is v (field f S1 0 32)) 0
+abbrev nothing : Facts → List (Exp × Exp) → Bool
+nothing f [] = true
+nothing f (_ ∷ _) = false
+
+abbrev names_owner : (Facts → List (Exp × Exp) → Bool) → Facts → List Step → ℕ → SRequest → SChain → Bool
+names_owner so f all i q r = ((eqb q.kind 250 && is q.target FACTORY) && same_bytes 20 f q.input (part 4 (num 0x8da5cb5b) empty)) &&
+  ((eqb r.epoch 0 && so f r.stored) && (seen (got i) true all && seen (duo 20 (atom 0) (duo 22 (num (2 ^ 160 - 1)) (reply i 0))) true all))
+abbrev asked : (Facts → List (Exp × Exp) → Bool) → Facts → List Step → List Step → Bool
+asked so f all [] = false
+asked so f all (worked i n xs ∷ p) = asked so f all p
+asked so f all (staged i k xs t l g zs ∷ p) = asked so f all p
+asked so f all (test e b ∷ p) = asked so f all p
+asked so f all (call i q r ∷ p) = or (names_owner so f all i q r) (asked so f all p)
+-- Whether the caller is the factory, or that was asked.
+abbrev owned : (Facts → List (Exp × Exp) → Bool) → Facts → List Step → Bool
+owned so f all = or (seen (duo 20 FACTORY (atom 0)) true all) (asked so f all all)
+
+-- A part of the fees that the protocol may get: none, or from 10% to 40%, in 10000ths.
+abbrev pub Allowed : ℕ → Type 0
+Allowed n = (n ≡ 0) ⊎ ((1000 ≤ n) × (n ≤ 4000))
+abbrev allowed : Facts → List Exp → Bool
+allowed f x = or (equals f (num 0) x) (compared f 16 x (num 1000 ∷ []) 0 f && compared f 17 x (num 4000 ∷ []) 0 f)
+abbrev asked_part : Facts → ℕ → List Exp
+asked_part f a = field f (input (num a)) 0 32 ∷ []
+-- Whether this is the first number and 2^16 times the second.
+abbrev joins : Facts → Exp → Bool
+joins f v = let s : Exp = right v in is v (duo 22 (num (2 ^ 32 - 1)) (duo 1 (left s) (right s))) && (is (field f (left s) 0 32) (field f (input (num 4)) 0 32) &&
+  (is (field f (right s) 16 16) (field f (input (num 36)) 0 16) && is (field f (right s) 0 16) (num 0)))
+
+abbrev sets : Facts → List Step → End → Bool
+sets f0 p (refused d) = true
+sets f0 p (gave d s) = let f : Facts = told f0 p in owned shuts f p && ((eqb s.epoch 0 && slot_so f s.stored (joins f) 1) && (allowed f (asked_part f 4) && allowed f (asked_part f 36)))
+
+-- What a call that sets the protocol's parts does.
+abbrev pub Sets : {Rest : Type 0} → Outside Rest → Call → Chain Rest → Ending Rest → Type 0
+Sets O C c (reverts n b) = Unit
+Sets O C c (gives_back n b e) = let v0 : ℕ = fetch 32 C.input 4 % 2 ^ 32 in let v1 : ℕ = fetch 32 C.input 36 % 2 ^ 32 in
+  Owner O C (with_open 0 c.storage) c × ((Allowed v0 × Allowed v1) × ((e.rest ≡ c.rest) × ((x : ℕ) → e.storage x ≡ with_part (v0 + 2 ^ 16 * v1) 1 c.storage x)))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev s0 : ℕ → ℕ
+  s0 = G.first.storage
+
+  bits : (e : Exp) → (i j : ℕ) → i + j ≤ 256 → va (field f e i j) ≡ va e / 2 ^ i % 2 ^ j
+  bits e i j q = field-is G fair f kn e i j q
+
+  slot-is : (ws : List (Exp × Exp)) → (good : Exp → Bool) → (b : ℕ) → b < 2 ^ 8 → slot_so f ws good b ≡ true →
+    (v : Exp) × ((good v ≡ true) × ((x : ℕ) → written G s0 ws x ≡ with_part (va v) b s0 x))
+  slot-is ws good b small h =
+    let u : _ = both_true _ _ h in let z : _ = some_true (value_at f 0 (num 1) ws) _ (u.1) in
+    let k : _ = both_true _ _ (z.1.1) in let m : _ = both_true _ _ (k.1) in
+    (field f z.0 0 32, (m.0, so z.0 (u.0) (z.1.0) (k.0) (m.1)))
+    where
+      parts : (z s v b : ℕ) → z < W → s < W → z / 2 ^ 40 % 2 ^ 216 ≡ s / 2 ^ 40 % 2 ^ 216 → v ≡ z % 2 ^ 32 → z / 2 ^ 32 % 2 ^ 8 ≡ b →
+        z ≡ v + (b * 2 ^ 32 + s / 2 ^ 40 * 2 ^ 40)
+      parts z s v b hz hs q r t = omega (hz, hs, q, r, t)
+      so : (z : Exp) → only (num 1 ∷ []) ws ≡ true → value_at f 0 (num 1) ws ≡ some z → is (field f z 40 216) (field f S1 40 216) ≡ true →
+        is (field f z 32 8) (num b) ≡ true → (x : ℕ) → written G s0 ws x ≡ with_part (va (field f z 0 32)) b s0 x
+      so z o hv q r x = by_case _ (eqb x 1)
+        (λ y. ap (written G s0 ws) ((eqb-eq-true_iff x 1).0 y) ∙ value-is G fair f kn 0 (num 1) ws z hv
+          ∙ parts (va z) (s0 1) (va (field f z 0 32)) b (eval-small G fair z) (fair.storage 0 1)
+              (sym (bits z 40 216 omega) ∙ ap va (is-is _ (field f S1 40 216) q) ∙ bits S1 40 216 omega) (bits z 0 32 omega ∙ ap (λ t. t % 2 ^ 32) (native.Nat.div-one (va z)))
+              (sym (bits z 32 8 omega) ∙ ap va (is-is _ (num b) r) ∙ mod-eq_of_lt {n = b} {m = W} (omega small))
+          ∙ sym (ap (λ c. cond c (va (field f z 0 32) + (b * 2 ^ 32 + s0 1 / 2 ^ 40 * 2 ^ 40)) (s0 x)) y))
+        (λ y. only-is G (num 1 ∷ []) s0 ws o x ((eqb-eq-false_iff x 1).0 y, tt)
+          ∙ sym (ap (λ c. cond c (va (field f z 0 32) + (b * 2 ^ 32 + s0 1 / 2 ^ 40 * 2 ^ 40)) (s0 x)) y))
+
+  -- With the parts as they were, only the byte after them is new.
+  as-was : (v b : ℕ) → v ≡ s0 1 % 2 ^ 32 → (x : ℕ) → with_part v b s0 x ≡ with_open b s0 x
+  as-was v b e x = ap (λ t. cond (eqb x 1) (t + (b * 2 ^ 32 + s0 1 / 2 ^ 40 * 2 ^ 40)) (s0 x)) e
+
+  -- What such a check of what was stored has to be enough for.
+  abbrev Then : (Facts → List (Exp × Exp) → Bool) → (ℕ → ℕ) → Type 0
+  Then so then = (ws : List (Exp × Exp)) → so f ws ≡ true → (x : ℕ) → written G s0 ws x ≡ then x
+  shuts-is : Then shuts (with_open 0 s0)
+  shuts-is ws h x = let s : _ = slot-is ws (λ v. is v (field f S1 0 32)) 0 omega h in
+    s.1.1 x ∙ as-was (va s.0) 0 (ap va (is-is s.0 (field f S1 0 32) (s.1.0)) ∙ bits S1 0 32 omega ∙ ap (λ t. t % 2 ^ 32) (native.Nat.div-one (s0 1))) x
+  nothing-is : Then nothing s0
+  nothing-is [] h x = refl
+  nothing-is (w ∷ ws) h x = absurd (grind_qf h)
+
+  same_one : (x y : ℕ) → (binary 20 x y ≡ 0 → ⊥) → x ≡ y
+  unfolding binary
+  same_one x y h = by_case _ (eqb x y) (λ q. (eqb-eq-true_iff _ _).0 q) (λ q. absurd (h (ap bit q)))
+
+  mod _ (so : Facts → List (Exp × Exp) → Bool) (then : ℕ → ℕ) (enough : Then so then) where
+    asked-is : (all : List Step) → Went G all → (p : List Step) → Went G p → asked so f all p ≡ true → Owner G.outside G.call then G.first
+    unfolding binary
+    asked-is all w [] k h = absurd (grind_qf h)
+    asked-is all w (worked i n xs ∷ p) k h = asked-is all w p (k.1) h
+    asked-is all w (staged i n xs t l g zs ∷ p) k h = asked-is all w p (k.1) h
+    asked-is all w (test e b ∷ p) k h = asked-is all w p (k.1) h
+    asked-is all w (call i q r ∷ p) k h = or-is (names_owner so f all i q r) (asked so f all p) (λ y. named y) (λ y. asked-is all w p (k.1) y) h
+      where
+        R : Request
+        R = request_of G q
+        D : Chain Rest
+        D = chain_of G r
+        named : names_owner so f all i q r ≡ true → Owner G.outside G.call then G.first
+        named y =
+          let u : _ = both_true _ _ y in let a : _ = both_true _ _ (u.0) in let a0 : _ = both_true _ _ (a.0) in let b : _ = both_true _ _ (u.1) in
+          let c : _ = both_true _ _ (b.0) in let z : _ = both_true _ _ (b.1) in
+          let e : r.epoch ≡ 0 = (eqb-eq-true_iff r.epoch 0).0 (c.0) in
+          let m : _ = same_bytes-is G fair f kn 20 q.input (part 4 (num 0x8da5cb5b) empty) (a.1) in
+          inr (R, (D, ((((eqb-eq-true_iff q.kind 250).0 (a0.0), ap (λ t. va t % 2 ^ 160) (is-is q.target FACTORY (a0.1)) ∙ ap (λ t. t % 2 ^ 160) (factory-is G)), (m.1, m.0 0)),
+            ((ap (λ n. (chain_at G n).rest) e, λ x. ap (λ n. written G (chain_at G n).storage r.stored x) e ∙ enough r.stored (c.1) x),
+              (subst (λ t. t.result ≡ 0 → ⊥) (k.0) (seen-is G (got i) true all (z.0) w),
+                who (seen-is G (duo 20 (atom 0) (duo 22 (num (2 ^ 160 - 1)) (reply i 0))) true all (z.1) w) ∙ ap (λ t. fetch 32 t.bytes 0 % 2 ^ 160) (k.0))))))
+          where
+            who : (binary 20 G.call.caller (binary 22 (2 ^ 160 - 1) (fetch 32 (G.answers i).bytes 0)) ≡ 0 → ⊥) → G.call.caller ≡ fetch 32 (G.answers i).bytes 0 % 2 ^ 160
+            who h = same_one _ _ h ∙ bit_and_comm (2 ^ 160 - 1) (fetch 32 (G.answers i).bytes 0) ∙ bit_and-two-pow-sub-one 160 (fetch 32 (G.answers i).bytes 0)
+
+    owned-is : (all : List Step) → Went G all → owned so f all ≡ true → Owner G.outside G.call then G.first
+    owned-is all w h = or-is (seen (duo 20 FACTORY (atom 0)) true all) (asked so f all all)
+      (λ q. inl (sym (same_one (va FACTORY) G.call.caller (seen-is G (duo 20 FACTORY (atom 0)) true all q w)) ∙ factory-is G)) (λ q. asked-is all w all w q) h
+
+  allowed-is : (a : ℕ) → allowed f (asked_part f a) ≡ true → a < W → Allowed (fetch 32 G.call.input a % 2 ^ 32)
+  unfolding binary
+  allowed-is a h l = or-is (equals f (num 0) (asked_part f a)) _
+    (λ q. inl (sym (equals-is G fair f kn (num 0) (asked_part f a) V here q)))
+    (λ q. let u : _ = both_true _ _ q in inr (least (compared-is G fair f kn 16 (asked_part f a) (num 1000 ∷ []) V 1000 0 here (refl, tt) f kn (u.0)), most (compared-is G fair f kn 17 (asked_part f a) (num 4000 ∷ []) V 4000 0 here (refl, tt) f kn (u.1)))) h
+    where
+      V : ℕ
+      V = fetch 32 G.call.input a % 2 ^ 32
+      here : All G fair f kn (asked_part f a) V
+      here = (bits (input (num a)) 0 32 omega ∙ ap (λ t. t % 2 ^ 32) (native.Nat.div-one (va (input (num a)))) ∙ ap (λ t. fetch 32 G.call.input t % 2 ^ 32) (mod-eq_of_lt {n = a} {m = W} l), tt)
+      flag : (b : Bool) → bit b ≡ 0 → b ≡ false
+      flag true h = absurd (grind_qf h)
+      flag false h = refl
+      least : binary 16 V 1000 ≡ 0 → 1000 ≤ V
+      least h = (ltb-eq-false_iff V 1000).0 (flag _ h)
+      most : binary 17 V 4000 ≡ 0 → V ≤ 4000
+      most h = (ltb-eq-false_iff 4000 V).0 (flag _ h)
+
+  sum-is : (x y a b : ℕ) → x < W → y < W → x % 2 ^ 32 ≡ a → y / 2 ^ 16 % 2 ^ 16 ≡ b % 2 ^ 16 → y % 2 ^ 16 ≡ 0 → a ≤ 4000 → b ≤ 4000 → (x + y) % W % 2 ^ 32 ≡ a + 2 ^ 16 * b
+  sum-is x y a b hx hy p q r l m = omega (hx, hy, p, q, r, l, m)
+  few : (n : ℕ) → Allowed n → n ≤ 4000
+  few n (inl e) = omega e
+  few n (inr e) = e.1
+
+  joins-is : (v : Exp) → joins f v ≡ true → Allowed (fetch 32 G.call.input 4 % 2 ^ 32) → Allowed (fetch 32 G.call.input 36 % 2 ^ 32) →
+    va v ≡ fetch 32 G.call.input 4 % 2 ^ 32 + 2 ^ 16 * (fetch 32 G.call.input 36 % 2 ^ 32)
+  unfolding binary
+  joins-is v h a b = let s : Exp = right v in let x : Exp = left s in let y : Exp = right s in let u : _ = both_true _ _ h in let w : _ = both_true _ _ (u.1) in let z : _ = both_true _ _ (w.1) in
+    let i0 : ℕ = fetch 32 G.call.input 4 in let i1 : ℕ = fetch 32 G.call.input 36 in
+    ap va (is-is v (duo 22 (num (2 ^ 32 - 1)) (duo 1 x y)) (u.0)) ∙ bit_and_comm (2 ^ 32 - 1) ((va x + va y) % W) ∙ bit_and-two-pow-sub-one 32 ((va x + va y) % W)
+      ∙ sum-is (va x) (va y) (i0 % 2 ^ 32) (i1 % 2 ^ 32) (eval-small G fair x) (eval-small G fair y)
+          (sym (low x 32 omega) ∙ ap va (is-is (field f x 0 32) (field f (input (num 4)) 0 32) (w.0)) ∙ low (input (num 4)) 32 omega)
+          (sym (bits y 16 16 omega) ∙ ap va (is-is (field f y 16 16) (field f (input (num 36)) 0 16) (z.0)) ∙ low (input (num 36)) 16 omega ∙ deep i1)
+          (sym (low y 16 omega) ∙ ap va (is-is (field f y 0 16) (num 0) (z.1))) (few _ a) (few _ b)
+    where
+      low : (e : Exp) → (n : ℕ) → n ≤ 256 → va (field f e 0 n) ≡ va e % 2 ^ n
+      low e n q = bits e 0 n (omega q) ∙ ap (λ t. t % 2 ^ n) (native.Nat.div-one (va e))
+      deep : (x : ℕ) → x % 2 ^ 16 ≡ x % 2 ^ 32 % 2 ^ 16
+      deep x = omega
+
+sets-is : {Rest : Type 0} → (G : Scene Rest) → Fair G → (f0 : Facts) → Known G f0 → (p : List Step) → Went G p → (e : End) → sets f0 p e ≡ true → Sets G.outside G.call G.first (ending G e)
+sets-is G fair f0 kn0 p w (refused d) h = tt
+sets-is G fair f0 kn0 p w (gave d s) h =
+  let f : Facts = told f0 p in let kn : Known G f = told-is G fair f0 kn0 p w in
+  let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let a : _ = both_true _ _ (v.0) in let b : _ = both_true _ _ (v.1) in
+  let e : s.epoch ≡ 0 = (eqb-eq-true_iff s.epoch 0).0 (a.0) in
+  let k0 : _ = allowed-is G fair f kn 4 (b.0) omega in let k1 : _ = allowed-is G fair f kn 36 (b.1) omega in
+  let z : _ = slot-is G fair f kn s.stored (joins f) 1 omega (a.1) in
+  (owned-is G fair f kn shuts (with_open 0 G.first.storage) (shuts-is G fair f kn) p w (u.0), ((k0, k1), (ap (λ n. (chain_at G n).rest) e,
+    λ x. ap (λ n. written G (chain_at G n).storage s.stored x) e ∙ z.1.1 x ∙ ap (λ t. with_part t 1 G.first.storage x) (joins-is G fair f kn z.0 (z.1.0) k0 k1))))
+
+abbrev pub SET : ℕ
+SET = 0xb0d0d211
+set-right : Passes (calling SET) (sets (calling SET))
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+set-right = (refl, refl)
+
+-- That `setLmPool` writes the account that it is given in the 160 bits for it, and nothing else.
+abbrev names_pool : List Step → End → Bool
+names_pool p (refused d) = true
+names_pool p (gave d s) = let f : Facts = told (calling SET_LM_POOL) p in owned nothing f p && (eqb s.epoch 0 && (only (num LM_POOL ∷ []) s.stored && elim (value_at f 0 (num LM_POOL) s.stored) [ none ↦ false | some z ↦
+  is (field f z 0 160) (field f (input (num 4)) 0 160) && is (field f z 160 96) (field f (held 0 (num LM_POOL)) 160 96) ]))
+names-right : Passes (calling SET_LM_POOL) names_pool
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+names-right = (refl, refl)
+
+abbrev pub Names_pool : {Rest : Type 0} → Outside Rest → Call → Chain Rest → Ending Rest → Type 0
+Names_pool O C c (reverts n b) = Unit
+Names_pool O C c (gives_back n b e) = Owner O C c.storage c × ((e.rest ≡ c.rest) × ((x : ℕ) → e.storage x ≡ with_lm_pool (fetch 32 C.input 4 % 2 ^ 160) c.storage x))
+
+names_pool-is : {Rest : Type 0} → (G : Scene Rest) → Fair G → Known G (calling SET_LM_POOL) → (p : List Step) → Went G p → (e : End) → names_pool p e ≡ true → Names_pool G.outside G.call G.first (ending G e)
+names_pool-is G fair kn0 p w (refused d) h = tt
+names_pool-is G fair kn0 p w (gave d s) h =
+  let f : Facts = told (calling SET_LM_POOL) p in let kn : Known G f = told-is G fair (calling SET_LM_POOL) kn0 p w in
+  let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let a : _ = both_true _ _ (v.1) in
+  let e : s.epoch ≡ 0 = (eqb-eq-true_iff s.epoch 0).0 (v.0) in
+  let z : _ = some_true (value_at f 0 (num LM_POOL) s.stored) _ (a.1) in let k : _ = both_true _ _ (z.1.1) in
+  let low : (e : Exp) → eval G (field f e 0 160) ≡ eval G e % 2 ^ 160 = λ e. bits G fair f kn e 0 160 omega ∙ ap (λ t. t % 2 ^ 160) (native.Nat.div-one (eval G e)) in
+  let new : eval G z.0 ≡ fetch 32 G.call.input 4 % 2 ^ 160 + s0 LM_POOL / 2 ^ 160 * 2 ^ 160 = join (eval G z.0) (s0 LM_POOL) _ (eval-small G fair z.0) (fair.storage 0 LM_POOL)
+    (sym (low z.0) ∙ ap (eval G) (is-is _ (field f (input (num 4)) 0 160) (k.0)) ∙ low (input (num 4)))
+    (sym (bits G fair f kn z.0 160 96 omega) ∙ ap (eval G) (is-is _ (field f (held 0 (num LM_POOL)) 160 96) (k.1)) ∙ bits G fair f kn (held 0 (num LM_POOL)) 160 96 omega) in
+  (owned-is G fair f kn nothing s0 (nothing-is G fair f kn) p w (u.0), (ap (λ n. (chain_at G n).rest) e, λ x. ap (λ n. written G (chain_at G n).storage s.stored x) e ∙ by_case _ (eqb x LM_POOL)
+    (λ y. ap (written G s0 s.stored) ((eqb-eq-true_iff x LM_POOL).0 y) ∙ value-is G fair f kn 0 (num LM_POOL) s.stored z.0 (z.1.0) ∙ new
+      ∙ sym (ap (λ c. cond c (fetch 32 G.call.input 4 % 2 ^ 160 + s0 LM_POOL / 2 ^ 160 * 2 ^ 160) (s0 x)) y))
+    (λ y. only-is G (num LM_POOL ∷ []) s0 s.stored (a.0) x ((eqb-eq-false_iff x LM_POOL).0 y, tt) ∙ sym (ap (λ c. cond c (fetch 32 G.call.input 4 % 2 ^ 160 + s0 LM_POOL / 2 ^ 160 * 2 ^ 160) (s0 x)) y))))
+  where
+    s0 : ℕ → ℕ
+    s0 = G.first.storage
+    join : (z s a : ℕ) → z < W → s < W → z % 2 ^ 160 ≡ a → z / 2 ^ 160 % 2 ^ 96 ≡ s / 2 ^ 160 % 2 ^ 96 → z ≡ a + s / 2 ^ 160 * 2 ^ 160
+    join z s a hz hs p q = omega (hz, hs, p, q)
+
+abbrev pub COLLECT : ℕ
+COLLECT = 0x85b66729
+abbrev FEES : Order
+FEES = record { key = num 4; token0 = TOKEN0; token1 = TOKEN1; to = field [] (input (num 4)) 0 160; most0 = input (num 36); most1 = input (num 68) }
+abbrev by_owner : List Step → End → Bool
+by_owner p (refused d) = true
+by_owner p (gave d s) = owned shuts (told (calling COLLECT) p) p
+collect-right : Passes (calling COLLECT) (λ p e. settles (calling COLLECT) FEES but_one p e && by_owner p e)
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+collect-right = (refl, refl)
+
+abbrev pub If_given : {Rest : Type 0} → Ending Rest → Type 0 → Type 0
+If_given (gives_back n b e) P = P
+If_given (reverts n b) P = Unit
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  -- Only the factory and its owner set the protocol's parts of the fees, only to what is allowed, and that is all it does.
+  pub set-fee-protocol : To SET C → Ends O C c (Sets O C c)
+  set-fee-protocol to = let G : Scene Rest = scene O C o c w (calling SET) in
+    ends O C o c w (calling SET) (sets (calling SET)) (Sets O C c) set-right (calling-is G SET omega to)
+      (λ fair p v e h. sets-is (scene O C o c w (calling SET)) fair (calling SET) (calling-is (scene O C o c w (calling SET)) SET omega to) p v e h)
+
+  -- Only they say who `lmPool` is, at any time, and that is all it does.
+  pub set-lm-pool : To SET_LM_POOL C → Ends O C c (Names_pool O C c)
+  set-lm-pool to = let G : Scene Rest = scene O C o c w (calling SET_LM_POOL) in
+    ends O C o c w (calling SET_LM_POOL) names_pool (Names_pool O C c) names-right (calling-is G SET_LM_POOL omega to)
+      (λ fair p v e h. names_pool-is (scene O C o c w (calling SET_LM_POOL)) fair (calling-is (scene O C o c w (calling SET_LM_POOL)) SET_LM_POOL omega to) p v e h)
+
+  -- Only they collect what the protocol is owed. Slot 4 has it. Whom they name gets what they ask for, or all there is but 1.
+  pub collect-protocol : Left_alone O → (price c.storage ≡ 0 → ⊥) → To COLLECT C → Ends O C c (λ e. If_given e (Owner O C (with_open 0 c.storage) c) ×
+    Settled O (token0 C) (token1 C) (fetch 32 C.input 4 % 2 ^ 160) 4 (But_one (fetch 32 C.input 36 % 2 ^ 128) (c.storage 4 % 2 ^ 128)) (But_one (fetch 32 C.input 68 % 2 ^ 128) (c.storage 4 / 2 ^ 128)) c e)
+  collect-protocol alone priced to =
+    ends O C o c w (calling COLLECT) (λ p e. settles (calling COLLECT) FEES but_one p e && by_owner p e) _ collect-right (calling-is G COLLECT omega to)
+      (λ fair p v e h. let u : _ = both_true _ _ h in (owner fair p v e (u.1), renamed (ending G e) (field-is G fair [] tt (input (num 4)) 0 160 omega ∙ ap (λ t. t % 2 ^ 160) (native.Nat.div-one (fetch 32 C.input 4)))
+        (settles-is G fair (calling COLLECT) (calling-is G COLLECT omega to) FEES but_one But_one (but_one-is G) alone (omega, (omega, omega)) priced p v e (u.0))))
+    where
+      G : Scene Rest
+      G = scene O C o c w (calling COLLECT)
+      At : Ending Rest → ℕ → ℕ → ℕ → Type 0
+      At e t0 t1 to = Settled O t0 t1 to 4 (But_one (fetch 32 C.input 36 % 2 ^ 128) (c.storage 4 % 2 ^ 128)) (But_one (fetch 32 C.input 68 % 2 ^ 128) (c.storage 4 / 2 ^ 128)) c e
+      renamed : (e : Ending Rest) → eval G FEES.to ≡ fetch 32 C.input 4 % 2 ^ 160 → At e (eval G TOKEN0) (eval G TOKEN1) (eval G FEES.to) → At e (token0 C) (token1 C) (fetch 32 C.input 4 % 2 ^ 160)
+      renamed e q h = subst (λ t. At e t (token1 C) (fetch 32 C.input 4 % 2 ^ 160)) (token0-is G) (subst (λ t. At e (eval G TOKEN0) t (fetch 32 C.input 4 % 2 ^ 160)) (token1-is G) (subst (λ t. At e (eval G TOKEN0) (eval G TOKEN1) t) q h))
+      owner : Fair G → (p : List Step) → Went G p → (e : End) → by_owner p e ≡ true → If_given (ending G e) (Owner O C (with_open 0 c.storage) c)
+      owner fair p v (refused d) h = tt
+      owner fair p v (gave d s) h = owned-is G fair (told (calling COLLECT) p) (told-is G fair (calling COLLECT) (calling-is G COLLECT omega to) p v) shuts (with_open 0 c.storage) (shuts-is G fair (told (calling COLLECT) p) (told-is G fair (calling COLLECT) (calling-is G COLLECT omega to) p v)) p v h

@@ -1,0 +1,183 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What holds of every run of the bytecode of Lista's Moolah, whatever is sent and whatever other contracts do. The theorem about
+-- `liquidate` is in Liquidating, and Quiet has the functions that return lists. Nothing is proved of
+-- `batchToggleLiquidationWhitelist`.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Course use Course, Rule, whole
+from lifter.Facts use binary-low
+from lifter.Places use Facts, Known
+from lifter.Terms use Exp, atom, Ordinary, Scene, Words, duo, eval, held, input, num, reply
+from lifter.World use Call, Chain, Outside, Request, W, binary, bit
+from native.Bool use ltb-eq-false_iff
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ◌≡◌
+from package.proofs.Books use Covered, Gauge, Tokens, covered, ins, outs
+from package.proofs.Borrowing use TO_BORROW, borrow-right
+from package.proofs.Calls use BROKER, Entry, IMPLEMENTATION, MANAGER, MARKET, PAUSED, PAUSER, ROLES, accrueInterest, allowed_at, borrow, calling, createMarket, facts_of, fair_default, list_at, liquidate, liquidateBrokerPosition, listed, provider_of, repay, role_of, setFee, supply, supplyCollateral, under, withdraw, withdrawCollateral
+from package.proofs.Debts use Collateral_left, Left_with
+from package.proofs.Dropping use liquidateBrokerPosition-right
+from package.proofs.Limits use Limited, for_limit
+from package.proofs.Lists use HAS, ITS_ADMIN, LIST, ROLE_SET, differ, differ_all, grantRole-right, removing, renounceRole-right, revokeRole-right, role_slots, setAuthorizationWithSig-right, setWhiteList-right, set_at
+from package.proofs.Market use Law, Law_but_for_losses, MOST, law-chained
+from package.proofs.Others use LENT, enableIrm-right, enableLltv-right, flashLoan-right, pause-right, setAuthorization-right, setFeeRecipient-right, setFlashLoanTokenBlacklist-right, setMarketBroker-right, setMinLoanValue-right, setProvider-right, setVaultBlacklist-right, unpause-right, upgradeToAndCall-right
+from package.proofs.Pledging use supplyCollateral-right, withdrawCollateral-right
+from package.proofs.Repaying use repay-right
+from package.proofs.Rules use Debts_fair, Let_in, Losses_fair, Right_for_others, Stays_backed, Stays_healthy, TO_LIQUIDATE, Who, _and, _or, anybody, for_others, for_the_broker, for_these, for_these_if_backed, for_these_if_healthy, if_none, if_open, in_list, the_one, the_user, theirs, with_role
+from package.proofs.Runs use Both, Keeps, Runs, scene_of
+from package.proofs.Said use To, calling-is, joined
+from package.proofs.Shaped use Family, Only_them, Right_shape, any_two, first_row, one, shape-holds
+from package.proofs.Stretch use Law_but_lent, Holders, Leaves, all_slots
+from package.proofs.Supplying use supply-right, withdraw-right
+from package.proofs.Tending use accrueInterest-right, createMarket-right, setFee-right
+from package.proofs.Views use DEFAULT_ADMIN_ROLE-right, MANAGER-right, OPERATOR-right, PAUSER-right, UPGRADE_INTERFACE_VERSION-right, brokers-right, defaultMarketFee-right, domainSeparator-right, feeRecipient-right, flashLoanTokenBlacklist-right, getPrice-right, getPriceOf-right, getRoleAdmin-right, getRoleMember-right, getRoleMemberCount-right, hasRole-right, idToMarketParams-right, isAuthorized-right, isHealthy-right, isIrmEnabled-right, isLiquidationWhitelist-right, isLltvEnabled-right, isWhiteList-right, market-right, minLoan-right, minLoanValue-right, nonce-right, paused-right, position-right, providers-right, proxiableUUID-right, supportsInterface-right, vaultBlacklist-right
+
+-- Who may call each function, by the contract's storage when the call starts.
+abbrev pub TO_SUPPLY : Who
+TO_SUPPLY = _and if_open (in_list (list_at 11) (listed 11 (input (num 228))))
+abbrev pub TO_WITHDRAW : Who
+TO_WITHDRAW = _and if_open (the_user (input (num 228)) (allowed_at 228))
+abbrev pub TO_REPAY : Who
+TO_REPAY = _and if_open (_or (the_one BROKER) (if_none BROKER))
+abbrev pub TO_SUPPLY_COLLATERAL : Who
+TO_SUPPLY_COLLATERAL = _and if_open (_and (in_list (list_at 11) (listed 11 (input (num 196)))) (_or (the_one (provider_of 36)) (if_none (provider_of 36))))
+abbrev pub TO_WITHDRAW_COLLATERAL : Who
+TO_WITHDRAW_COLLATERAL = _and if_open (_or (theirs (provider_of 36) (input (num 228))) (_and (if_none (provider_of 36)) (the_user (input (num 196)) (allowed_at 196))))
+abbrev pub TO_SET_FEE : Who
+TO_SET_FEE = with_role (role_of MANAGER (atom 0))
+abbrev pub TO_LIQUIDATE_BROKER_POSITION : Who
+TO_LIQUIDATE_BROKER_POSITION = _and if_open (the_one BROKER)
+
+-- For the functions with a market: `C` is the call, `c` what it finds, and `O` all others, who may do as they
+-- like, also call back. `ks` are the slots of all who hold shares of the market, `ds` of all who owe it.
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (ks ds : List ℕ) where
+  abbrev at : Entry → Scene Rest
+  at e = scene_of O C o c w (facts_of e)
+
+  -- If it is a call to this function, no two hashes that it uses come close, and these are all who have a part
+  -- in the market, then the run ends, and if it isn't undone: it wrote only the function's slots, each stretch
+  -- of its writes keeps to R, it sent and took tokens as the books say, and there is `More`.
+  abbrev pub Holds : Entry → Rule → (Chain Rest → Type 0) → Type 0
+  Holds e R More = To e.selector C → Known (at e) e.hashes → Holders (at e) e.slots ks ds → Runs O C c (Keeps (at e) (all_slots e.slots) e.books R More)
+  abbrev LAW : Entry → Rule
+  LAW e = Both (Law ks ds (eval (at e) MARKET)) (Debts_fair (at e))
+  -- With what one borrower's debt may cost the suppliers.
+  abbrev LAW_BUT : Left_with → Entry → Rule
+  LAW_BUT Left e = Both (Law_but_for_losses ks ds (eval (at e) MARKET)) (Losses_fair (at e) Left (eval (at e) e.slots.debt))
+
+  known : (e : Entry) → e.selector < 2 ^ 32 → To e.selector C → Known (at e) e.hashes → Known (at e) (facts_of e)
+  known e l to k = joined (at e) (calling e.selector) e.hashes (calling-is (at e) e.selector l to) k
+
+  pub supply-holds : Holds supply (LAW supply) (λ d. Let_in (at supply) TO_SUPPLY)
+  supply-holds to k own = for_these O C o c w supply ks ds TO_SUPPLY supply-right (known supply omega to k) own
+  pub withdraw-holds : Holds withdraw (LAW withdraw) (λ d. Let_in (at withdraw) TO_WITHDRAW)
+  withdraw-holds to k own = for_these O C o c w withdraw ks ds TO_WITHDRAW withdraw-right (known withdraw omega to k) own
+  -- Here the look at what is there comes after the library's answer about the price. So the law of each stretch is without
+  -- it, and it's said of the end instead.
+  pub borrow-holds : Holds borrow (Both (Law_but_lent ks ds (eval (at borrow) MARKET)) (Debts_fair (at borrow))) (λ d. Let_in (at borrow) TO_BORROW × (Stays_healthy (at borrow) 228 d × Stays_backed (at borrow) d))
+  borrow-holds to k own = for_these_if_backed O C o c w borrow ks ds TO_BORROW 228 borrow-right (known borrow omega to k) own
+  pub repay-holds : Holds repay (LAW repay) (λ d. Let_in (at repay) TO_REPAY)
+  repay-holds to k own = for_these O C o c w repay ks ds TO_REPAY repay-right (known repay omega to k) own
+  pub supplyCollateral-holds : Holds supplyCollateral (LAW supplyCollateral) (λ d. Let_in (at supplyCollateral) TO_SUPPLY_COLLATERAL)
+  supplyCollateral-holds to k own = for_these O C o c w supplyCollateral ks ds TO_SUPPLY_COLLATERAL supplyCollateral-right (known supplyCollateral omega to k) own
+  pub withdrawCollateral-holds : Holds withdrawCollateral (LAW withdrawCollateral) (λ d. Let_in (at withdrawCollateral) TO_WITHDRAW_COLLATERAL × Stays_healthy (at withdrawCollateral) 196 d)
+  withdrawCollateral-holds to k own = for_these_if_healthy O C o c w withdrawCollateral ks ds TO_WITHDRAW_COLLATERAL 196 withdrawCollateral-right (known withdrawCollateral omega to k) own
+  pub accrueInterest-holds : Holds accrueInterest (LAW accrueInterest) (λ d. Let_in (at accrueInterest) anybody)
+  accrueInterest-holds to k own = for_these O C o c w accrueInterest ks ds anybody accrueInterest-right (known accrueInterest omega to k) own
+  pub setFee-holds : Holds setFee (LAW setFee) (λ d. Let_in (at setFee) TO_SET_FEE)
+  setFee-holds to k own = for_these O C o c w setFee ks ds TO_SET_FEE setFee-right (known setFee omega to k) own
+  pub createMarket-holds : Holds createMarket (LAW createMarket) (λ d. Let_in (at createMarket) anybody)
+  createMarket-holds to k own = for_these O C o c w createMarket ks ds anybody createMarket-right (known createMarket omega to k) own
+  pub liquidateBrokerPosition-holds : Holds liquidateBrokerPosition (LAW_BUT Collateral_left liquidateBrokerPosition) (λ d. Let_in (at liquidateBrokerPosition) TO_LIQUIDATE_BROKER_POSITION)
+  liquidateBrokerPosition-holds to k own = for_the_broker O C o c w liquidateBrokerPosition ks ds TO_LIQUIDATE_BROKER_POSITION liquidateBrokerPosition-right (known liquidateBrokerPosition omega to k) own
+
+-- A flash loan writes nothing, and takes back what it sent out.
+pub flashLoan-holds : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → To 0xe0232b42 C →
+  let G : Scene Rest = scene_of O C o c w (calling 0xe0232b42) in Runs O C c (Keeps G [] (LENT ∷ []) (λ s t. Unit) (λ d. Unit))
+flashLoan-holds O C o c w to = for_others O C o c w anybody (calling 0xe0232b42) [] (LENT ∷ []) flashLoan-right (calling-is (scene_of O C o c w (calling 0xe0232b42)) 0xe0232b42 omega to)
+
+-- What createMarket takes for granted, as long as the default fee is no more than a quarter.
+pub fair-default : {Rest : Type 0} → (G : Scene Rest) → G.first.storage 12 ≤ MOST → Known G fair_default
+unfolding binary
+fair-default G l = (ap bit ((ltb-eq-false_iff MOST _).1 less), tt)
+  where
+    less : binary 22 (2 ^ 128 - 1) (G.first.storage 12) ≤ MOST
+    less = omega (l, binary-low 128 (G.first.storage 12))
+
+-- The other functions: such a call writes these slots only, which are no market's, and only these may call it.
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  abbrev pub Writes_only : Who → ℕ → List Exp → Type 0
+  Writes_only a s keys = To s C → let G : Scene Rest = scene_of O C o c w (calling s) in Runs O C c (Keeps G keys [] (λ s t. Unit) (λ d. Let_in G a))
+  writes_only : (a : Who) → (s : ℕ) → s < 2 ^ 32 → (keys : List Exp) → Right_for_others a (calling s) keys [] → Writes_only a s keys
+  writes_only a s l keys right to = for_others O C o c w a (calling s) keys [] right (calling-is (scene_of O C o c w (calling s)) s l to)
+
+  pub setFeeRecipient-holds : Writes_only (with_role (role_of MANAGER (atom 0))) 0xe74b981b (num 0 ∷ [])
+  setFeeRecipient-holds = writes_only (with_role (role_of MANAGER (atom 0))) 0xe74b981b omega (num 0 ∷ []) setFeeRecipient-right
+  pub setMinLoanValue-holds : Writes_only (with_role (role_of MANAGER (atom 0))) 0x45b21a55 (num 9 ∷ [])
+  setMinLoanValue-holds = writes_only (with_role (role_of MANAGER (atom 0))) 0x45b21a55 omega (num 9 ∷ []) setMinLoanValue-right
+  pub enableIrm-holds : Writes_only (with_role (role_of MANAGER (atom 0))) 0x5a64f51e (under (input (num 4)) (num 3) ∷ [])
+  enableIrm-holds = writes_only (with_role (role_of MANAGER (atom 0))) 0x5a64f51e omega (under (input (num 4)) (num 3) ∷ []) enableIrm-right
+  pub enableLltv-holds : Writes_only (with_role (role_of MANAGER (atom 0))) 0x4d98a93b (under (input (num 4)) (num 4) ∷ [])
+  enableLltv-holds = writes_only (with_role (role_of MANAGER (atom 0))) 0x4d98a93b omega (under (input (num 4)) (num 4) ∷ []) enableLltv-right
+  pub setVaultBlacklist-holds : Writes_only (with_role (role_of MANAGER (atom 0))) 0x3c39cb81 (under (input (num 4)) (num 14) ∷ [])
+  setVaultBlacklist-holds = writes_only (with_role (role_of MANAGER (atom 0))) 0x3c39cb81 omega (under (input (num 4)) (num 14) ∷ []) setVaultBlacklist-right
+  pub setFlashLoanTokenBlacklist-holds : Writes_only (with_role (role_of MANAGER (atom 0))) 0x8d493096 (under (input (num 4)) (num 13) ∷ [])
+  setFlashLoanTokenBlacklist-holds = writes_only (with_role (role_of MANAGER (atom 0))) 0x8d493096 omega (under (input (num 4)) (num 13) ∷ []) setFlashLoanTokenBlacklist-right
+  pub setProvider-holds : Writes_only (with_role (role_of MANAGER (atom 0))) 0x26fce440 (under (reply 0 0) (under (input (num 4)) (num 10)) ∷ [])
+  setProvider-holds = writes_only (with_role (role_of MANAGER (atom 0))) 0x26fce440 omega (under (reply 0 0) (under (input (num 4)) (num 10)) ∷ []) setProvider-right
+  pub setMarketBroker-holds : Writes_only (with_role (role_of MANAGER (atom 0))) 0x4d7dd360 (under (input (num 4)) (num 15) ∷ [])
+  setMarketBroker-holds = writes_only (with_role (role_of MANAGER (atom 0))) 0x4d7dd360 omega (under (input (num 4)) (num 15) ∷ []) setMarketBroker-right
+  pub pause-holds : Writes_only (with_role (role_of (under PAUSER ROLES) (atom 0))) 0x8456cb59 (PAUSED ∷ [])
+  pause-holds = writes_only (with_role (role_of (under PAUSER ROLES) (atom 0))) 0x8456cb59 omega (PAUSED ∷ []) pause-right
+  pub unpause-holds : Writes_only (with_role (role_of MANAGER (atom 0))) 0x3f4ba83a (PAUSED ∷ [])
+  unpause-holds = writes_only (with_role (role_of MANAGER (atom 0))) 0x3f4ba83a omega (PAUSED ∷ []) unpause-right
+  pub setAuthorization-holds : Writes_only (anybody) 0xeecea000 (under (input (num 4)) (under (atom 0) (num 5)) ∷ [])
+  setAuthorization-holds = writes_only (anybody) 0xeecea000 omega (under (input (num 4)) (under (atom 0) (num 5)) ∷ []) setAuthorization-right
+  pub upgradeToAndCall-holds : Writes_only (with_role (role_of (under (num 0) ROLES) (atom 0))) 0x4f1ef286 (IMPLEMENTATION ∷ [])
+  upgradeToAndCall-holds = writes_only (with_role (role_of (under (num 0) ROLES) (atom 0))) 0x4f1ef286 omega (IMPLEMENTATION ∷ []) upgradeToAndCall-right
+  -- The default for the fee, which is no more than a quarter after it is set.
+  pub setDefaultMarketFee-holds : To 0x7a315e77 C → let G : Scene Rest = scene_of O C o c w (calling 0x7a315e77) in Runs O C c (Keeps G (num 12 ∷ []) [] Limited (λ d. Let_in G (with_role (role_of MANAGER (atom 0)))))
+  setDefaultMarketFee-holds to = for_limit O C o c w (calling-is (scene_of O C o c w (calling 0x7a315e77)) 0x7a315e77 omega to)
+  -- These only look: DEFAULT_ADMIN_ROLE, MANAGER, OPERATOR, PAUSER, UPGRADE_INTERFACE_VERSION, _getPrice, brokers, defaultMarketFee, domainSeparator, feeRecipient, flashLoanTokenBlacklist, getPrice, getRoleAdmin, getRoleMember, getRoleMemberCount, hasRole, idToMarketParams, isAuthorized, isHealthy, isIrmEnabled, isLiquidationWhitelist, isLltvEnabled, isWhiteList, market, minLoan, minLoanValue, nonce, paused, position, providers, proxiableUUID, supportsInterface, vaultBlacklist.
+  pub readers-hold : Writes_only anybody 0xa217fddf [] × (Writes_only anybody 0x1b2df850 [] × (Writes_only anybody 0x983d2737 [] × (Writes_only anybody 0xd9dc8694 [] × (Writes_only anybody 0xad3cb1cc [] × (Writes_only anybody 0x4b6cfbc3 [] × (Writes_only anybody 0x2b9a878a [] × (Writes_only anybody 0xaebad6fb [] × (Writes_only anybody 0xf698da25 [] × (Writes_only anybody 0x46904840 [] × (Writes_only anybody 0x02c48ef6 [] × (Writes_only anybody 0x15a45656 [] × (Writes_only anybody 0x248a9ca3 [] × (Writes_only anybody 0x9010d07c [] × (Writes_only anybody 0xca15c873 [] × (Writes_only anybody 0x91d14854 [] × (Writes_only anybody 0x2c3c9157 [] × (Writes_only anybody 0x65e4ad9e [] × (Writes_only anybody 0x2c2c904f [] × (Writes_only anybody 0xf2b863ce [] × (Writes_only anybody 0x294935d9 [] × (Writes_only anybody 0xb485f3b8 [] × (Writes_only anybody 0xd657177d [] × (Writes_only anybody 0x5c60e39a [] × (Writes_only anybody 0x282b870e [] × (Writes_only anybody 0x3d50fde2 [] × (Writes_only anybody 0x70ae92d2 [] × (Writes_only anybody 0x5c975abb [] × (Writes_only anybody 0x93c52062 [] × (Writes_only anybody 0x1e6189b4 [] × (Writes_only anybody 0x52d1902d [] × (Writes_only anybody 0x01ffc9a7 [] × (Writes_only anybody 0xd09e2692 []))))))))))))))))))))))))))))))))
+  readers-hold = (writes_only anybody 0xa217fddf omega [] DEFAULT_ADMIN_ROLE-right, (writes_only anybody 0x1b2df850 omega [] MANAGER-right, (writes_only anybody 0x983d2737 omega [] OPERATOR-right, (writes_only anybody 0xd9dc8694 omega [] PAUSER-right, (writes_only anybody 0xad3cb1cc omega [] UPGRADE_INTERFACE_VERSION-right, (writes_only anybody 0x4b6cfbc3 omega [] getPriceOf-right, (writes_only anybody 0x2b9a878a omega [] brokers-right, (writes_only anybody 0xaebad6fb omega [] defaultMarketFee-right, (writes_only anybody 0xf698da25 omega [] domainSeparator-right, (writes_only anybody 0x46904840 omega [] feeRecipient-right, (writes_only anybody 0x02c48ef6 omega [] flashLoanTokenBlacklist-right, (writes_only anybody 0x15a45656 omega [] getPrice-right, (writes_only anybody 0x248a9ca3 omega [] getRoleAdmin-right, (writes_only anybody 0x9010d07c omega [] getRoleMember-right, (writes_only anybody 0xca15c873 omega [] getRoleMemberCount-right, (writes_only anybody 0x91d14854 omega [] hasRole-right, (writes_only anybody 0x2c3c9157 omega [] idToMarketParams-right, (writes_only anybody 0x65e4ad9e omega [] isAuthorized-right, (writes_only anybody 0x2c2c904f omega [] isHealthy-right, (writes_only anybody 0xf2b863ce omega [] isIrmEnabled-right, (writes_only anybody 0x294935d9 omega [] isLiquidationWhitelist-right, (writes_only anybody 0xb485f3b8 omega [] isLltvEnabled-right, (writes_only anybody 0xd657177d omega [] isWhiteList-right, (writes_only anybody 0x5c60e39a omega [] market-right, (writes_only anybody 0x282b870e omega [] minLoan-right, (writes_only anybody 0x3d50fde2 omega [] minLoanValue-right, (writes_only anybody 0x70ae92d2 omega [] nonce-right, (writes_only anybody 0x5c975abb omega [] paused-right, (writes_only anybody 0x93c52062 omega [] position-right, (writes_only anybody 0x1e6189b4 omega [] providers-right, (writes_only anybody 0x52d1902d omega [] proxiableUUID-right, (writes_only anybody 0x01ffc9a7 omega [] supportsInterface-right, writes_only anybody 0xd09e2692 omega [] vaultBlacklist-right))))))))))))))))))))))))))))))))
+
+  -- Those that change a list, who has a role, or by somebody's signature whom that one allows.
+  abbrev pub Writes_in : Who → ℕ → Facts → List Family → Type 0
+  Writes_in a s more fs = To s C → let G : Scene Rest = scene_of O C o c w (calling s ++ more) in Known G more → Runs O C c (λ d. ((n : ℕ) × Course O (Only_them G fs) n c d) × Let_in G a)
+  writes_in : (a : Who) → (s : ℕ) → s < 2 ^ 32 → (more : Facts) → (fs : List Family) → Right_shape (calling s ++ more) fs a → Writes_in a s more fs
+  writes_in a s l more fs right to k = let G : Scene Rest = scene_of O C o c w (calling s ++ more) in shape-holds O C o c w (calling s ++ more) fs a right (joined G (calling s) more (calling-is G s l to) k)
+  -- Hashes that the change of a list takes not to be the same.
+  abbrev pub LIST_APART : Facts
+  LIST_APART = differ_all (LIST ∷ []) (duo 1 (first_row LIST) (held 0 LIST) ∷ removing LIST (input (num 36)))
+  abbrev pub ROLES_APART : Facts
+  ROLES_APART = differ HAS ROLE_SET ++ differ_all (HAS ∷ ROLE_SET ∷ []) (removing ROLE_SET (input (num 36)))
+
+  pub setWhiteList-holds : Writes_in (with_role (role_of MANAGER (atom 0))) 0xfaf50e65 LIST_APART (set_at LIST)
+  setWhiteList-holds = writes_in (with_role (role_of MANAGER (atom 0))) 0xfaf50e65 omega LIST_APART (set_at LIST) setWhiteList-right
+  pub setAuthorizationWithSig-holds : Writes_in anybody 0x8069218f [] (one (under (input (num 4)) (num 6)) ∷ any_two (num 5) ∷ [])
+  setAuthorizationWithSig-holds = writes_in anybody 0x8069218f omega [] (one (under (input (num 4)) (num 6)) ∷ any_two (num 5) ∷ []) setAuthorizationWithSig-right
+  pub grantRole-holds : Writes_in ITS_ADMIN 0x2f2ff15d [] role_slots
+  grantRole-holds = writes_in ITS_ADMIN 0x2f2ff15d omega [] role_slots grantRole-right
+  pub revokeRole-holds : Writes_in ITS_ADMIN 0xd547741f ROLES_APART role_slots
+  revokeRole-holds = writes_in ITS_ADMIN 0xd547741f omega ROLES_APART role_slots revokeRole-right
+  pub renounceRole-holds : Writes_in anybody 0x36568abe ROLES_APART role_slots
+  renounceRole-holds = writes_in anybody 0x36568abe omega ROLES_APART role_slots renounceRole-right
+
+-- If what others do while Moolah waits for them keeps to the law too, as it does when they can change Moolah's
+-- storage only by calls to these functions and no debt is written off, then the law holds from the start of the run to its end. `More` is
+-- what else holds of each stretch.
+pub from_start_to_end : {Rest : Type 0} → (O : Outside Rest) → (keys : List Exp) → (G : Scene Rest) → (ks ds : List ℕ) → (m : ℕ) → (More : Rule) →
+  ((r : Request) → (d : Chain Rest) → Law ks ds m d.storage (O.calls r d).chain.storage) →
+  (n : ℕ) → (c e : Chain Rest) → Course O (Both (Leaves keys G) (Both (Law ks ds m) More)) n c e → Law ks ds m c.storage e.storage
+from_start_to_end {Rest = Rest} O keys G ks ds m More others n c e h = whole O (Law ks ds m) (law-chained ks ds m) others n c e (second n e h)
+  where
+    second : (n : ℕ) → (e : Chain Rest) → Course O (Both (Leaves keys G) (Both (Law ks ds m) More)) n c e → Course O (Law ks ds m) n c e
+    second zero e h = h.1.0
+    second (suc n) e h = (h.0, (second n h.0 (h.1.0), (h.1.1.0, h.1.1.1.1.0)))
+
+-- And if they leave these books alone: what is owed at the end, with what was sent out, is no more than what
+-- was owed at the start, with what came in.
+pub never_owes_more : {Rest : Type 0} → (O : Outside Rest) → (k : Tokens) → (plus minus : Gauge) →
+  ((r : Request) → (d : Chain Rest) → (plus (O.calls r d).chain.storage ≡ plus d.storage) × (minus (O.calls r d).chain.storage ≡ minus d.storage)) →
+  (c e : Chain Rest) → (h : Covered O k plus minus c e) → plus e.storage + minus c.storage + outs h.0 ≤ plus c.storage + minus e.storage + ins h.0
+never_owes_more O k plus minus same c e h = omega (covered O k plus minus same h.0 (h.1.0) (h.1.1.0) c e (h.1.1.1.0), h.1.1.1.1)

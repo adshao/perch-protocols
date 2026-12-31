@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Where the token for deposits keeps what: a mapping has each user's shares, and one word has the total. The controller
+-- of rewards stands in a word above another byte. Another mapping says how much who may send for whom.
+from Prim.Native.Nat use ℕ
+
+abbrev pub USERS : ℕ
+USERS = 52
+abbrev pub ALLOWED : ℕ
+ALLOWED = 53
+abbrev pub TOTAL : ℕ
+TOTAL = 54
+abbrev pub CONTROLLER : ℕ
+CONTROLLER = 57
+abbrev pub TREASURY : ℕ
+TREASURY = 60
+abbrev pub ASSET : ℕ
+ASSET = 61

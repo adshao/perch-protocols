@@ -1,0 +1,668 @@
+// SPDX-License-Identifier: MIT
+//! After `Pool`, `PoolStorage`, `VersionedInitializable`, `PoolLogic` and `BridgeLogic`.
+
+use crate::abi::{EModeCategory, ReserveConfigurationMap, ReserveData, UserConfigurationMap, events, reasons};
+use crate::account::Measure;
+use crate::borrowing::{self, Loan, Repayment};
+use crate::i_deposit_token;
+use crate::i_provider;
+use crate::i_roles;
+use crate::i_token;
+use crate::liquidating::{self, Liquidation};
+use crate::math::{RAY, percent_mul, ray_mul, whole_unit};
+use crate::refusal::*;
+use crate::reserve::{Reserve, open, set_rates};
+use crate::supplying;
+use crate::tokens;
+use crate::user::MAX_RESERVES;
+use evm::{Address, Bytes, Env, Halves, Map, Outcome, Row, Slot, Stored, Text, U256, Words};
+
+const REVISION: U256 = U256::from(1);
+/// The modes of debt.
+pub const NONE: u32 = 0;
+pub const STABLE: u32 = 1;
+pub const VARIABLE: u32 = 2;
+
+pub struct State {
+    /// The version whose `initialize` ran last, and whether one runs now.
+    pub revision: Slot,
+    pub initializing: Slot,
+    pub gap: Row<Slot, 50>,
+    pub reserves: Map<Reserve>,
+    /// See `user`.
+    pub uses: Map<Slot>,
+    /// The asset of each reserve, by its number.
+    pub assets: Map<Slot>,
+    pub categories: Map<Category>,
+    /// The category of each user.
+    pub modes: Map<Slot>,
+    pub bridge_fee: Slot,
+    /// What a flash loan costs in all, and the treasury's part of that.
+    pub premiums: Halves,
+    /// `uint64 maxStableRateBorrowSizePercent` and `uint16 reservesCount`
+    pub limits: Slot,
+}
+
+/// Assets whose prices go together.
+pub struct Category {
+    /// `uint16 ltv`, `uint16 liquidationThreshold`, `uint16 liquidationBonus` and `address priceSource`
+    pub terms: Slot,
+    pub label: Text,
+}
+
+impl Stored for Category {
+    fn empty() -> Category {
+        Category { terms: Slot::empty(), label: Text::empty() }
+    }
+}
+
+impl Category {
+    #[inline]
+    pub fn ltv(&self) -> U256 {
+        self.terms.get().part(0, 16)
+    }
+
+    #[inline]
+    pub fn threshold(&self) -> U256 {
+        self.terms.get().part(16, 16)
+    }
+
+    #[inline]
+    pub fn bonus(&self) -> U256 {
+        self.terms.get().part(32, 16)
+    }
+
+    /// Whose price counts for all of them, or zero if each has its own.
+    #[inline]
+    pub fn source(&self) -> Address {
+        Address::of(self.terms.get() >> 48)
+    }
+}
+
+impl State {
+    pub fn reserve(&self, asset: Address) -> &Reserve {
+        self.reserves.at(asset.bits())
+    }
+
+    pub fn reserve_mut(&mut self, asset: Address) -> &mut Reserve {
+        self.reserves.at_mut(asset.bits())
+    }
+
+    pub fn asset(&self, id: u32) -> Address {
+        Address::of(self.assets.at(U256::from(id as u128)).get())
+    }
+
+    pub fn category(&self, id: u32) -> &Category {
+        self.categories.at(U256::from(id as u128))
+    }
+
+    pub fn uses_of(&self, user: Address) -> U256 {
+        self.uses.at(user.bits()).get()
+    }
+
+    pub fn mode_of(&self, user: Address) -> u32 {
+        self.modes.at(user.bits()).get().part(0, 8).low() as u32
+    }
+
+    pub fn count(&self) -> u32 {
+        self.limits.get().part(64, 16).low() as u32
+    }
+
+    pub fn most_stable(&self) -> U256 {
+        self.limits.get().part(0, 64)
+    }
+
+    fn set_count(&mut self, count: u32) {
+        self.limits.set(self.limits.get().with_part(64, 16, U256::from(count as u128)));
+    }
+}
+
+fn zero() -> Address {
+    Address::of(U256::ZERO)
+}
+
+/// Where the pool finds the other contracts.
+pub fn provider(env: &Env) -> Address {
+    Address::of(env.attached(0))
+}
+
+pub fn measure(env: &mut Env, state: &State, user: Address) -> Outcome<Measure> {
+    let provider = provider(env);
+    let oracle = i_provider::get_price_oracle(env, state, provider)?;
+    Ok(Measure { oracle, count: state.count(), category: state.mode_of(user) })
+}
+
+fn mode(x: U256) -> u32 {
+    evm::abi::variant(x, 3)
+}
+
+fn number(x: u128) -> U256 {
+    U256::from(x)
+}
+
+// The start.
+
+pub fn create(env: &mut Env, state: &mut State, provider: Address) -> Outcome<Bytes> {
+    Ok(Bytes::of(provider.bits()))
+}
+
+pub fn pool_revision(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(REVISION)
+}
+
+pub fn addresses_provider(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(provider(env))
+}
+
+pub fn initialize(env: &mut Env, state: &mut State, given: Address) -> Outcome<()> {
+    let outer = state.initializing.get().part(0, 8) == U256::ZERO;
+    // An account has no code while its constructor runs.
+    let fresh = !outer || env.code_size(env.this()) == 0;
+    if !fresh && state.revision.get() >= REVISION {
+        return Err(reasons::initialized());
+    }
+    require(given == provider(env), INVALID_ADDRESSES_PROVIDER)?;
+    if outer {
+        state.revision.set(REVISION);
+    }
+    // A quarter.
+    state.limits.set(state.limits.get().with_part(0, 64, U256::from(2500)));
+    Ok(())
+}
+
+// For those who lend and borrow.
+
+pub fn supply(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    amount: U256,
+    on_behalf_of: Address,
+    referral_code: u32,
+) -> Outcome<()> {
+    supplying::supply(env, state, asset, amount, on_behalf_of, referral_code)
+}
+
+pub fn deposit(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    amount: U256,
+    on_behalf_of: Address,
+    referral_code: u32,
+) -> Outcome<()> {
+    supplying::supply(env, state, asset, amount, on_behalf_of, referral_code)
+}
+
+pub fn supply_with_permit(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    amount: U256,
+    on_behalf_of: Address,
+    referral_code: u32,
+    deadline: U256,
+    v: u32,
+    r: U256,
+    s: U256,
+) -> Outcome<()> {
+    let (caller, this) = (env.caller(), env.this());
+    i_token::permit(env, state, asset, caller, this, amount, deadline, v, r, s)?;
+    supplying::supply(env, state, asset, amount, on_behalf_of, referral_code)
+}
+
+pub fn withdraw(env: &mut Env, state: &mut State, asset: Address, amount: U256, to: Address) -> Outcome<U256> {
+    supplying::withdraw(env, state, asset, amount, to)
+}
+
+pub fn borrow(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    amount: U256,
+    rate_mode: U256,
+    referral_code: u32,
+    on_behalf_of: Address,
+) -> Outcome<()> {
+    let mode = mode(rate_mode);
+    let by = measure(env, state, on_behalf_of)?;
+    let provider = provider(env);
+    let sentinel = i_provider::get_price_oracle_sentinel(env, state, provider)?;
+    let loan = Loan { asset, on_behalf_of, amount, mode, referral_code, pays_out: true, by, sentinel };
+    borrowing::borrow(env, state, &loan)
+}
+
+pub fn repay(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    amount: U256,
+    rate_mode: U256,
+    on_behalf_of: Address,
+) -> Outcome<U256> {
+    borrowing::repay(env, state, &Repayment { asset, amount, mode: mode(rate_mode), on_behalf_of, burns: false })
+}
+
+pub fn repay_with_permit(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    amount: U256,
+    rate_mode: U256,
+    on_behalf_of: Address,
+    deadline: U256,
+    v: u32,
+    r: U256,
+    s: U256,
+) -> Outcome<U256> {
+    let (caller, this) = (env.caller(), env.this());
+    i_token::permit(env, state, asset, caller, this, amount, deadline, v, r, s)?;
+    borrowing::repay(env, state, &Repayment { asset, amount, mode: mode(rate_mode), on_behalf_of, burns: false })
+}
+
+pub fn repay_with_a_tokens(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    amount: U256,
+    rate_mode: U256,
+) -> Outcome<U256> {
+    let on_behalf_of = env.caller();
+    borrowing::repay(env, state, &Repayment { asset, amount, mode: mode(rate_mode), on_behalf_of, burns: true })
+}
+
+pub fn swap_borrow_rate_mode(env: &mut Env, state: &mut State, asset: Address, rate_mode: U256) -> Outcome<()> {
+    borrowing::swap(env, state, asset, mode(rate_mode))
+}
+
+pub fn rebalance_stable_borrow_rate(env: &mut Env, state: &mut State, asset: Address, user: Address) -> Outcome<()> {
+    borrowing::rebalance(env, state, asset, user)
+}
+
+pub fn set_user_use_reserve_as_collateral(env: &mut Env, state: &mut State, asset: Address, on: bool) -> Outcome<()> {
+    supplying::use_as_collateral(env, state, asset, on)
+}
+
+pub fn set_user_e_mode(env: &mut Env, state: &mut State, category: u32) -> Outcome<()> {
+    liquidating::set_mode(env, state, category)
+}
+
+pub fn liquidation_call(
+    env: &mut Env,
+    state: &mut State,
+    collateral: Address,
+    debt: Address,
+    user: Address,
+    amount: U256,
+    keeps_tokens: bool,
+) -> Outcome<()> {
+    let by = measure(env, state, user)?;
+    let provider = provider(env);
+    let sentinel = i_provider::get_price_oracle_sentinel(env, state, provider)?;
+    liquidating::liquidate(env, state, &Liquidation { collateral, debt, user, amount, keeps_tokens, by, sentinel })
+}
+
+pub fn flash_loan(
+    env: &mut Env,
+    state: &mut State,
+    receiver: Address,
+    assets: Words,
+    amounts: Words,
+    modes: Words,
+    on_behalf_of: Address,
+    params: Bytes,
+    referral_code: u32,
+) -> Outcome<()> {
+    crate::flashing::lend(env, state, receiver, &assets, &amounts, &modes, on_behalf_of, &params, referral_code)
+}
+
+pub fn flash_loan_simple(
+    env: &mut Env,
+    state: &mut State,
+    receiver: Address,
+    asset: Address,
+    amount: U256,
+    params: Bytes,
+    referral_code: u32,
+) -> Outcome<()> {
+    crate::flashing::lend_one(env, state, receiver, asset, amount, &params, referral_code)
+}
+
+// For bridges, and for the pool's own tokens.
+
+fn check_bridge(env: &mut Env, state: &State) -> Outcome<()> {
+    let (provider, caller) = (provider(env), env.caller());
+    let roles = i_provider::get_acl_manager(env, state, provider)?;
+    require(i_roles::is_bridge(env, state, roles, caller)?, CALLER_NOT_BRIDGE)
+}
+
+/// Tokens for a deposit that is still on its way from another chain.
+pub fn mint_unbacked(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    amount: U256,
+    on_behalf_of: Address,
+    referral_code: u32,
+) -> Outcome<()> {
+    check_bridge(env, state)?;
+    let reserve = state.reserve_mut(asset);
+    let cache = open(env, reserve)?;
+    supplying::check_supply(env, reserve, &cache, amount)?;
+    let unbacked = reserve.claims.second() + crate::math::narrow(amount)?;
+    reserve.claims.set_second(unbacked);
+    let cap = cache.terms.unbacked_cap() * whole_unit(cache.terms.decimals());
+    require(number(unbacked) <= cap, UNBACKED_MINT_CAP_EXCEEDED)?;
+    set_rates(env, reserve, &cache, asset, U256::ZERO, U256::ZERO)?;
+    supplying::mint(env, state, asset, on_behalf_of, amount, &cache)?;
+    let caller = env.caller();
+    events::mint_unbacked(env, asset, caller, on_behalf_of, amount, referral_code);
+    Ok(())
+}
+
+pub fn back_unbacked(env: &mut Env, state: &mut State, asset: Address, amount: U256, fee: U256) -> Outcome<U256> {
+    check_bridge(env, state)?;
+    let bridge_fee = state.bridge_fee.get();
+    let reserve = state.reserve_mut(asset);
+    let mut cache = open(env, reserve)?;
+    let unbacked = reserve.claims.second();
+    let backed = if amount < number(unbacked) { amount } else { number(unbacked) };
+    let for_treasury = percent_mul(fee, bridge_fee)?;
+    let for_lenders = fee - for_treasury;
+    let added = backed + fee;
+    let minted = i_token::total_supply(env, reserve, cache.a_token)?;
+    let total = minted + ray_mul(number(reserve.claims.first()), cache.next_income)?;
+    cache.next_income = reserve.share(total, for_lenders)?;
+    reserve.accrue(crate::math::ray_div(for_treasury, cache.next_income)?)?;
+    reserve.claims.set_second(unbacked - backed.low());
+    set_rates(env, reserve, &cache, asset, added, U256::ZERO)?;
+    let caller = env.caller();
+    tokens::take(env, state, asset, caller, cache.a_token, added)?;
+    events::back_unbacked(env, asset, caller, backed, fee);
+    Ok(backed)
+}
+
+pub fn finalize_transfer(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    from: Address,
+    to: Address,
+    amount: U256,
+    from_before: U256,
+    to_before: U256,
+) -> Outcome<()> {
+    let token = Address::of(state.reserve(asset).a_token.get());
+    require(env.caller() == token, CALLER_NOT_ATOKEN)?;
+    supplying::finish_transfer(env, state, asset, from, to, amount, from_before, to_before)
+}
+
+pub fn mint_to_treasury(env: &mut Env, state: &mut State, assets: Words) -> Outcome<()> {
+    let mut i = 0;
+    while i < assets.len() {
+        let asset = Address::of(assets.get(i));
+        let reserve = state.reserve_mut(asset);
+        let accrued = number(reserve.claims.first());
+        if reserve.terms().is_active() && accrued != U256::ZERO {
+            reserve.claims.set_first(0);
+            let income = reserve.income_now(env)?;
+            let amount = ray_mul(accrued, income)?;
+            let token = Address::of(reserve.a_token.get());
+            i_deposit_token::mint_to_treasury(env, state, token, amount, income)?;
+            events::minted_to_treasury(env, asset, amount);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+// To look.
+
+pub fn get_user_account_data(
+    env: &mut Env,
+    state: &State,
+    user: Address,
+) -> Outcome<(U256, U256, U256, U256, U256, U256)> {
+    let by = measure(env, state, user)?;
+    let found = crate::account::account(env, state, state.uses_of(user), user, &by)?;
+    let more = crate::account::available(&found)?;
+    Ok((found.collateral, found.debt, more, found.threshold, found.ltv, found.health))
+}
+
+pub fn get_configuration(env: &mut Env, state: &State, asset: Address) -> Outcome<ReserveConfigurationMap> {
+    Ok(ReserveConfigurationMap { data: state.reserve(asset).terms.get() })
+}
+
+pub fn get_user_configuration(env: &mut Env, state: &State, user: Address) -> Outcome<UserConfigurationMap> {
+    Ok(UserConfigurationMap { data: state.uses_of(user) })
+}
+
+pub fn get_reserve_normalized_income(env: &mut Env, state: &State, asset: Address) -> Outcome<U256> {
+    state.reserve(asset).income_now(env)
+}
+
+pub fn get_reserve_normalized_variable_debt(env: &mut Env, state: &State, asset: Address) -> Outcome<U256> {
+    state.reserve(asset).debt_now(env)
+}
+
+pub fn get_reserve_data(env: &mut Env, state: &State, asset: Address) -> Outcome<ReserveData> {
+    let reserve = state.reserve(asset);
+    Ok(ReserveData {
+        configuration: ReserveConfigurationMap { data: reserve.terms.get() },
+        liquidity_index: reserve.income.first(),
+        current_liquidity_rate: reserve.income.second(),
+        variable_borrow_index: reserve.debt.first(),
+        current_variable_borrow_rate: reserve.debt.second(),
+        current_stable_borrow_rate: reserve.stable_rate().low(),
+        last_update_timestamp: reserve.updated().low() as u64,
+        id: reserve.id(),
+        a_token_address: Address::of(reserve.a_token.get()),
+        stable_debt_token_address: Address::of(reserve.stable_token.get()),
+        variable_debt_token_address: Address::of(reserve.variable_token.get()),
+        interest_rate_strategy_address: Address::of(reserve.strategy.get()),
+        accrued_to_treasury: reserve.claims.first(),
+        unbacked: reserve.claims.second(),
+        isolation_mode_total_debt: reserve.isolated.first(),
+    })
+}
+
+/// Without the numbers that no asset has any more.
+pub fn get_reserves_list(env: &mut Env, state: &State) -> Outcome<Words> {
+    let (count, mut kept, mut i) = (state.count(), 0, 0);
+    while i < count {
+        if state.asset(i) != zero() {
+            kept += 1;
+        }
+        i += 1;
+    }
+    let mut out = Words::new(kept);
+    (kept, i) = (0, 0);
+    while i < count {
+        let asset = state.asset(i);
+        if asset != zero() {
+            out.set(kept, asset.bits());
+            kept += 1;
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+pub fn get_reserve_address_by_id(env: &mut Env, state: &State, id: u32) -> Outcome<Address> {
+    Ok(state.asset(id))
+}
+
+pub fn get_e_mode_category_data(env: &mut Env, state: &State, id: u32) -> Outcome<EModeCategory> {
+    let category = state.category(id);
+    Ok(EModeCategory {
+        ltv: category.ltv().low() as u32,
+        liquidation_threshold: category.threshold().low() as u32,
+        liquidation_bonus: category.bonus().low() as u32,
+        price_source: category.source(),
+        label: category.label.get(),
+    })
+}
+
+pub fn get_user_e_mode(env: &mut Env, state: &State, user: Address) -> Outcome<U256> {
+    Ok(number(state.mode_of(user) as u128))
+}
+
+pub fn max_stable_rate_borrow_size_percent(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.most_stable())
+}
+
+pub fn flashloan_premium_total(env: &mut Env, state: &State) -> Outcome<u128> {
+    Ok(state.premiums.first())
+}
+
+pub fn flashloan_premium_to_protocol(env: &mut Env, state: &State) -> Outcome<u128> {
+    Ok(state.premiums.second())
+}
+
+pub fn bridge_protocol_fee(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.bridge_fee.get())
+}
+
+pub fn max_number_reserves(env: &mut Env, state: &State) -> Outcome<u32> {
+    Ok(MAX_RESERVES)
+}
+
+// For those who run the pool.
+
+fn check_configurator(env: &mut Env, state: &State) -> Outcome<()> {
+    let provider = provider(env);
+    let configurator = i_provider::get_pool_configurator(env, state, provider)?;
+    require(configurator == env.caller(), CALLER_NOT_POOL_CONFIGURATOR)
+}
+
+fn is_listed(state: &State, asset: Address) -> bool {
+    state.reserve(asset).id() != 0 || state.asset(0) == asset
+}
+
+fn check_listed(env: &mut Env, state: &State, asset: Address) -> Outcome<()> {
+    check_configurator(env, state)?;
+    require(asset != zero(), ZERO_ADDRESS_NOT_VALID)?;
+    require(is_listed(state, asset), ASSET_NOT_LISTED)
+}
+
+pub fn init_reserve(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    a_token: Address,
+    stable_token: Address,
+    variable_token: Address,
+    strategy: Address,
+) -> Outcome<()> {
+    check_configurator(env, state)?;
+    require(env.code_size(asset) != 0, NOT_CONTRACT)?;
+    let reserve = state.reserve_mut(asset);
+    require(reserve.a_token.get() == U256::ZERO, RESERVE_ALREADY_INITIALIZED)?;
+    reserve.income.set_first(RAY.low());
+    reserve.debt.set_first(RAY.low());
+    reserve.a_token.set(a_token.bits());
+    reserve.stable_token.set(stable_token.bits());
+    reserve.variable_token.set(variable_token.bits());
+    reserve.strategy.set(strategy.bits());
+    require(!is_listed(state, asset), RESERVE_ALREADY_ADDED)?;
+    // The first number that no asset has.
+    let (count, mut id) = (state.count(), 0);
+    while id < count && state.asset(id) != zero() {
+        id += 1;
+    }
+    if id == count {
+        require(count < MAX_RESERVES, NO_MORE_RESERVES_ALLOWED)?;
+        state.set_count(count + 1);
+    }
+    state.reserve_mut(asset).set_id(id);
+    state.assets.at_mut(number(id as u128)).set(asset.bits());
+    Ok(())
+}
+
+pub fn drop_reserve(env: &mut Env, state: &mut State, asset: Address) -> Outcome<()> {
+    check_listed(env, state, asset)?;
+    let reserve = state.reserve(asset);
+    let stable = i_token::total_supply(env, state, Address::of(reserve.stable_token.get()))?;
+    require(stable == U256::ZERO, STABLE_DEBT_NOT_ZERO)?;
+    let variable = i_token::total_supply(env, state, Address::of(reserve.variable_token.get()))?;
+    require(variable == U256::ZERO, VARIABLE_DEBT_SUPPLY_NOT_ZERO)?;
+    let lent = i_token::total_supply(env, state, Address::of(reserve.a_token.get()))?;
+    require(lent == U256::ZERO && reserve.claims.first() == 0, UNDERLYING_CLAIMABLE_RIGHTS_NOT_ZERO)?;
+    state.assets.at_mut(number(reserve.id() as u128)).set(U256::ZERO);
+    let reserve = state.reserve_mut(asset);
+    reserve.terms.set(U256::ZERO);
+    reserve.income.set(0, 0);
+    reserve.debt.set(0, 0);
+    reserve.rest.set(U256::ZERO);
+    reserve.a_token.set(U256::ZERO);
+    reserve.stable_token.set(U256::ZERO);
+    reserve.variable_token.set(U256::ZERO);
+    reserve.strategy.set(U256::ZERO);
+    reserve.claims.set(0, 0);
+    reserve.isolated.set(0, 0);
+    Ok(())
+}
+
+pub fn set_reserve_interest_rate_strategy_address(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    strategy: Address,
+) -> Outcome<()> {
+    check_listed(env, state, asset)?;
+    state.reserve_mut(asset).strategy.set(strategy.bits());
+    Ok(())
+}
+
+pub fn set_configuration(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    configuration: ReserveConfigurationMap,
+) -> Outcome<()> {
+    check_listed(env, state, asset)?;
+    state.reserve_mut(asset).terms.set(configuration.data);
+    Ok(())
+}
+
+pub fn update_bridge_protocol_fee(env: &mut Env, state: &mut State, fee: U256) -> Outcome<()> {
+    check_configurator(env, state)?;
+    state.bridge_fee.set(fee);
+    Ok(())
+}
+
+pub fn update_flashloan_premiums(env: &mut Env, state: &mut State, total: u128, to_protocol: u128) -> Outcome<()> {
+    check_configurator(env, state)?;
+    state.premiums.set(total, to_protocol);
+    Ok(())
+}
+
+pub fn configure_e_mode_category(env: &mut Env, state: &mut State, id: u32, category: EModeCategory) -> Outcome<()> {
+    check_configurator(env, state)?;
+    require(id != 0, EMODE_CATEGORY_RESERVED)?;
+    let kept = state.categories.at_mut(number(id as u128));
+    let terms = U256::ZERO
+        .with_part(0, 16, number(category.ltv as u128))
+        .with_part(16, 16, number(category.liquidation_threshold as u128))
+        .with_part(32, 16, number(category.liquidation_bonus as u128))
+        .with_part(48, 160, category.price_source.bits());
+    kept.terms.set(terms);
+    kept.label.set(&category.label);
+    Ok(())
+}
+
+pub fn reset_isolation_mode_total_debt(env: &mut Env, state: &mut State, asset: Address) -> Outcome<()> {
+    check_configurator(env, state)?;
+    let reserve = state.reserve_mut(asset);
+    require(reserve.terms().debt_ceiling() == U256::ZERO, DEBT_CEILING_NOT_ZERO)?;
+    reserve.isolated.set_first(0);
+    events::isolation_mode_total_debt_updated(env, asset, U256::ZERO);
+    Ok(())
+}
+
+pub fn rescue_tokens(env: &mut Env, state: &mut State, token: Address, to: Address, amount: U256) -> Outcome<()> {
+    let (provider, caller) = (provider(env), env.caller());
+    let roles = i_provider::get_acl_manager(env, state, provider)?;
+    require(i_roles::is_pool_admin(env, state, roles, caller)?, CALLER_NOT_POOL_ADMIN)?;
+    tokens::send(env, state, token, to, amount)
+}

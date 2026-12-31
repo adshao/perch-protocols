@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! What a swap needs first, in one word. After `UniswapV3Pool.Slot0`.
+
+use evm::{I256, U256};
+
+/// From the lowest bit: 160 bits of price, 24 of tick, 16 each for the newest observation, how many are in use
+/// and how many there will be, 8 for the protocol's fees, and 8 that are 1 unless the pool is locked.
+#[derive(Clone, Copy)]
+pub struct Slot0 {
+    word: U256,
+}
+
+impl Slot0 {
+    pub fn of(word: U256) -> Slot0 {
+        Slot0 { word }
+    }
+
+    pub fn word(self) -> U256 {
+        self.word
+    }
+
+    pub fn new(price: U256, tick: i32) -> Slot0 {
+        let one = U256::ONE;
+        Slot0 { word: (one << 240) | (one << 216) | (one << 200) }.at(price, tick)
+    }
+
+    fn short(self, at: u32) -> u32 {
+        self.word.part(at, 16).low() as u32
+    }
+
+    fn with_short(self, at: u32, x: u32) -> Slot0 {
+        Slot0 { word: self.word.with_part(at, 16, U256::from(x as u128)) }
+    }
+
+    pub fn price(self) -> U256 {
+        self.word.part(0, 160)
+    }
+
+    pub fn tick(self) -> i32 {
+        I256::part(self.word, 160, 24).low() as i32
+    }
+
+    pub fn index(self) -> u32 {
+        self.short(184)
+    }
+
+    pub fn count(self) -> u32 {
+        self.short(200)
+    }
+
+    pub fn next_count(self) -> u32 {
+        self.short(216)
+    }
+
+    /// Below 16 what token 0's swaps pay the protocol, as one part of so many, and above it token 1's.
+    pub fn fees(self) -> u32 {
+        self.word.part(232, 8).low() as u32
+    }
+
+    pub fn is_open(self) -> bool {
+        self.word.part(240, 8) != U256::ZERO
+    }
+
+    pub fn at(self, price: U256, tick: i32) -> Slot0 {
+        Slot0 { word: self.word.with_part(0, 160, price).with_part(160, 24, I256::from(tick as i128).bits()) }
+    }
+
+    pub fn with_observations(self, index: u32, count: u32) -> Slot0 {
+        self.with_short(184, index).with_short(200, count)
+    }
+
+    pub fn with_next_count(self, count: u32) -> Slot0 {
+        self.with_short(216, count)
+    }
+
+    pub fn with_fees(self, fees: u32) -> Slot0 {
+        Slot0 { word: self.word.with_part(232, 8, U256::from(fees as u128)) }
+    }
+
+    pub fn with_open(self, open: bool) -> Slot0 {
+        Slot0 { word: self.word.with_part(240, 8, U256::from(open as u128)) }
+    }
+}

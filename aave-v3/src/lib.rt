@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT
+//! Aave v3's pool, in which people lend to each other. After `Pool` and its libraries, (c) 2022 Aave.
+
+#![targets("x86_64-linux")]
+
+pub mod abi;
+pub mod account;
+pub mod borrowing;
+pub mod checks;
+pub mod contract;
+pub mod flashing;
+pub mod i_borrower;
+pub mod i_deposit_token;
+pub mod i_oracle;
+pub mod i_provider;
+pub mod i_roles;
+pub mod i_sentinel;
+pub mod i_simple_borrower;
+pub mod i_stable_token;
+pub mod i_strategy;
+pub mod i_token;
+pub mod i_variable_token;
+pub mod liquidating;
+pub mod math;
+pub mod refusal;
+pub mod reserve;
+pub mod supplying;
+pub mod tokens;
+pub mod user;

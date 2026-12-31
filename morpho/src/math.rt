@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! After `MathLib`, `SharesMathLib` and `UtilsLib` of Morpho Blue.
+
+use crate::abi::reasons;
+use evm::{Outcome, U256};
+
+/// Number of units in one whole, for rates and factors.
+pub fn wad() -> U256 {
+    U256::from(1_000_000_000_000_000_000)
+}
+
+/// (x * y) / d, rounded down. The product has to fit into a word.
+pub fn mul_div_down(x: U256, y: U256, d: U256) -> U256 {
+    x * y / d
+}
+
+pub fn mul_div_up(x: U256, y: U256, d: U256) -> U256 {
+    (x * y + (d - U256::ONE)) / d
+}
+
+pub fn w_mul_down(x: U256, y: U256) -> U256 {
+    mul_div_down(x, y, wad())
+}
+
+pub fn w_div_down(x: U256, y: U256) -> U256 {
+    mul_div_down(x, wad(), y)
+}
+
+pub fn w_div_up(x: U256, y: U256) -> U256 {
+    mul_div_up(x, wad(), y)
+}
+
+/// The first three terms of e^(x * n) - 1.
+pub fn w_taylor_compounded(x: U256, n: U256) -> U256 {
+    let first = x * n;
+    let second = mul_div_down(first, first, U256::from(2_000_000_000_000_000_000));
+    let third = mul_div_down(second, first, U256::from(3_000_000_000_000_000_000));
+    first + second + third
+}
+
+/// What nobody owns, but the price of a share counts. It makes that price hard to push up.
+fn with_virtual_shares(shares: u128) -> U256 {
+    U256::from(shares) + U256::from(1_000_000)
+}
+
+fn with_virtual_assets(assets: U256) -> U256 {
+    assets + U256::ONE
+}
+
+pub fn to_shares_down(assets: U256, total_assets: U256, total_shares: u128) -> U256 {
+    mul_div_down(assets, with_virtual_shares(total_shares), with_virtual_assets(total_assets))
+}
+
+pub fn to_assets_down(shares: U256, total_assets: U256, total_shares: u128) -> U256 {
+    mul_div_down(shares, with_virtual_assets(total_assets), with_virtual_shares(total_shares))
+}
+
+pub fn to_shares_up(assets: U256, total_assets: U256, total_shares: u128) -> U256 {
+    mul_div_up(assets, with_virtual_shares(total_shares), with_virtual_assets(total_assets))
+}
+
+pub fn to_assets_up(shares: U256, total_assets: U256, total_shares: u128) -> U256 {
+    mul_div_up(shares, with_virtual_assets(total_assets), with_virtual_shares(total_shares))
+}
+
+pub fn exactly_one_zero(x: U256, y: U256) -> bool {
+    (x == U256::ZERO) != (y == U256::ZERO)
+}
+
+pub fn least(x: U256, y: U256) -> U256 {
+    if y < x { y } else { x }
+}
+
+pub fn zero_floor_sub(x: U256, y: U256) -> U256 {
+    if x > y { x.wrapping_sub(y) } else { U256::ZERO }
+}
+
+pub fn to_u128(x: U256) -> Outcome<u128> {
+    if x.high() != 0 { Err(reasons::max_uint128_exceeded()) } else { Ok(x.low()) }
+}

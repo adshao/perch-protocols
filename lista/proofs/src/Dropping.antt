@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What a market's broker may give up of a debt, for which the suppliers pay.
+from package.proofs.Calls use BROKER, liquidateBrokerPosition
+from package.proofs.Rules use Right_to_drop, _and, if_open, the_one
+from std.Path use refl
+
+pub liquidateBrokerPosition-right : Right_to_drop (_and if_open (the_one BROKER)) liquidateBrokerPosition
+unfolding lifter.World.binary lifter.World.unary
+liquidateBrokerPosition-right = (refl, refl)

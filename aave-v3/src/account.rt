@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT
+//! What a user has and owes, in the currency of the oracle. After `GenericLogic` and `EModeLogic`.
+
+use crate::contract::State;
+use crate::i_deposit_token;
+use crate::i_oracle;
+use crate::i_token;
+use crate::math::{percent_mul, ray_mul, unit, wad_div};
+use crate::reserve::Reserve;
+use crate::user::{is_borrowing, is_collateral, use_of};
+use evm::{Address, Env, Outcome, U256};
+
+/// What an account is measured with, all as it was when the call began.
+#[derive(Clone, Copy)]
+pub struct Measure {
+    pub oracle: Address,
+    /// How many reserves there are.
+    pub count: u32,
+    /// The user's category of assets with like prices, against which more can be borrowed, or 0.
+    pub category: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Account {
+    pub collateral: U256,
+    pub debt: U256,
+    /// The averages over the collateral, in hundredths of a percent.
+    pub ltv: U256,
+    pub threshold: U256,
+    /// Below one wad, others may sell the collateral.
+    pub health: U256,
+    /// Whether nothing may be borrowed against some of the collateral.
+    pub has_zero_ltv: bool,
+}
+
+fn word_of(x: u32) -> U256 {
+    U256::from(x as u128)
+}
+
+pub fn account(env: &mut Env, state: &State, uses: U256, user: Address, by: &Measure) -> Outcome<Account> {
+    let zero = U256::ZERO;
+    let mut out =
+        Account { collateral: zero, debt: zero, ltv: zero, threshold: zero, health: U256::MAX, has_zero_ltv: false };
+    if uses == zero {
+        return Ok(out);
+    }
+    let (mut mode_ltv, mut mode_threshold, mut mode_price) = (zero, zero, zero);
+    if by.category != 0 {
+        let category = state.category(by.category);
+        let source = category.source();
+        if source.bits() != zero {
+            mode_price = i_oracle::get_asset_price(env, state, by.oracle, source)?;
+        }
+        (mode_ltv, mode_threshold) = (category.ltv(), category.threshold());
+    }
+    let mut i = 0;
+    while i < by.count {
+        let asset = if use_of(uses, i)? == 0 { Address::of(zero) } else { state.asset(i) };
+        if asset.bits() != zero {
+            let reserve = state.reserve(asset);
+            let terms = reserve.terms();
+            let same = by.category == terms.category();
+            let one = unit(terms.decimals());
+            let price = if mode_price != zero && same {
+                mode_price
+            } else {
+                i_oracle::get_asset_price(env, state, by.oracle, asset)?
+            };
+            if terms.threshold() != zero && is_collateral(uses, i)? {
+                let value = lent(env, reserve, user, price, one)?;
+                out.collateral = out.collateral + value;
+                let in_mode = by.category != 0 && same;
+                if terms.ltv() == zero {
+                    out.has_zero_ltv = true;
+                } else {
+                    out.ltv = out.ltv + value * (if in_mode { mode_ltv } else { terms.ltv() });
+                }
+                out.threshold = out.threshold + value * (if in_mode { mode_threshold } else { terms.threshold() });
+            }
+            if is_borrowing(uses, i)? {
+                out.debt = out.debt + owed(env, reserve, user, price, one)?;
+            }
+        }
+        i += 1;
+    }
+    // Without collateral, both sums are zero.
+    out.ltv = out.ltv.over(out.collateral);
+    out.threshold = out.threshold.over(out.collateral);
+    if out.debt != zero {
+        out.health = wad_div(percent_mul(out.collateral, out.threshold)?, out.debt)?;
+    }
+    Ok(out)
+}
+
+fn lent(env: &mut Env, reserve: &Reserve, user: Address, price: U256, one: U256) -> Outcome<U256> {
+    let income = reserve.income_now(env)?;
+    let scaled = i_deposit_token::scaled_balance_of(env, reserve, Address::of(reserve.a_token.get()), user)?;
+    Ok((ray_mul(scaled, income)? * price).over(one))
+}
+
+fn owed(env: &mut Env, reserve: &Reserve, user: Address, price: U256, one: U256) -> Outcome<U256> {
+    let token = Address::of(reserve.variable_token.get());
+    let mut debt = i_deposit_token::scaled_balance_of(env, reserve, token, user)?;
+    if debt != U256::ZERO {
+        debt = ray_mul(debt, reserve.debt_now(env)?)?;
+    }
+    let debt = debt + i_token::balance_of(env, reserve, Address::of(reserve.stable_token.get()), user)?;
+    Ok((price * debt).over(one))
+}
+
+/// How much more can be borrowed.
+pub fn available(account: &Account) -> Outcome<U256> {
+    let most = percent_mul(account.collateral, account.ltv)?;
+    Ok(if most < account.debt { U256::ZERO } else { most - account.debt })
+}

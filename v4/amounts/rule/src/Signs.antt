@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Numbers with a sign, as Solidity adds an amount below 2^127 to a word or takes it away: it extends the sign from 16 bytes,
+-- adds, and looks whether the sum went over the edge.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from booking.Funds use worth
+from lifter.Facts use binary-or
+from lifter.World use W, binary, bit, extend, unary
+from native.Bool use eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The word that stands for an amount below zero.
+abbrev pub less_by : ℕ → ℕ
+less_by a = (0 + W - a) % W
+
+low-kept : (x : ℕ) → (t : Bool) → leb (2 ^ 127) (x % 2 ^ 128) ≡ t → x < 2 ^ 127 → cond t (x % 2 ^ 128 + (W - 2 ^ 128)) (x % 2 ^ 128) ≡ x
+low-kept x true e l = absurd (omega ((leb-eq-true_iff _ _).0 e, l))
+low-kept x false e l = omega l
+
+high-kept : (x : ℕ) → (t : Bool) → leb (2 ^ 127) (x % 2 ^ 128) ≡ t → W - 2 ^ 127 < x → x < W → cond t (x % 2 ^ 128 + (W - 2 ^ 128)) (x % 2 ^ 128) ≡ x
+high-kept x true e l s = omega (l, s)
+high-kept x false e l s = absurd (omega ((leb-eq-false_iff _ _).0 e, l, s))
+
+pub extend-low : (x : ℕ) → x < 2 ^ 127 → extend 15 x ≡ x
+extend-low x l = low-kept x (leb (2 ^ 127) (x % 2 ^ 128)) refl l
+
+pub extend-less : (a : ℕ) → a < 2 ^ 127 → extend 15 (less_by a) ≡ less_by a
+extend-less a l = go (leb 1 a) refl
+  where
+    x : ℕ
+    x = less_by a
+    go : (t : Bool) → leb 1 a ≡ t → extend 15 x ≡ x
+    go true e = let p : 1 ≤ a = (leb-eq-true_iff _ _).0 e in high-kept x (leb (2 ^ 127) (x % 2 ^ 128)) refl (omega (p, l)) (omega (p, l))
+    go false e = extend-low x (omega ((leb-eq-false_iff _ _).0 e))
+
+-- That this is zero says that the sum of a word and of `d`, both with a sign, isn't over the edge.
+abbrev pub over_edge : ℕ → ℕ → ℕ
+over_edge x d = let new : ℕ = binary 1 x d in
+  binary 23 (binary 22 (unary 21 (binary 18 x 0)) (binary 18 new d)) (binary 22 (binary 18 x 0) (unary 21 (binary 18 new d)))
+
+agree : (a b : Bool) → binary 23 (binary 22 (unary 21 (bit a)) (bit b)) (binary 22 (bit a) (unary 21 (bit b))) ≡ 0 → a ≡ b
+unfolding binary unary
+agree true true h = refl
+agree false false h = refl
+agree true false h = absurd (omega h)
+agree false true h = absurd (omega h)
+
+same-side : (x d : ℕ) → over_edge x d ≡ 0 → ltb (worth x) (2 ^ 255) ≡ ltb (worth ((x + d) % W)) (worth d)
+unfolding binary
+same-side x d h = agree (ltb (worth x) (2 ^ 255)) (ltb (worth ((x + d) % W)) (worth d)) h
+
+pub grown : (x a : ℕ) → x < W → a < 2 ^ 127 → over_edge x a ≡ 0 → worth ((x + a) % W) ≡ worth x + a
+grown x a s l h = go (ltb (worth x) (2 ^ 255)) refl
+  where
+    go : (t : Bool) → ltb (worth x) (2 ^ 255) ≡ t → worth ((x + a) % W) ≡ worth x + a
+    go true e = omega ((ltb-eq-true_iff _ _).0 e, s, l)
+    go false e = omega ((ltb-eq-false_iff _ _).0 e, (ltb-eq-false_iff _ _).0 (sym (same-side x a h) ∙ e), s, l)
+
+pub shrunk : (x a : ℕ) → x < W → a < 2 ^ 127 → over_edge x (less_by a) ≡ 0 → worth ((x + less_by a) % W) + a ≡ worth x
+shrunk x a s l h = go (ltb (worth x) (2 ^ 255)) refl
+  where
+    go : (t : Bool) → ltb (worth x) (2 ^ 255) ≡ t → worth ((x + less_by a) % W) + a ≡ worth x
+    go true e = omega ((ltb-eq-true_iff _ _).0 e, (ltb-eq-true_iff _ _).0 (sym (same-side x (less_by a) h) ∙ e), s, l)
+    go false e = omega ((ltb-eq-false_iff _ _).0 e, s, l)

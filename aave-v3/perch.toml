@@ -1,0 +1,50 @@
+name = "pool"
+interface = "interface/ILendingPool.sol"
+contract = "ILendingPool"
+constructor = "(address provider)"
+calls = [
+  "IProvider",
+  "IRoles",
+  "IOracle",
+  "ISentinel",
+  "IStrategy",
+  "IToken",
+  "IDepositToken",
+  "IStableToken",
+  "IVariableToken",
+  "IBorrower",
+  "ISimpleBorrower",
+]
+# The address of the provider.
+kept = 1
+
+# One contract may have 24576 bytes, and this one needs more. Aave's own has its functions in libraries.
+[parts]
+supplying = [
+  "supply",
+  "supplyWithPermit",
+  "deposit",
+  "withdraw",
+  "finalizeTransfer",
+  "setUserUseReserveAsCollateral",
+  "mintUnbacked",
+  "backUnbacked",
+]
+borrowing = [
+  "borrow",
+  "repay",
+  "repayWithPermit",
+  "repayWithATokens",
+  "swapBorrowRateMode",
+  "rebalanceStableBorrowRate",
+]
+flashing = ["flashLoan", "flashLoanSimple"]
+liquidating = ["liquidationCall", "setUserEMode", "getUserAccountData"]
+
+[reasons]
+too_wide = "SafeCast: value doesn't fit in 128 bits"
+no_token = "GPv2: not a contract"
+odd_token = "GPv2: malformed transfer result"
+not_sent = "GPv2: failed transfer"
+not_taken = "GPv2: failed transferFrom"
+initialized = "Contract instance has already been initialized"

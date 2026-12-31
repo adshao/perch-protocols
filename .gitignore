@@ -1,0 +1,18 @@
+build/
+__pycache__/
+.DS_Store
+# What `perch build` and the provers make.
+**/proofs/antt-project.json
+**/rule/antt-project.json
+/morpho/out/
+/morpho/src/abi.rt
+/morpho/src/i_*.rt
+/uniswap-v2/*/out/
+/uniswap-v2/*/src/abi.rt
+/uniswap-v2/*/src/i_*.rt
+/uniswap-v3/*/out/
+/uniswap-v3/*/src/abi.rt
+/uniswap-v3/*/src/i_*.rt
+/aave-v3/out/
+/aave-v3/src/abi.rt
+/aave-v3/src/i_*.rt

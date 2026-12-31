@@ -1,0 +1,418 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Who may take from a position, and when: its holder or somebody that they allowed, or where the market has one its
+-- provider or broker, only as long as the collateral covers the debt by the price that the library gave, and others only
+-- when it doesn't.
+from Prim.Native.Nat use ℕ, bit_and, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went, call, test, staged, worked
+from lifter.Course use value_at
+from lifter.Facts use binary-low, chain_of, request_of
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, either_true, left, less-not, more-not, none-not, right, some-is
+from lifter.Rule use seen, seen-is
+from lifter.Sums use adds, adds-is, affirmed, affirmed-is, is, is-is, or, or-is, takes, takes-is, times, times-is
+from lifter.Terms use Data, Exp, Fair, Scene, atom, chain_at, duo, empty, eval, eval-small, held, input, num, part, reply, total, uno, width
+from lifter.Walk use SChain, SRequest
+from lifter.World use Chain, Outside, Request, W, binary, bit, fetch, power, unary
+from native.Bits use bit_and-zero
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Books use LIBRARY, is_data, is_data-is
+from package.proofs.Calls use BROKER, MARKET, MARKET_ID, shown_word, user_at
+from package.proofs.Checks use high, low
+from package.proofs.Market use VIRTUAL, borrow_shares, borrowed, low_half, supplied
+from package.proofs.Stretch use Pairs, after, high-is, low-is, with_last, with_last-is
+
+abbrev WAD : ℕ
+WAD = 1000000000000000000
+abbrev pub PRICE_SCALE : ℕ
+PRICE_SCALE = 1000000000000000000000000000000000000
+
+-- What so many shares of the debt come to, rounded up, and what so much collateral may borrow, rounded down.
+abbrev pub owing : ℕ → ℕ → ℕ → ℕ
+owing b A S = (b * (1 + A) + (VIRTUAL + S - 1)) / (VIRTUAL + S)
+abbrev pub limit : ℕ → ℕ → ℕ → ℕ
+limit c price lltv = c * price / PRICE_SCALE * lltv / WAD
+-- The price of the collateral in the token that is lent, from the prices of both and the decimals of both.
+abbrev pub price_of : ℕ → ℕ → ℕ → ℕ → ℕ
+price_of base quote base_digits quote_digits = 10 ^ (36 + quote_digits - base_digits) * base / quote
+
+-- The question to the library what the broker says that the borrower owes in all.
+abbrev for_debt : Exp → Data
+for_debt who = part 4 (num 0xb87983f1) (part 32 MARKET_ID (part 32 who (part 32 (atom 2) empty)))
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev word_at : ℕ → ℕ
+  word_at k = eval G (input (num k))
+  -- That the library gave this price when Moolah asked it for this market.
+  abbrev pub Priced : ℕ → Type 0
+  Priced price = (r : Request) × ((d : Chain Rest) × ((who : ℕ) × ((by : ℕ) × (let b : ℕ → ℕ = (G.outside.calls r d).bytes in
+    (((r.kind ≡ 244) × (r.target ≡ LIBRARY)) × ((r.input ≡ ((((((0x4adcfaf7 * W + word_at 4) * W + word_at 36) * W + word_at 68) * W + word_at 100) * W + word_at 132) * W + who) * W + by) × (r.size ≡ 228))) ×
+      (price ≡ price_of (fetch 32 b 0) (fetch 32 b 32) (fetch 32 b 64) (fetch 32 b 96))))))
+  -- That the library gave this as all that the user owes the market's broker.
+  abbrev pub Owes_broker : ℕ → ℕ → Type 0
+  Owes_broker who debt = (r : Request) × ((d : Chain Rest) × ((((r.kind ≡ 244) × (r.target ≡ LIBRARY)) × ((r.input ≡ ((0xb87983f1 * W + eval G MARKET_ID) * W + who) * W + G.call.self) × (r.size ≡ 100))) ×
+    (debt ≡ fetch 32 (G.outside.calls r d).bytes 0)))
+
+  abbrev M : ℕ
+  M = eval G MARKET
+  -- The market's broker in this storage, or 0.
+  abbrev pub broker_in : (ℕ → ℕ) → ℕ
+  broker_in s = s (eval G BROKER) % 2 ^ 160
+  -- What this user owes, if there is a broker by what that one says.
+  abbrev pub Owes : ℕ → (ℕ → ℕ) → ℕ → Type 0
+  Owes i s debt = let D : ℕ = eval G (after 1 (user_at i)) in
+    ((broker_in s ≡ 0) × (debt ≡ owing (low_half s D) (borrowed M s) (borrow_shares M s))) ⊎ Owes_broker (word_at i) debt
+
+  -- The position of the user whose address is the word at i: the shares of the debt are in the low half of its word, and
+  -- the collateral in the high one. It has no debt, or the collateral is enough for it.
+  abbrev pub Healthy : ℕ → (ℕ → ℕ) → Type 0
+  Healthy i s = let D : ℕ = eval G (after 1 (user_at i)) in (low_half s D ≡ 0) ⊎ ((price : ℕ) × (Priced price × ((debt : ℕ) × (Owes i s debt × (debt ≤ limit (s D / 2 ^ 128) price (word_at 132))))))
+  abbrev pub Unhealthy : ℕ → (ℕ → ℕ) → Type 0
+  Unhealthy i s = let D : ℕ = eval G (after 1 (user_at i)) in (price : ℕ) × (Priced price × ((debt : ℕ) × (Owes i s debt × (limit (s D / 2 ^ 128) price (word_at 132) < debt))))
+
+  -- At the end of one of the stretches of a run from c to e the position was healthy, and the function wrote nothing to it
+  -- after that.
+  abbrev pub Settled : ℕ → ℕ → Chain Rest → Type 0
+  Settled i zero e = Healthy i e.storage
+  Settled i (suc n) e = Healthy i e.storage ⊎ ((d : Chain Rest) × ((r : Request) × ((e.storage (eval G (after 1 (user_at i))) ≡ (G.outside.calls r d).chain.storage (eval G (after 1 (user_at i)))) × Settled i n d)))
+
+  -- At the end of one of the stretches no more was lent than there is, and the function wrote nothing to that after it.
+  abbrev Enough : (ℕ → ℕ) → Type 0
+  Enough s = borrowed M s ≤ supplied M s
+  abbrev pub Backed : ℕ → Chain Rest → Type 0
+  Backed zero e = Enough e.storage
+  Backed (suc n) e = Enough e.storage ⊎ ((d : Chain Rest) × ((r : Request) × (((e.storage M ≡ (G.outside.calls r d).chain.storage M) ×
+    (e.storage (eval G (after 1 MARKET)) ≡ (G.outside.calls r d).chain.storage (eval G (after 1 MARKET)))) × Backed n d)))
+
+  -- The user is the caller, or had allowed the caller.
+  abbrev pub Permitted : Exp → Exp → Type 0
+  Permitted user key = (G.call.caller ≡ eval G user) ⊎ ((n : ℕ) × ((chain_at G n).storage (eval G key) ≡ 0 → ⊥))
+  -- The caller is the one that the market has in this word, and gets what goes out.
+  abbrev pub Is_theirs : Exp → Exp → Type 0
+  Is_theirs key to = (G.call.caller ≡ G.first.storage (eval G key) % 2 ^ 160) × (eval G to % 2 ^ 160 ≡ G.first.storage (eval G key) % 2 ^ 160)
+  abbrev pub Has_none : Exp → Type 0
+  Has_none key = G.first.storage (eval G key) % 2 ^ 160 ≡ 0
+  -- The list has nobody, or this one. `n` is where it says how many it has, `at` where this one is in it.
+  abbrev pub On_list : Exp → Exp → Type 0
+  On_list n at = (G.first.storage (eval G n) ≡ 0) ⊎ (G.first.storage (eval G at) ≡ 0 → ⊥)
+
+abbrev LLTV : Exp
+LLTV = input (num 132)
+
+-- What comes after so many parts of the data, and the word that it begins with.
+abbrev skip : ℕ → Data → Data
+skip zero d = d
+skip (suc n) (part k a d) = skip n d
+skip (suc n) _ = empty
+abbrev first_word : Data → Exp
+first_word (part k a d) = a
+first_word _ = num 0
+-- Whether the call asks the library this.
+abbrev to_library : SRequest → Data → Bool
+to_library q d = (eqb q.kind 244 && is q.target (num LIBRARY)) && is_data q.input d
+-- The market's model for the rate is not in the data, but 0, where the call found that there is none.
+abbrev price_data : Exp → Exp → Exp → Data
+price_data irm who by = part 4 (num 0x4adcfaf7) (part 32 (input (num 4)) (part 32 (input (num 36)) (part 32 (input (num 68)) (part 32 irm (part 32 (input (num 132)) (part 32 who (part 32 by empty)))))))
+abbrev asks_price : Facts → SRequest → Bool
+asks_price f q = to_library q (price_data (first_word (skip 4 q.input)) (first_word (skip 6 q.input)) (first_word (skip 7 q.input))) &&
+  or (is (first_word (skip 4 q.input)) (input (num 100))) (is (first_word (skip 4 q.input)) (num 0) && denied f (input (num 100)))
+
+-- Whether this is so of a call that passes the first check.
+abbrev of_some : (SRequest → Bool) → (ℕ → Bool) → List Step → Bool
+of_some ask go [] = false
+of_some ask go (worked i n xs ∷ p) = of_some ask go p
+of_some ask go (staged i k xs t l g zs ∷ p) = of_some ask go p
+of_some ask go (test e b ∷ p) = of_some ask go p
+of_some ask go (call i q t ∷ p) = or (ask q && go i) (of_some ask go p)
+
+abbrev pub OWED : Exp → Exp → Exp → Exp
+OWED b A S = let v : Exp = duo 1 (num VIRTUAL) S in duo 4 (duo 1 (duo 2 b (duo 1 (num 1) A)) (duo 3 v (num 1))) v
+abbrev LIMIT : Exp → Exp → Exp
+LIMIT c price = duo 4 (duo 2 (duo 4 (duo 2 c price) (num PRICE_SCALE)) LLTV) (num WAD)
+abbrev DIGITS : ℕ → Exp
+DIGITS i = duo 3 (duo 1 (num 36) (reply i 96)) (reply i 64)
+abbrev TENS : ℕ → Exp
+TENS i = duo 10 (num 10) (DIGITS i)
+abbrev PRICE : ℕ → Exp
+PRICE i = duo 4 (duo 2 (TENS i) (reply i 0)) (reply i 32)
+
+mod _ (f : Facts) (p : List Step) where
+  abbrev pub exact : Exp → Exp → Exp → Exp → Bool
+  exact b A S c = let v : Exp = duo 1 (num VIRTUAL) S in let x : Exp = duo 2 b (duo 1 (num 1) A) in
+    (adds f (num 1) A && adds f (num VIRTUAL) S) && (times f p b (duo 1 (num 1) A) && (takes f v (num 1) && adds f x (duo 3 v (num 1))))
+  abbrev exact_limit : Exp → Exp → Bool
+  exact_limit c price = times f p c price && times f p (duo 4 (duo 2 c price) (num PRICE_SCALE)) LLTV
+  abbrev exact_price : ℕ → Bool
+  exact_price i = (adds f (num 36) (reply i 96) && takes f (duo 1 (num 36) (reply i 96)) (reply i 64)) && (denied f (duo 17 (DIGITS i) (num 77)) && times f p (TENS i) (reply i 0))
+
+  -- `how` says how the limit compares with the debt. The words are the position, the market's debt and its broker.
+  abbrev compares : (Exp → Exp → Bool) → ℕ → Exp → Exp → Exp → Bool
+  compares how i d b k = of_some (asks_price f) (λ j. (exact_price j && exact_limit (high f d) (PRICE j)) &&
+    or ((denied f (shown_word k) && exact (low f d) (low f b) (high f b) (high f d)) && how (LIMIT (high f d) (PRICE j)) (OWED (low f d) (low f b) (high f b)))
+      (of_some (λ q. to_library q (for_debt (input (num i)))) (λ l. how (LIMIT (high f d) (PRICE j)) (reply l 0)) p)) p
+
+  abbrev healthy_at : ℕ → SChain → Bool
+  healthy_at i s = with_last f s.epoch (after 1 (user_at i)) s.stored (λ d. or (denied f (low f d))
+    (with_last f s.epoch (after 1 MARKET) s.stored (λ b. with_last f s.epoch BROKER s.stored (λ k. compares (λ l o. denied f (duo 16 l o)) i d b k))))
+
+-- Whether a function leaves the position healthy: it was so at the end of a stretch, and no later one wrote it.
+abbrev pub stays_healthy : Facts → List Step → ℕ → List Step → SChain → Bool
+stays_healthy f p i [] s = eqb s.epoch 0 && healthy_at f p i s
+stays_healthy f p i (worked j n xs ∷ q) s = stays_healthy f p i q s
+stays_healthy f p i (staged j k xs t l g zs ∷ q) s = false
+stays_healthy f p i (test e b ∷ q) s = stays_healthy f p i q s
+stays_healthy f p i (call j r t ∷ q) s = cond (eqb s.epoch (suc j))
+  (or (healthy_at f p i s) (with_last f s.epoch (after 1 (user_at i)) s.stored (λ d. is d (held s.epoch (after 1 (user_at i)))) && stays_healthy f p i q t)) (stays_healthy f p i q s)
+
+abbrev same_word : Facts → SChain → Exp → Bool
+same_word f s k = with_last f s.epoch k s.stored (λ d. is d (held s.epoch k))
+abbrev enough_at : Facts → SChain → Bool
+enough_at f s = with_last f s.epoch MARKET s.stored (λ v. with_last f s.epoch (after 1 MARKET) s.stored (λ b.
+  or (denied f (duo 17 (low f b) (low f v))) (denied f (duo 16 (low f v) (low f b)))))
+abbrev pub stays_backed : Facts → List Step → SChain → Bool
+stays_backed f [] s = eqb s.epoch 0 && enough_at f s
+stays_backed f (worked j n xs ∷ q) s = stays_backed f q s
+stays_backed f (staged j k xs t l g zs ∷ q) s = false
+stays_backed f (test e b ∷ q) s = stays_backed f q s
+stays_backed f (call j r t ∷ q) s = cond (eqb s.epoch (suc j)) (or (enough_at f s) ((same_word f s MARKET && same_word f s (after 1 MARKET)) && stays_backed f q t)) (stays_backed f q s)
+
+-- Whether a stretch leaves the position as it was, or found it unhealthy.
+abbrev pub only_unhealthy : Facts → List Step → ℕ → SChain → Bool
+only_unhealthy f p i s = let D : Exp = after 1 (user_at i) in or (with_last f s.epoch D s.stored (λ d. is d (held s.epoch D)))
+  (compares f p (λ l o. affirmed f (duo 16 l o)) i (held s.epoch D) (held s.epoch (after 1 MARKET)) (held s.epoch BROKER))
+
+-- Whether the slot was found not to be zero. Solidity looks only at the last byte of a truth value.
+abbrev pub allowed : List Step → ℕ → Exp → Bool
+allowed p n key = or (seen (held n key) true p) (seen (duo 22 (num 255) (held n key)) true p)
+abbrev pub alike_words : Facts → Exp → Exp → Bool
+alike_words f x y = or (or (affirmed f (duo 20 x y)) (affirmed f (duo 20 y x))) (or (denied f (duo 3 x y)) (denied f (duo 3 y x)))
+-- Whether the caller is this user, or one whom the user had allowed at some time during the call.
+abbrev pub permitted : Facts → List Step → Exp → Exp → Bool
+permitted f p user key = or (alike_words f (atom 0) user) (or (allowed p 0 key) (allowed p 1 key))
+abbrev pub is_theirs : Facts → Exp → Exp → Bool
+is_theirs f key to = alike_words f (atom 0) (shown_word (held 0 key)) && or (alike_words f (shown_word to) (shown_word (held 0 key))) (alike_words f to (shown_word (held 0 key)))
+abbrev pub has_none : Facts → Exp → Bool
+has_none f key = or (denied f (shown_word (held 0 key))) (denied f (uno 21 (uno 21 (shown_word (held 0 key)))))
+abbrev pub on_list : Facts → List Step → Exp → Exp → Bool
+on_list f p n at = or (denied f (held 0 n)) (allowed p 0 at)
+
+-- Powers of ten that fit into a word.
+raised : ℕ → Bool
+raised zero = eqb (binary 10 10 0) (10 ^ 0)
+raised (suc n) = eqb (binary 10 10 (suc n)) (10 ^ suc n) && raised n
+raised-is : (n e : ℕ) → raised n ≡ true → e ≤ n → binary 10 10 e ≡ 10 ^ e
+unfolding raised
+raised-is zero e h l = subst (λ e. binary 10 10 e ≡ 10 ^ e) {x = 0} {y = e} omega ((eqb-eq-true_iff _ _).0 h)
+raised-is (suc n) e h l = let u : _ = both_true _ _ h in by_case _ (eqb e (suc n))
+  (λ q. subst (λ e. binary 10 10 e ≡ 10 ^ e) (sym ((eqb-eq-true_iff e (suc n)).0 q)) ((eqb-eq-true_iff _ _).0 (u.0)))
+  (λ q. raised-is n e (u.1) (below e n l q))
+  where
+    below : (e n : ℕ) → e ≤ suc n → eqb e (suc n) ≡ false → e ≤ n
+    below e n l q = grind
+tens : (e : ℕ) → e ≤ 77 → binary 10 10 e ≡ 10 ^ e
+unfolding raised binary power
+tens e l = raised-is 77 e refl l
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  equal : (x y : ℕ) → binary 20 x y ≡ 1 → x ≡ y
+  unfolding binary
+  equal x y h = by_case (x ≡ y) (eqb x y) (λ q. (eqb-eq-true_iff x y).0 q) (λ q. absurd (zero-not (sym (ap bit q) ∙ h)))
+    where
+      zero-not : bit false ≡ 1 → ⊥
+      zero-not h = grind_qf h
+
+  no_rest : (x y : ℕ) → x < W → y < W → binary 3 x y ≡ 0 → x ≡ y
+  unfolding binary
+  no_rest x y a b h = omega (a, b, h)
+
+  no_bits : (m x : ℕ) → x ≡ 0 → binary 22 m x ≡ 0
+  unfolding binary
+  no_bits m x h = ap (bit_and m) h ∙ bit_and-zero m
+
+  pub shown-is : (e : Exp) → va (shown_word e) ≡ va e % 2 ^ 160
+  shown-is e = ap (λ t. binary 22 t (va e)) (mod-eq_of_lt {n = 2 ^ 160 - 1} {m = W} omega) ∙ binary-low 160 (va e)
+
+  pub unpaused-is : (e : Exp) → va (duo 22 (num 255) e) ≡ 0 → va e % 256 ≡ 0
+  unpaused-is e h = sym (ap (λ t. binary 22 t (va e)) (mod-eq_of_lt {n = 2 ^ 8 - 1} {m = W} omega) ∙ binary-low 8 (va e)) ∙ h
+  pub unlocked-is : (e : Exp) → va (duo 20 e (num 2)) ≡ 0 → va e ≡ 2 → ⊥
+  unfolding binary
+  unlocked-is e h q = one-not (sym (ap bit ((eqb-eq-true_iff (va e) 2).1 q)) ∙ h)
+    where
+      one-not : bit true ≡ 0 → ⊥
+      one-not h = grind_qf h
+
+  quotient : (x d : Exp) → va (duo 4 x d) ≡ va x / va d
+  unfolding binary
+  quotient x d = refl
+
+  literal : (n : ℕ) → n < W → va (num n) ≡ n
+  literal n l = mod-eq_of_lt {n = n} {m = W} l
+
+  twice-not : (x : ℕ) → unary 21 (unary 21 x) ≡ 0 → x ≡ 0
+  unfolding unary
+  twice-not x h = by_case (x ≡ 0) (eqb x 0) (λ q. (eqb-eq-true_iff x 0).0 q) (λ q. absurd (one-not (sym (ap (λ t. bit (eqb (bit t) 0)) q) ∙ h)))
+    where
+      one-not : bit (eqb (bit false) 0) ≡ 0 → ⊥
+      one-not h = grind_qf h
+
+  of_some-is : {P : Type 0} → (ask : SRequest → Bool) → (go : ℕ → Bool) → (q : List Step) → Went G q → of_some ask go q ≡ true →
+    ((j : ℕ) → (r : SRequest) → (t : SChain) → ask r ≡ true → go j ≡ true → G.answers j ≡ G.outside.calls (request_of G r) (chain_of G t) → P) → P
+  of_some-is ask go [] w h k = absurd (grind_qf h)
+  of_some-is ask go (worked j n xs ∷ q) w h k = of_some-is ask go q (w.1) h k
+  of_some-is ask go (staged j m xs t l g zs ∷ q) w h k = of_some-is ask go q (w.1) h k
+  of_some-is ask go (test e b ∷ q) w h k = of_some-is ask go q (w.1) h k
+  of_some-is ask go (call j r t ∷ q) w h k = or-is _ _ (λ x. let u : _ = both_true _ _ x in k j r t (u.0) (u.1) (w.0)) (λ x. of_some-is ask go q (w.1) x k) h
+
+  mod _ (f : Facts) (kn : Known G f) (p : List Step) (w : Went G p) where
+    pub allowed-is : (n : ℕ) → (key : Exp) → allowed p n key ≡ true → va (held n key) ≡ 0 → ⊥
+    allowed-is n key = or-is _ _ (λ q. seen-is G (held n key) true p q w) (λ q z. seen-is G (duo 22 (num 255) (held n key)) true p q w (no_bits 255 (va (held n key)) z))
+
+    pub alike-is : (x y : Exp) → alike_words f x y ≡ true → va x ≡ va y
+    alike-is x y = or-is _ _ (or-is _ _ (λ q. equal (va x) (va y) (affirmed-is G fair f kn (duo 20 x y) q)) (λ q. sym (equal (va y) (va x) (affirmed-is G fair f kn (duo 20 y x) q))))
+      (or-is _ _ (λ q. no_rest (va x) (va y) (eval-small G fair x) (eval-small G fair y) (denied-is G fair f kn (duo 3 x y) q)) (λ q. sym (no_rest (va y) (va x) (eval-small G fair y) (eval-small G fair x) (denied-is G fair f kn (duo 3 y x) q))))
+
+    pub permitted-is : (user key : Exp) → permitted f p user key ≡ true → Permitted G user key
+    permitted-is user key = or-is _ _ (λ q. inl (alike-is (atom 0) user q)) (or-is _ _ (λ q. inr (0, allowed-is 0 key q)) (λ q. inr (1, allowed-is 1 key q)))
+
+    pub is_theirs-is : (key to : Exp) → is_theirs f key to ≡ true → Is_theirs G key to
+    is_theirs-is key to h = let u : _ = both_true _ _ h in (alike-is (atom 0) (shown_word (held 0 key)) (u.0) ∙ shown-is (held 0 key), or-is _ _ (λ q. sym (shown-is to) ∙ alike-is (shown_word to) (shown_word (held 0 key)) q ∙ shown-is (held 0 key)) (λ q. let e : va to ≡ va (held 0 key) % 2 ^ 160 = alike-is to (shown_word (held 0 key)) q ∙ shown-is (held 0 key) in omega e) (u.1))
+
+    pub has_none-is : (key : Exp) → has_none f key ≡ true → Has_none G key
+    has_none-is key h = sym (shown-is (held 0 key)) ∙ or-is _ _ (denied-is G fair f kn (shown_word (held 0 key))) (λ q. twice-not _ (denied-is G fair f kn (uno 21 (uno 21 (shown_word (held 0 key)))) q)) h
+
+    pub on_list-is : (n at : Exp) → on_list f p n at ≡ true → On_list G n at
+    on_list-is n at = or-is _ _ (λ q. inl (denied-is G fair f kn (held 0 n) q)) (λ q. inr (allowed-is 0 at q))
+
+    pub owed-is : (b A S c : Exp) → exact f p b A S c ≡ true → va (OWED b A S) ≡ owing (va b) (va A) (va S)
+    owed-is b A S c h =
+      let v : Exp = duo 1 (num VIRTUAL) S in let a : Exp = duo 1 (num 1) A in let x : Exp = duo 2 b a in
+      let u : _ = both_true _ _ h in let y : _ = both_true _ _ (u.0) in let z : _ = both_true _ _ (u.1) in let t : _ = both_true _ _ (z.1) in
+      let ea : va a ≡ 1 + va A = adds-is G fair f kn (num 1) A (y.0) ∙ ap (λ k. k + va A) (literal 1 omega) in
+      let ev : va v ≡ VIRTUAL + va S = adds-is G fair f kn (num VIRTUAL) S (y.1) ∙ ap (λ k. k + va S) (literal VIRTUAL omega) in
+      let ex : va x ≡ va b * (1 + va A) = times-is G fair f kn p w b a (z.0) ∙ ap (λ k. va b * k) ea in
+      let em : va (duo 3 v (num 1)) ≡ VIRTUAL + va S - 1 = (takes-is G fair f kn v (num 1) (t.0)).1 ∙ (λ i. ev i - literal 1 omega i) in
+      let es : va (duo 1 x (duo 3 v (num 1))) ≡ va b * (1 + va A) + (VIRTUAL + va S - 1) = adds-is G fair f kn x (duo 3 v (num 1)) (t.1) ∙ (λ i. ex i + em i) in
+      quotient (duo 1 x (duo 3 v (num 1))) v ∙ (λ i. es i / ev i)
+
+    limit-is : (c price : Exp) → exact_limit f p c price ≡ true → va (LIMIT c price) ≡ limit (va c) (va price) (va LLTV)
+    limit-is c price h =
+      let u : _ = both_true _ _ h in let m : Exp = duo 4 (duo 2 c price) (num PRICE_SCALE) in
+      let em : va m ≡ va c * va price / PRICE_SCALE = quotient (duo 2 c price) (num PRICE_SCALE) ∙ (λ i. times-is G fair f kn p w c price (u.0) i / literal PRICE_SCALE omega i) in
+      quotient (duo 2 m LLTV) (num WAD) ∙ (λ i. times-is G fair f kn p w m LLTV (u.1) i / literal WAD omega i) ∙ ap (λ k. k * va LLTV / WAD) em
+
+    price-is : (j : ℕ) → exact_price f p j ≡ true → va (PRICE j) ≡ price_of (va (reply j 0)) (va (reply j 32)) (va (reply j 64)) (va (reply j 96))
+    price-is j h =
+      let u : _ = both_true _ _ h in let x : _ = both_true _ _ (u.0) in let y : _ = both_true _ _ (u.1) in
+      let a : Exp = duo 1 (num 36) (reply j 96) in
+      let ea : va a ≡ 36 + va (reply j 96) = adds-is G fair f kn (num 36) (reply j 96) (x.0) ∙ ap (λ k. k + va (reply j 96)) (literal 36 omega) in
+      let ed : va (DIGITS j) ≡ 36 + va (reply j 96) - va (reply j 64) = (takes-is G fair f kn a (reply j 64) (x.1)).1 ∙ ap (λ k. k - va (reply j 64)) ea in
+      let few : va (DIGITS j) ≤ 77 = more-not (va (DIGITS j)) 77 (ap (λ k. binary 17 (va (DIGITS j)) k) (sym (literal 77 omega)) ∙ denied-is G fair f kn (duo 17 (DIGITS j) (num 77)) (y.0)) in
+      let et : va (TENS j) ≡ 10 ^ (36 + va (reply j 96) - va (reply j 64)) = ap (λ k. binary 10 k (va (DIGITS j))) (literal 10 omega) ∙ tens (va (DIGITS j)) few ∙ ap (λ k. 10 ^ k) ed in
+      quotient (duo 2 (TENS j) (reply j 0)) (reply j 32) ∙ ap (λ k. k / va (reply j 32)) (times-is G fair f kn p w (TENS j) (reply j 0) (y.1) ∙ ap (λ k. k * va (reply j 0)) et)
+
+    priced-is : (j : ℕ) → (r : SRequest) → (t : SChain) → asks_price f r ≡ true → G.answers j ≡ G.outside.calls (request_of G r) (chain_of G t) → exact_price f p j ≡ true → Priced G (va (PRICE j))
+    priced-is j r t a e h =
+      let a' : _ = both_true _ _ a in let u : _ = both_true _ _ (a'.0) in let k : _ = both_true _ _ (u.0) in let irm : Exp = first_word (skip 4 r.input) in let who : Exp = first_word (skip 6 r.input) in let by : Exp = first_word (skip 7 r.input) in
+      let d : r.input ≡ price_data irm who by = is_data-is r.input (price_data irm who by) (u.1) in
+      let m : va irm ≡ va (input (num 100)) = or-is _ _ (λ z. ap va (is-is irm (input (num 100)) z)) (λ z. let y : _ = both_true _ _ z in ap va (is-is irm (num 0) (y.0)) ∙ sym (denied-is G fair f kn (input (num 100)) (y.1))) (a'.1) in
+      (request_of G r, (chain_of G t, (va who, (va by, ((((eqb-eq-true_iff r.kind 244).0 (k.0), ap (λ z. va z % 2 ^ 160) (is-is r.target (num LIBRARY) (k.1))),
+        (ap (λ d. total G d 0) d ∙ ap (λ m. ((((((0x4adcfaf7 * W + va (input (num 4))) * W + va (input (num 36))) * W + va (input (num 68))) * W + m) * W + va (input (num 132))) * W + va who) * W + va by) m, ap (width G) d)),
+        price-is j h ∙ ap (λ x. price_of (fetch 32 x.bytes 0) (fetch 32 x.bytes 32) (fetch 32 x.bytes 64) (fetch 32 x.bytes 96)) e)))))
+
+    -- What the comparison says of a storage that has these words.
+    compares-is : (how : Exp → Exp → Bool) → (R : ℕ → ℕ → Type 0) → ((l o : Exp) → how l o ≡ true → R (va l) (va o)) → (i : ℕ) → (d b k : Exp) → (h : ℕ → ℕ) →
+      h (va (after 1 (user_at i))) ≡ va d → h (va (after 1 MARKET)) ≡ va b → h (va BROKER) ≡ va k → compares f p how i d b k ≡ true →
+      (price : ℕ) × (Priced G price × ((debt : ℕ) × (Owes G i h debt × R (limit (h (va (after 1 (user_at i))) / 2 ^ 128) price (va LLTV)) debt)))
+    unfolding binary
+    compares-is how R sound i d b k h ed eb ek q = of_some-is (asks_price f) _ p w q (λ j r t a g e.
+      let u : _ = both_true _ _ g in let v : _ = both_true _ _ (u.0) in
+      let el : va (LIMIT (high f d) (PRICE j)) ≡ limit (h (va (after 1 (user_at i))) / 2 ^ 128) (va (PRICE j)) (va LLTV) =
+        limit-is (high f d) (PRICE j) (v.1) ∙ ap (λ z. limit z (va (PRICE j)) (va LLTV)) (high-is G fair f kn d ∙ ap (λ z. z / 2 ^ 128) (sym ed)) in
+      (va (PRICE j), (priced-is j r t a e (v.0), or-is _ _
+        (λ z. let x : _ = both_true _ _ z in let y : _ = both_true _ _ (x.0) in
+          let eo : va (OWED (low f d) (low f b) (high f b)) ≡ owing (low_half h (va (after 1 (user_at i)))) (borrowed (va MARKET) h) (borrow_shares (va MARKET) h) =
+            owed-is (low f d) (low f b) (high f b) (high f d) (y.1) ∙ (λ m. owing ((low-is G fair f kn d ∙ ap (λ z. z % 2 ^ 128) (sym ed)) m) ((low-is G fair f kn b ∙ ap (λ z. z % 2 ^ 128) (sym eb)) m) ((high-is G fair f kn b ∙ ap (λ z. z / 2 ^ 128) (sym eb)) m)) in
+          (va (OWED (low f d) (low f b) (high f b)), (inl (ap (λ z. z % 2 ^ 160) ek ∙ sym (shown-is k) ∙ denied-is G fair f kn (shown_word k) (y.0), eo),
+            subst (λ z. R z (va (OWED (low f d) (low f b) (high f b)))) el (sound _ _ (x.1)))))
+        (λ z. of_some-is (λ q. to_library q (for_debt (input (num i)))) _ p w z (λ l r' t' a' g' e'.
+          let x : _ = both_true _ _ a' in let y : _ = both_true _ _ (x.0) in let dd : r'.input ≡ for_debt (input (num i)) = is_data-is r'.input (for_debt (input (num i))) (x.1) in
+          (va (reply l 0), (inr (request_of G r', (chain_of G t', ((((eqb-eq-true_iff r'.kind 244).0 (y.0), ap (λ z. va z % 2 ^ 160) (is-is r'.target (num LIBRARY) (y.1))),
+            (ap (λ d. total G d 0) dd, ap (width G) dd)), ap (λ x. fetch 32 x.bytes 0) e'))), subst (λ z. R z (va (reply l 0))) el (sound _ _ g'))))) (u.1))))
+
+    abbrev No_less : ℕ → ℕ → Type 0
+    No_less l o = o ≤ l
+    abbrev Less : ℕ → ℕ → Type 0
+    Less l o = l < o
+
+    healthy_at-is : (i : ℕ) → (s : SChain) → healthy_at f p i s ≡ true → Healthy G i (chain_of G s).storage
+    unfolding binary
+    healthy_at-is i s q = with_last-is G fair f kn s.epoch s.stored (after 1 (user_at i)) _ q (λ d ed r. or-is (denied f (low f d)) _
+      (λ t. inl (ap (λ k. k % 2 ^ 128) ed ∙ sym (low-is G fair f kn d) ∙ denied-is G fair f kn (low f d) t))
+      (λ t. inr (with_last-is G fair f kn s.epoch s.stored (after 1 MARKET) _ t (λ b eb t. with_last-is G fair f kn s.epoch s.stored BROKER _ t (λ k ek t.
+        compares-is (λ l o. denied f (duo 16 l o)) No_less (λ l o z. less-not _ _ (denied-is G fair f kn (duo 16 l o) z)) i d b k (chain_of G s).storage ed eb ek t)))) r)
+
+    pub stays_healthy-is : (i : ℕ) → (q : List Step) → Went G q → (s : SChain) → stays_healthy f p i q s ≡ true → (n : ℕ) × Settled G i n (chain_of G s)
+    stays_healthy-is i [] v s h = (0, healthy_at-is i s ((both_true _ _ h).1))
+    stays_healthy-is i (worked j n xs ∷ q) v s h = stays_healthy-is i q (v.1) s h
+    stays_healthy-is i (staged j k xs t l g zs ∷ q) v s h = absurd (grind_qf h)
+    stays_healthy-is i (test e b ∷ q) v s h = stays_healthy-is i q (v.1) s h
+    stays_healthy-is i (call j r t ∷ q) v s h = by_case _ (eqb s.epoch (suc j))
+        (λ e. or-is _ _ (λ z. (1, inl (healthy_at-is i s z)))
+          (λ z. let u : _ = both_true _ _ z in let k : _ = stays_healthy-is i q (v.1) t (u.1) in
+            let a : (chain_at G s.epoch) ≡ (G.outside.calls (request_of G r) (chain_of G t)).chain = ap (chain_at G) ((eqb-eq-true_iff _ _).0 e) ∙ ap (λ x. x.chain) (v.0) in
+            (suc k.0, inr (chain_of G t, (request_of G r, (with_last-is G fair f kn s.epoch s.stored (after 1 (user_at i)) _ (u.0) (λ d ed y.
+              ed ∙ ap va (is-is d (held s.epoch (after 1 (user_at i))) y) ∙ ap (λ c. c.storage (va (after 1 (user_at i)))) a), k.1)))))
+          (subst (λ b. cond b Here There ≡ true) e h))
+        (λ e. stays_healthy-is i q (v.1) s (subst (λ b. cond b Here There ≡ true) e h))
+      where
+        Here : Bool
+        Here = or (healthy_at f p i s) (with_last f s.epoch (after 1 (user_at i)) s.stored (λ d. is d (held s.epoch (after 1 (user_at i)))) && stays_healthy f p i q t)
+        There : Bool
+        There = stays_healthy f p i q s
+
+    same_word-is : (s : SChain) → (k : Exp) → same_word f s k ≡ true → (chain_of G s).storage (va k) ≡ (chain_at G s.epoch).storage (va k)
+    same_word-is s k h = with_last-is G fair f kn s.epoch s.stored k _ h (λ d e y. e ∙ ap va (is-is d (held s.epoch k) y))
+
+    enough_at-is : (s : SChain) → enough_at f s ≡ true → Enough G (chain_of G s).storage
+    unfolding binary
+    enough_at-is s h = with_last-is G fair f kn s.epoch s.stored MARKET _ h (λ v ev q. with_last-is G fair f kn s.epoch s.stored (after 1 MARKET) _ q (λ b eb q.
+      let x : va (low f v) ≡ supplied (va MARKET) (chain_of G s).storage = low-is G fair f kn v ∙ ap (λ t. t % 2 ^ 128) (sym ev) in
+      let y : va (low f b) ≡ borrowed (va MARKET) (chain_of G s).storage = low-is G fair f kn b ∙ ap (λ t. t % 2 ^ 128) (sym eb) in
+      let l : va (low f b) ≤ va (low f v) = or-is _ _ (λ z. more-not _ _ (denied-is G fair f kn (duo 17 (low f b) (low f v)) z)) (λ z. less-not _ _ (denied-is G fair f kn (duo 16 (low f v) (low f b)) z)) q in omega (x, y, l)))
+
+    pub stays_backed-is : (q : List Step) → Went G q → (s : SChain) → stays_backed f q s ≡ true → (n : ℕ) × Backed G n (chain_of G s)
+    stays_backed-is [] v s h = (0, enough_at-is s ((both_true _ _ h).1))
+    stays_backed-is (worked j n xs ∷ q) v s h = stays_backed-is q (v.1) s h
+    stays_backed-is (staged j k xs t l g zs ∷ q) v s h = absurd (grind_qf h)
+    stays_backed-is (test e b ∷ q) v s h = stays_backed-is q (v.1) s h
+    stays_backed-is (call j r t ∷ q) v s h = by_case _ (eqb s.epoch (suc j))
+        (λ e. or-is _ _ (λ z. (1, inl (enough_at-is s z)))
+          (λ z. let u : _ = both_true _ _ z in let m : _ = both_true _ _ (u.0) in let k : _ = stays_backed-is q (v.1) t (u.1) in
+            let a : (chain_at G s.epoch) ≡ (G.outside.calls (request_of G r) (chain_of G t)).chain = ap (chain_at G) ((eqb-eq-true_iff _ _).0 e) ∙ ap (λ x. x.chain) (v.0) in
+            (suc k.0, inr (chain_of G t, (request_of G r, ((same_word-is s MARKET (m.0) ∙ ap (λ c. c.storage (va MARKET)) a, same_word-is s (after 1 MARKET) (m.1) ∙ ap (λ c. c.storage (va (after 1 MARKET))) a), k.1)))))
+          (subst (λ b. cond b Here There ≡ true) e h))
+        (λ e. stays_backed-is q (v.1) s (subst (λ b. cond b Here There ≡ true) e h))
+      where
+        Here : Bool
+        Here = or (enough_at f s) ((same_word f s MARKET && same_word f s (after 1 MARKET)) && stays_backed f q t)
+        There : Bool
+        There = stays_backed f q s
+
+    pub unhealthy-is : (i : ℕ) → (s : SChain) → only_unhealthy f p i s ≡ true →
+      ((chain_of G s).storage (va (after 1 (user_at i))) ≡ (chain_at G s.epoch).storage (va (after 1 (user_at i)))) ⊎ Unhealthy G i (chain_at G s.epoch).storage
+    unfolding binary
+    unhealthy-is i s = or-is _ _ (λ r. with_last-is G fair f kn s.epoch s.stored (after 1 (user_at i)) _ r (λ d e t. inl (e ∙ ap va (is-is d (held s.epoch (after 1 (user_at i))) t))))
+      (λ r. inr (compares-is (λ l o. affirmed f (duo 16 l o)) Less (λ l o z. smaller _ _ (affirmed-is G fair f kn (duo 16 l o) z)) i (held s.epoch (after 1 (user_at i))) (held s.epoch (after 1 MARKET)) (held s.epoch BROKER) (chain_at G s.epoch).storage refl refl refl r))
+      where
+        smaller : (x y : ℕ) → binary 16 x y ≡ 1 → x < y
+        smaller x y h = by_case (x < y) (ltb x y) (λ q. (ltb-eq-true_iff x y).0 q) (λ q. absurd (zero-not (sym (ap bit q) ∙ h)))
+          where
+            zero-not : bit false ≡ 1 → ⊥
+            zero-not h = grind_qf h

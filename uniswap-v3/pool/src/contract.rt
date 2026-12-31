@@ -1,0 +1,721 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! A pool of two tokens, where each account chooses the range of prices for its liquidity. After `UniswapV3Pool`.
+
+use crate::abi::{events, reasons};
+use crate::bitmap::{flip, next};
+use crate::full::{mul_div, mul_div_up};
+use crate::oracle::{Observation, Observations, index, observe as sums_at, short, write};
+use crate::price::{add, change0, change1, changed, to_signed};
+use crate::range::{Position, Seen, Sums, Tick, growth_inside, key, most_per_tick};
+use crate::slot0::Slot0;
+use crate::step::step;
+use crate::tick::{MAX_TICK, MIN_TICK, max_price, min_price, price_at, tick_at, word_of};
+use crate::{i_callbacks, i_deployer, i_owned};
+use evm::abi::silent;
+use evm::{Address, Bytes, Env, Halves, I256, Map, Outcome, Row, Slot, U256, Words};
+
+pub struct State {
+    pub slot0: Slot,
+    /// All fees per unit of liquidity since the start, with 128 bits after the point.
+    pub growth0: Slot,
+    pub growth1: Slot,
+    /// What the protocol can collect of each token.
+    pub protocol_fees: Halves,
+    /// What is in range now.
+    pub liquidity: Slot,
+    pub ticks: Map<Tick>,
+    pub bitmap: Map<Slot>,
+    pub positions: Map<Position>,
+    pub observations: Observations,
+}
+
+// What the constructor leaves after the code. The last word has the number 0.
+
+pub fn create(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    let maker = env.caller();
+    let (factory, token0, token1, fee, spacing) = i_deployer::parameters(env, state, maker)?;
+    let mut kept = Words::new(7);
+    kept.set(0, env.this().bits());
+    kept.set(1, factory.bits());
+    kept.set(2, token0.bits());
+    kept.set(3, token1.bits());
+    kept.set(4, U256::from(fee as u128));
+    kept.set(5, word_of(spacing));
+    if spacing == 0 {
+        return Err(silent());
+    }
+    kept.set(6, U256::from(most_per_tick(spacing)));
+    Ok(kept.into_bytes())
+}
+
+pub fn max_liquidity_per_tick(env: &mut Env, state: &State) -> Outcome<u128> {
+    Ok(env.attached(0).low())
+}
+
+fn spacing_of(env: &Env) -> i32 {
+    I256::of(env.attached(1)).low() as i32
+}
+
+fn fee_of(env: &Env) -> u32 {
+    env.attached(2).low() as u32
+}
+
+fn first(env: &Env) -> Address {
+    Address::of(env.attached(4))
+}
+
+fn second(env: &Env) -> Address {
+    Address::of(env.attached(3))
+}
+
+fn factory_of(env: &Env) -> Address {
+    Address::of(env.attached(5))
+}
+
+/// Refuse to run as another contract.
+fn not_delegated(env: &Env) -> Outcome<()> {
+    if env.this().bits() != env.attached(6) { Err(silent()) } else { Ok(()) }
+}
+
+pub fn factory(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(factory_of(env))
+}
+
+pub fn token0(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(first(env))
+}
+
+pub fn token1(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(second(env))
+}
+
+pub fn fee(env: &mut Env, state: &State) -> Outcome<u32> {
+    Ok(fee_of(env))
+}
+
+pub fn tick_spacing(env: &mut Env, state: &State) -> Outcome<i32> {
+    Ok(spacing_of(env))
+}
+
+// What anybody can read of the state.
+
+pub fn slot0(env: &mut Env, state: &State) -> Outcome<(U256, i32, u32, u32, u32, u32, bool)> {
+    let now = now(state);
+    Ok((now.price(), now.tick(), now.index(), now.count(), now.next_count(), now.fees(), now.is_open()))
+}
+
+pub fn fee_growth_global0_x128(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.growth0.get())
+}
+
+pub fn fee_growth_global1_x128(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.growth1.get())
+}
+
+pub fn protocol_fees(env: &mut Env, state: &State) -> Outcome<(u128, u128)> {
+    Ok((state.protocol_fees.first(), state.protocol_fees.second()))
+}
+
+pub fn liquidity(env: &mut Env, state: &State) -> Outcome<u128> {
+    Ok(state.liquidity.get().low())
+}
+
+pub fn ticks(
+    env: &mut Env,
+    state: &State,
+    tick: i32,
+) -> Outcome<(u128, i128, U256, U256, i64, U256, u32, bool)> {
+    let tick = state.ticks.at(word_of(tick));
+    let (gross, net) = (tick.liquidity.first(), tick.liquidity.second().cast_signed());
+    let sums = Sums::of(tick.sums.get());
+    let (outside0, outside1) = (tick.outside0.get(), tick.outside1.get());
+    Ok((gross, net, outside0, outside1, sums.ticks, sums.shares, sums.time, tick.is_used()))
+}
+
+pub fn tick_bitmap(env: &mut Env, state: &State, place: i32) -> Outcome<U256> {
+    Ok(state.bitmap.at(word_of(place)).get())
+}
+
+pub fn positions(env: &mut Env, state: &State, key: U256) -> Outcome<(u128, U256, U256, u128, u128)> {
+    let position = state.positions.at(key);
+    let (inside0, inside1) = (position.inside0.get(), position.inside1.get());
+    Ok((position.liquidity.get().low(), inside0, inside1, position.owed.first(), position.owed.second()))
+}
+
+pub fn observations(env: &mut Env, state: &State, i: U256) -> Outcome<(u32, i64, U256, bool)> {
+    // Before 0.8, Solidity gave no reason for this.
+    if i >= U256::from(65535) {
+        return Err(silent());
+    }
+    let kept = Observation::of(state.observations.at(i).get());
+    Ok((kept.time, kept.ticks, kept.shares, kept.is_written))
+}
+
+// The oracle.
+
+fn now(state: &State) -> Slot0 {
+    Slot0::of(state.slot0.get())
+}
+
+/// Seconds since 1970, which wrap around at 32 bits.
+fn time(env: &Env) -> u32 {
+    env.time().part(0, 32).low() as u32
+}
+
+fn seen(env: &Env, state: &State) -> Outcome<Sums> {
+    let time = time(env);
+    let (ticks, shares) = sums_at(&state.observations, now(state), time, 0, state.liquidity.get().low())?;
+    Ok(Sums { ticks, shares, time })
+}
+
+pub fn snapshot_cumulatives_inside(
+    env: &mut Env,
+    state: &State,
+    lower: i32,
+    upper: i32,
+) -> Outcome<(i64, U256, u32)> {
+    not_delegated(env)?;
+    check_ticks(lower, upper)?;
+    let (low, high) = (state.ticks.at(word_of(lower)), state.ticks.at(word_of(upper)));
+    if !low.is_used() || !high.is_used() {
+        return Err(silent());
+    }
+    let (low, high) = (Sums::of(low.sums.get()), Sums::of(high.sums.get()));
+    let tick = now(state).tick();
+    let inside = if tick < lower {
+        low.less(high)
+    } else if tick < upper {
+        seen(env, state)?.less(low).less(high)
+    } else {
+        high.less(low)
+    };
+    Ok((inside.ticks, inside.shares, inside.time))
+}
+
+pub fn observe(env: &mut Env, state: &State, agos: Words) -> Outcome<(Words, Words)> {
+    not_delegated(env)?;
+    let (start, time, liquidity) = (now(state), time(env), state.liquidity.get().low());
+    if start.count() == 0 {
+        return Err(reasons::no_observations());
+    }
+    let (mut ticks, mut shares) = (Words::new(agos.len()), Words::new(agos.len()));
+    let mut i = 0;
+    while i < agos.len() {
+        let ago = agos.get(i).low() as u32;
+        let (sum, share) = sums_at(&state.observations, start, time, ago, liquidity)?;
+        ticks.set(i, I256::from(sum as i128).bits());
+        shares.set(i, share);
+        i += 1;
+    }
+    Ok((ticks, shares))
+}
+
+pub fn increase_observation_cardinality_next(env: &mut Env, state: &mut State, count: u32) -> Outcome<()> {
+    lock(state)?;
+    not_delegated(env)?;
+    let old = now(state).next_count();
+    if old == 0 {
+        return Err(reasons::no_observations());
+    }
+    if count > old {
+        // Whoever asks for more pays for the storage now, instead of those who swap later.
+        let mut i = old;
+        while i < count {
+            let kept = state.observations.at_mut(index(i));
+            kept.set(kept.get().with_part(0, 32, U256::ONE));
+            i += 1;
+        }
+        state.slot0.set(now(state).with_next_count(count).word());
+        events::increase_observation_cardinality_next(env, old, count);
+    }
+    unlock(state);
+    Ok(())
+}
+
+// Liquidity.
+
+fn lock(state: &mut State) -> Outcome<()> {
+    let now = now(state);
+    if !now.is_open() {
+        return Err(reasons::locked());
+    }
+    state.slot0.set(now.with_open(false).word());
+    Ok(())
+}
+
+fn unlock(state: &mut State) {
+    state.slot0.set(now(state).with_open(true).word());
+}
+
+pub fn initialize(env: &mut Env, state: &mut State, price: U256) -> Outcome<()> {
+    if now(state).price() != U256::ZERO {
+        return Err(reasons::already_initialized());
+    }
+    let tick = tick_at(price)?;
+    let first = Observation { time: time(env), ticks: 0, shares: U256::ZERO, is_written: true };
+    state.observations.at_mut(U256::ZERO).set(first.word());
+    state.slot0.set(Slot0::new(price, tick).word());
+    events::initialize(env, price, tick);
+    Ok(())
+}
+
+fn check_ticks(lower: i32, upper: i32) -> Outcome<()> {
+    if lower >= upper {
+        return Err(reasons::lower_not_below_upper());
+    }
+    if lower < MIN_TICK {
+        return Err(reasons::lower_too_low());
+    }
+    if upper > MAX_TICK { Err(reasons::upper_too_high()) } else { Ok(()) }
+}
+
+/// Change what an account has in a range, and give what the pool gets for it.
+fn modify(env: &mut Env, state: &mut State, owner: Address, lower: i32, upper: i32, by: i128) -> Outcome<(I256, I256)> {
+    not_delegated(env)?;
+    check_ticks(lower, upper)?;
+    let start = now(state);
+    let tick = start.tick();
+    let mut seen = Seen {
+        growth0: state.growth0.get(),
+        growth1: state.growth1.get(),
+        sums: Sums { ticks: 0, shares: U256::ZERO, time: 0 },
+    };
+    let (mut flips_lower, mut flips_upper) = (false, false);
+    if by != 0 {
+        seen.sums = self::seen(env, state)?;
+        let (most, spacing) = (env.attached(0).low(), spacing_of(env));
+        flips_lower = state.ticks.at_mut(word_of(lower)).update(lower <= tick, by, &seen, false, most)?;
+        flips_upper = state.ticks.at_mut(word_of(upper)).update(upper <= tick, by, &seen, true, most)?;
+        if flips_lower {
+            flip(&mut state.bitmap, lower, spacing)?;
+        }
+        if flips_upper {
+            flip(&mut state.bitmap, upper, spacing)?;
+        }
+    }
+    let (inside0, inside1) = growth_inside(&state.ticks, lower, upper, tick, &seen);
+    state.positions.at_mut(key(owner, lower, upper)).update(by, inside0, inside1)?;
+    if by < 0 {
+        if flips_lower {
+            state.ticks.at_mut(word_of(lower)).clear();
+        }
+        if flips_upper {
+            state.ticks.at_mut(word_of(upper)).clear();
+        }
+    }
+    if by == 0 {
+        return Ok((I256::ZERO, I256::ZERO));
+    }
+    let (from, to) = (price_at(lower)?, price_at(upper)?);
+    if tick < lower {
+        Ok((change0(from, to, by)?, I256::ZERO))
+    } else if tick < upper {
+        let liquidity = state.liquidity.get().low();
+        let (i, count) = write(&mut state.observations, start, time(env), liquidity);
+        state.slot0.set(now(state).with_observations(i, count).word());
+        let amounts = (change0(start.price(), to, by)?, change1(from, start.price(), by)?);
+        state.liquidity.set(U256::from(changed(liquidity, by)?));
+        Ok(amounts)
+    } else {
+        Ok((I256::ZERO, change1(from, to, by)?))
+    }
+}
+
+fn to_change(amount: u128) -> Outcome<i128> {
+    let change = amount.cast_signed();
+    if change < 0 { Err(silent()) } else { Ok(change) }
+}
+
+fn balance(env: &mut Env, state: &State, token: Address) -> Outcome<U256> {
+    let mut data = Bytes::new(36);
+    data.set_start(0x70a08231);
+    data.set_word(4, env.this().bits());
+    if !env.look(state, token, &data) || env.answered() < 32 {
+        return Err(silent());
+    }
+    Ok(env.answer().word(0))
+}
+
+/// Tokens that give nothing back are as good as those that give `true`.
+fn pay(env: &mut Env, state: &mut State, token: Address, to: Address, value: U256) -> Outcome<()> {
+    let mut data = Bytes::new(68);
+    data.set_start(0xa9059cbb);
+    data.set_word(4, to.bits());
+    data.set_word(36, value);
+    if !env.call(state, token, U256::ZERO, &data) {
+        return Err(reasons::transfer_failed());
+    }
+    if env.answered() == 0 {
+        return Ok(());
+    }
+    if env.answered() < 32 {
+        return Err(silent());
+    }
+    if env.answer().word(0) == U256::ZERO { Err(reasons::transfer_failed()) } else { Ok(()) }
+}
+
+pub fn mint(
+    env: &mut Env,
+    state: &mut State,
+    recipient: Address,
+    lower: i32,
+    upper: i32,
+    amount: u128,
+    data: Bytes,
+) -> Outcome<(U256, U256)> {
+    lock(state)?;
+    if amount == 0 {
+        return Err(silent());
+    }
+    let (owed0, owed1) = modify(env, state, recipient, lower, upper, to_change(amount)?)?;
+    let (amount0, amount1) = (owed0.bits(), owed1.bits());
+    let (first, second, caller) = (first(env), second(env), env.caller());
+    let before0 = if amount0 != U256::ZERO { balance(env, state, first)? } else { U256::ZERO };
+    let before1 = if amount1 != U256::ZERO { balance(env, state, second)? } else { U256::ZERO };
+    i_callbacks::uniswap_v3_mint_callback(env, state, caller, amount0, amount1, &data)?;
+    if amount0 != U256::ZERO && add(before0, amount0)? > balance(env, state, first)? {
+        return Err(reasons::too_little_0());
+    }
+    if amount1 != U256::ZERO && add(before1, amount1)? > balance(env, state, second)? {
+        return Err(reasons::too_little_1());
+    }
+    events::mint(env, caller, recipient, lower, upper, amount, amount0, amount1);
+    unlock(state);
+    Ok((amount0, amount1))
+}
+
+fn least(a: u128, b: u128) -> u128 {
+    if a > b { b } else { a }
+}
+
+pub fn collect(
+    env: &mut Env,
+    state: &mut State,
+    recipient: Address,
+    lower: i32,
+    upper: i32,
+    most0: u128,
+    most1: u128,
+) -> Outcome<(u128, u128)> {
+    lock(state)?;
+    // Ticks that can't be used are fine: nobody has anything there.
+    let owner = env.caller();
+    let key = key(owner, lower, upper);
+    let owed = &state.positions.at(key).owed;
+    let (amount0, amount1) = (least(most0, owed.first()), least(most1, owed.second()));
+    if amount0 > 0 {
+        let owed = &mut state.positions.at_mut(key).owed;
+        owed.set_first(owed.first() - amount0);
+        let token = first(env);
+        pay(env, state, token, recipient, U256::from(amount0))?;
+    }
+    if amount1 > 0 {
+        let owed = &mut state.positions.at_mut(key).owed;
+        owed.set_second(owed.second() - amount1);
+        let token = second(env);
+        pay(env, state, token, recipient, U256::from(amount1))?;
+    }
+    events::collect(env, owner, recipient, lower, upper, amount0, amount1);
+    unlock(state);
+    Ok((amount0, amount1))
+}
+
+pub fn burn(env: &mut Env, state: &mut State, lower: i32, upper: i32, amount: u128) -> Outcome<(U256, U256)> {
+    lock(state)?;
+    let owner = env.caller();
+    let (owed0, owed1) = modify(env, state, owner, lower, upper, -to_change(amount)?)?;
+    let (amount0, amount1) = (owed0.wrapping_neg().bits(), owed1.wrapping_neg().bits());
+    state.positions.at_mut(key(owner, lower, upper)).owe(amount0, amount1);
+    events::burn(env, owner, lower, upper, amount, amount0, amount1);
+    unlock(state);
+    Ok((amount0, amount1))
+}
+
+// Swaps and loans.
+
+/// Where a swap has come to.
+#[derive(Clone, Copy)]
+struct Course {
+    price: U256,
+    tick: i32,
+    liquidity: u128,
+    /// What is left to pay, or if it is negative, to receive, and what came of the other token.
+    remaining: I256,
+    other: I256,
+    growth: U256,
+    for_protocol: u128,
+}
+
+/// Checked, but without a reason.
+fn plus(a: I256, b: I256) -> Outcome<I256> {
+    let sum = a.wrapping_add(b);
+    if (sum >= a) == (b >= I256::ZERO) { Ok(sum) } else { Err(silent()) }
+}
+
+/// Go from range to range until nothing is left, or the price is at the limit.
+fn run(env: &Env, state: &mut State, start: Slot0, down: bool, wanted: I256, limit: U256) -> Outcome<Course> {
+    let (spacing, fee, exact) = (spacing_of(env), fee_of(env), wanted > I256::ZERO);
+    let share = if down { start.fees() & 15 } else { start.fees() >> 4 };
+    let first_liquidity = state.liquidity.get().low();
+    let mut seen = Seen {
+        growth0: state.growth0.get(),
+        growth1: state.growth1.get(),
+        sums: Sums { ticks: 0, shares: U256::ZERO, time: time(env) },
+    };
+    // The sums are only read when the first tick is crossed.
+    let mut has_sums = false;
+    let mut at = Course {
+        price: start.price(),
+        tick: start.tick(),
+        liquidity: first_liquidity,
+        remaining: wanted,
+        other: I256::ZERO,
+        growth: if down { seen.growth0 } else { seen.growth1 },
+        for_protocol: 0,
+    };
+    while at.remaining != I256::ZERO && at.price != limit {
+        let from = at.price;
+        let (tick, has_liquidity) = next(&state.bitmap, at.tick, spacing, down);
+        let tick = if tick < MIN_TICK {
+            MIN_TICK
+        } else if tick > MAX_TICK {
+            MAX_TICK
+        } else {
+            tick
+        };
+        let price = price_at(tick)?;
+        let is_past = if down { price < limit } else { price > limit };
+        let done = step(from, if is_past { limit } else { price }, at.liquidity, at.remaining, fee)?;
+        at.price = done.price;
+        let paid = done.paid.wrapping_add(done.fee);
+        if exact {
+            at.remaining = at.remaining.wrapping_sub(to_signed(paid)?);
+            at.other = plus(at.other, to_signed(done.received)?.wrapping_neg())?;
+        } else {
+            at.remaining = at.remaining.wrapping_add(to_signed(done.received)?);
+            at.other = plus(at.other, to_signed(paid)?)?;
+        }
+        let mut earned = done.fee;
+        if share > 0 {
+            let part = earned.over(U256::from(share as u128));
+            earned = earned.wrapping_sub(part);
+            at.for_protocol = at.for_protocol.wrapping_add(part.low());
+        }
+        if at.liquidity > 0 {
+            let more = mul_div(earned, U256::new(1, 0), U256::from(at.liquidity))?;
+            at.growth = at.growth.wrapping_add(more);
+        }
+        if at.price == price {
+            if has_liquidity {
+                if !has_sums {
+                    let (ticks, shares) = sums_at(&state.observations, start, seen.sums.time, 0, first_liquidity)?;
+                    seen.sums.ticks = ticks;
+                    seen.sums.shares = shares;
+                    has_sums = true;
+                }
+                if down {
+                    seen.growth0 = at.growth;
+                } else {
+                    seen.growth1 = at.growth;
+                }
+                let net = state.ticks.at_mut(word_of(tick)).cross(&seen);
+                at.liquidity = changed(at.liquidity, if down { net.wrapping_neg() } else { net })?;
+            }
+            at.tick = if down { tick - 1 } else { tick };
+        } else if at.price != from {
+            at.tick = tick_at(at.price)?;
+        }
+    }
+
+    let mut end = now(state).at(at.price, at.tick);
+    if at.tick != start.tick() {
+        let (i, count) = write(&mut state.observations, start, seen.sums.time, first_liquidity);
+        end = end.with_observations(i, count);
+    }
+    state.slot0.set(end.word());
+    if at.liquidity != first_liquidity {
+        state.liquidity.set(U256::from(at.liquidity));
+    }
+    if down {
+        state.growth0.set(at.growth);
+    } else {
+        state.growth1.set(at.growth);
+    }
+    if at.for_protocol > 0 {
+        charge(state, down, at.for_protocol);
+    }
+    Ok(at)
+}
+
+/// Add to what the protocol can collect. The sum wraps around.
+fn charge(state: &mut State, is_first: bool, more: u128) {
+    let fees = &mut state.protocol_fees;
+    if is_first {
+        fees.set_first(fees.first().wrapping_add(more));
+    } else {
+        fees.set_second(fees.second().wrapping_add(more));
+    }
+}
+
+pub fn swap(
+    env: &mut Env,
+    state: &mut State,
+    recipient: Address,
+    zero_for_one: bool,
+    wanted: I256,
+    limit: U256,
+    data: Bytes,
+) -> Outcome<(I256, I256)> {
+    not_delegated(env)?;
+    if wanted == I256::ZERO {
+        return Err(reasons::nothing_to_swap());
+    }
+    let start = now(state);
+    if !start.is_open() {
+        return Err(reasons::locked());
+    }
+    let is_fine = if zero_for_one {
+        limit < start.price() && limit > min_price()
+    } else {
+        limit > start.price() && limit < max_price()
+    };
+    if !is_fine {
+        return Err(reasons::price_limit());
+    }
+    state.slot0.set(start.with_open(false).word());
+
+    let end = run(env, state, start, zero_for_one, wanted, limit)?;
+    let done = wanted.wrapping_sub(end.remaining);
+    let is_first = zero_for_one == (wanted > I256::ZERO);
+    let (amount0, amount1) = if is_first { (done, end.other) } else { (end.other, done) };
+
+    let (token_in, token_out) = if zero_for_one { (first(env), second(env)) } else { (second(env), first(env)) };
+    let (paid, given) = if zero_for_one { (amount0, amount1) } else { (amount1, amount0) };
+    if given.is_negative() {
+        pay(env, state, token_out, recipient, given.wrapping_neg().bits())?;
+    }
+    let before = balance(env, state, token_in)?;
+    let caller = env.caller();
+    i_callbacks::uniswap_v3_swap_callback(env, state, caller, amount0, amount1, &data)?;
+    if add(before, paid.bits())? > balance(env, state, token_in)? {
+        return Err(reasons::too_little_paid());
+    }
+    events::swap(env, caller, recipient, amount0, amount1, end.price, end.liquidity, end.tick);
+    unlock(state);
+    Ok((amount0, amount1))
+}
+
+pub fn flash(
+    env: &mut Env,
+    state: &mut State,
+    recipient: Address,
+    amount0: U256,
+    amount1: U256,
+    data: Bytes,
+) -> Outcome<()> {
+    lock(state)?;
+    not_delegated(env)?;
+    let liquidity = state.liquidity.get().low();
+    if liquidity == 0 {
+        return Err(reasons::no_liquidity());
+    }
+    let (rate, whole) = (U256::from(fee_of(env) as u128), U256::from(1_000_000));
+    let (fee0, fee1) = (mul_div_up(amount0, rate, whole)?, mul_div_up(amount1, rate, whole)?);
+    let (first, second, caller) = (first(env), second(env), env.caller());
+    let (before0, before1) = (balance(env, state, first)?, balance(env, state, second)?);
+    if amount0 != U256::ZERO {
+        pay(env, state, first, recipient, amount0)?;
+    }
+    if amount1 != U256::ZERO {
+        pay(env, state, second, recipient, amount1)?;
+    }
+    i_callbacks::uniswap_v3_flash_callback(env, state, caller, fee0, fee1, &data)?;
+    let (after0, after1) = (balance(env, state, first)?, balance(env, state, second)?);
+    if add(before0, fee0)? > after0 {
+        return Err(reasons::fee_0());
+    }
+    if add(before1, fee1)? > after1 {
+        return Err(reasons::fee_1());
+    }
+    let (paid0, paid1) = (after0.wrapping_sub(before0), after1.wrapping_sub(before1));
+    earn(state, true, paid0, liquidity)?;
+    earn(state, false, paid1, liquidity)?;
+    events::flash(env, caller, recipient, amount0, amount1, paid0, paid1);
+    unlock(state);
+    Ok(())
+}
+
+/// Share what a loan paid between the protocol and the liquidity in range.
+fn earn(state: &mut State, is_first: bool, paid: U256, liquidity: u128) -> Outcome<()> {
+    if paid == U256::ZERO {
+        return Ok(());
+    }
+    let fees = now(state).fees();
+    let share = if is_first { fees & 15 } else { fees >> 4 };
+    let part = paid.over(U256::from(share as u128));
+    if part.low() > 0 {
+        charge(state, is_first, part.low());
+    }
+    let more = mul_div(paid.wrapping_sub(part), U256::new(1, 0), U256::from(liquidity))?;
+    let growth = if is_first { &mut state.growth0 } else { &mut state.growth1 };
+    growth.set(growth.get().wrapping_add(more));
+    Ok(())
+}
+
+// What the factory's owner may do.
+
+fn only_owner(env: &mut Env, state: &State) -> Outcome<()> {
+    let factory = factory_of(env);
+    let owner = i_owned::owner(env, state, factory)?;
+    if env.caller() != owner { Err(silent()) } else { Ok(()) }
+}
+
+fn is_share(x: u32) -> bool {
+    x == 0 || (x >= 4 && x <= 10)
+}
+
+pub fn set_fee_protocol(env: &mut Env, state: &mut State, share0: u32, share1: u32) -> Outcome<()> {
+    lock(state)?;
+    only_owner(env, state)?;
+    if !is_share(share0) || !is_share(share1) {
+        return Err(silent());
+    }
+    let now = now(state);
+    state.slot0.set(now.with_fees(share0 + (share1 << 4)).word());
+    events::set_fee_protocol(env, now.fees() & 15, now.fees() >> 4, share0, share1);
+    unlock(state);
+    Ok(())
+}
+
+/// What is paid of what was asked for. One unit always stays, so that the slot isn't cleared.
+fn collected(asked: u128, there: u128) -> u128 {
+    let amount = least(asked, there);
+    if amount > 0 && amount == there { amount - 1 } else { amount }
+}
+
+pub fn collect_protocol(
+    env: &mut Env,
+    state: &mut State,
+    recipient: Address,
+    most0: u128,
+    most1: u128,
+) -> Outcome<(u128, u128)> {
+    lock(state)?;
+    only_owner(env, state)?;
+    let (there0, there1) = (state.protocol_fees.first(), state.protocol_fees.second());
+    let (amount0, amount1) = (collected(most0, there0), collected(most1, there1));
+    if least(most0, there0) > 0 {
+        state.protocol_fees.set_first(there0 - amount0);
+        let token = first(env);
+        pay(env, state, token, recipient, U256::from(amount0))?;
+    }
+    if least(most1, there1) > 0 {
+        state.protocol_fees.set_second(there1 - amount1);
+        let token = second(env);
+        pay(env, state, token, recipient, U256::from(amount1))?;
+    }
+    let caller = env.caller();
+    events::collect_protocol(env, caller, recipient, amount0, amount1);
+    unlock(state);
+    Ok((amount0, amount1))
+}

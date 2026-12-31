@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What `mint` does: it adds liquidity to the position that the caller names, and only goes through if by the end the
+-- pool has at least as much more of each token as that is worth.
+from Prim.Native.Nat use ℕ, suc, ◌<◌
+from contract use table
+from lifter.Cases use End, Step, Went, ending, gave, judge, ordered, refused
+from lifter.Facts use chain_of, evals
+from lifter.History use Turn, lookup, turn
+from lifter.Places use Facts, Known, both_true
+from lifter.Rule use seen
+from lifter.Stretch use LONG, all_proper
+from lifter.Sums use told, told-is
+from lifter.Terms use Data, Exp, Fair, Ordinary, Scene, Words, chain_at, duo, eval, input, num, total, width
+from lifter.Trail use fates_of
+from lifter.Walk use SChain, news
+from lifter.World use Call, Chain, Ending, Outside, World, fetch, gives_back, reverts
+from loops use MINT, TOKEN0, TOKEN1, WORTH0, WORTH1, token0, token0-is, token1, token1-is
+from reading use scene_over, tree_over
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, []
+from std.Option use some
+from std.Path use refl, subst, sym, ◌≡◌
+from package.proofs.Comes use Came, came, came-is, told_at, told_at-is
+from package.proofs.Pool use Keeps, To, calling, calling-is, keeps, open_byte
+from package.proofs.Position use Changes, Two, adds_so, adds_so-is, asks_for, asks_for-is, did-is, from_shut, given_at, left_by, pick-is, two_words, two_words-is
+from package.proofs.Sent use with_open
+from package.proofs.Slots use SLOT, Tells, is_some, is_some-is, only_open, only_open-is, was_open
+
+-- The whole of it. The pool is as the change of the position leaves it when it tells the caller what is due, and at the
+-- end it is as that call leaves it, but open.
+abbrev pub Minted : {Rest : Type 0} → Outside Rest → Call → (token0 token1 : ℕ) → Chain Rest → Ending Rest → Type 0
+Minted O C token0 token1 c (reverts n b) = Unit
+Minted O C token0 token1 c (gives_back n b e) = (open_byte c.storage ≡ 0 → ⊥) × ((a0 : ℕ) × ((a1 : ℕ) × ((z : Chain _) × ((v : Chain _) ×
+  ((Changes O C MINT (fetch 32 C.input 4) (fetch 32 C.input 36) (fetch 32 C.input 68) (fetch 32 C.input 100) a0 a1 c z × Tells O C.caller z.storage z v) ×
+    ((Came O token0 C.self a0 z v × Came O token1 C.self a1 z v) × (Two n b a0 a1 × (((x : ℕ) → e.storage x ≡ with_open 1 v.storage x) × (e.rest ≡ v.rest)))))))))
+
+abbrev pub MINTS : ℕ
+MINTS = 0x3c8a7d8d
+abbrev KNOWN : Facts
+KNOWN = calling MINTS
+
+abbrev mints_by : Facts → List Step → Data → SChain → Turn → Bool
+mints_by f p d s h = let n : ℕ = suc h.number in let a0 : Exp = given_at WORTH0 h in let a1 : Exp = given_at WORTH1 h in
+  (seen (duo 22 (num 255) (duo 28 (num 240) (SLOT 0))) true p && from_shut f h) && ((asks_for f h (input (num 4)) (input (num 36)) (input (num 68)) && adds_so f h (input (num 100))) &&
+    ((is_some (λ t. true) (lookup (told_at p n s.epoch) p) && (came f p TOKEN0 a0 n s.epoch && came f p TOKEN1 a1 n s.epoch)) && (two_words f d a0 a1 && only_open f 1 s.epoch s.stored)))
+
+abbrev pub mints : List Step → End → Bool
+mints p (refused d) = true
+mints p (gave d s) = is_some (mints_by (told KNOWN p) p d s) (turn p)
+
+good : all_proper table MINT ≡ true
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+good = refl
+
+is_right : (ordered 0 (tree_over MINT KNOWN) ≡ true) × (judge mints [] (tree_over MINT KNOWN) ≡ true)
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+is_right = (refl, refl)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  mints_by-is : (n : ℕ) → ((k : ℕ) → (st : List ℕ) → (v : World Rest) → G.fates k st v ≡ fates_of G.outside G.call table n MINT k st v) → (p : List Step) → Went G p →
+    (d : Data) → (s : SChain) → (h : Turn) → turn p ≡ some h → mints_by f p d s h ≡ true → Minted G.outside G.call (va TOKEN0) (va TOKEN1) G.first (gives_back (width G d) (total G d 0) (chain_of G s))
+  mints_by-is n same p w d s h t k =
+    let u : _ = both_true _ _ k in let a : _ = both_true _ _ (u.0) in let v : _ = both_true _ _ (u.1) in let b : _ = both_true _ _ (v.0) in let c : _ = both_true _ _ (v.1) in
+    let x : _ = both_true _ _ (c.0) in let y : _ = both_true _ _ (x.1) in let z : _ = both_true _ _ (c.1) in
+    let i : ℕ = suc h.number in let g0 : Exp = given_at WORTH0 h in let g1 : Exp = given_at WORTH1 h in
+    let q : _ = is_some-is (λ t. true) (lookup (told_at p i s.epoch) p) (x.0) in
+    (was_open G fair f kn p w (a.0), (va g0, (va g1, (chain_at G i, (chain_at G s.epoch,
+      (((evals G h.finds, (left_by G fair f kn h, (did-is G fair f kn n MINT same p w h t (a.1), (asks_for-is G fair f kn h (input (num 4)) (input (num 36)) (input (num 68)) (b.0),
+          (adds_so-is G fair f kn h (input (num 100)) (b.1), (sym (pick-is G fair f kn WORTH0 (news i h.many h.below)), sym (pick-is G fair f kn WORTH1 (news i h.many h.below)))))))),
+        told_at-is G fair f kn p w i s.epoch q.0 (q.1.0)),
+      ((came-is G fair f kn p w TOKEN0 g0 i s.epoch (y.0), came-is G fair f kn p w TOKEN1 g1 i s.epoch (y.1)),
+        (two_words-is G fair f kn d g0 g1 (z.0), (only_open-is G fair f kn 1 s.epoch omega s.stored (z.1), refl)))))))))
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  -- `mint` does so, whoever calls it.
+  pub mint : To MINTS C → Keeps O C c (Minted O C (token0 C) (token1 C) c)
+  mint to = keeps O C o c w MINT good KNOWN mints (Minted O C (token0 C) (token1 C) c) is_right (λ n b. tt) sound
+    where
+      sound : (m : ℕ) → (less : suc m < LONG) → let G : Scene Rest = scene_over O C o c w MINT good KNOWN m less in
+        Known G KNOWN × (Fair G → (p : List Step) → Went G p → (e : End) → mints p e ≡ true → Minted O C (token0 C) (token1 C) c (ending G e))
+      sound m less = (known, ends)
+        where
+          G : Scene Rest
+          G = scene_over O C o c w MINT good KNOWN m less
+          known : Known G KNOWN
+          known = calling-is G MINTS omega to
+          ends : Fair G → (p : List Step) → Went G p → (e : End) → mints p e ≡ true → Minted O C (token0 C) (token1 C) c (ending G e)
+          ends fair p v (refused d) h = tt
+          ends fair p v (gave d s) h = let r : _ = is_some-is (mints_by (told KNOWN p) p d s) (turn p) h in
+            subst (λ t. Minted O C t (token1 C) c (ending G (gave d s))) (token0-is G) (subst (λ t. Minted O C (eval G TOKEN0) t c (ending G (gave d s))) (token1-is G)
+              (mints_by-is G fair (told KNOWN p) (told-is G fair KNOWN known p v) (suc m) (λ k st v. refl) p v d s r.0 (r.1.0) (r.1.1)))

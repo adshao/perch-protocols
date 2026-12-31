@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Whose position a call of a pool may change.
+pub mod Asking
+pub mod Inside
+pub mod Spoken
+pub mod Rights
+pub mod Joined
+pub mod Spared
+pub mod Still
+pub mod Wanting
+pub mod Held
+pub mod Asked

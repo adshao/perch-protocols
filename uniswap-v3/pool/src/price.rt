@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Amounts between two prices, and the price after an amount. After `SqrtPriceMath`, `LiquidityMath`,
+//! `LowGasSafeMath` and `SafeCast`. Prices have 160 bits, 96 of them after the point.
+
+use crate::abi::reasons;
+use crate::full::{div_up, mul_div, mul_div_up};
+use evm::abi::silent;
+use evm::{I256, Outcome, U256};
+
+fn one() -> U256 {
+    U256::ONE << 96
+}
+
+pub fn add(x: U256, y: U256) -> Outcome<U256> {
+    let sum = x.wrapping_add(y);
+    if sum < x { Err(silent()) } else { Ok(sum) }
+}
+
+pub fn to_signed(x: U256) -> Outcome<I256> {
+    let same = I256::of(x);
+    if same.is_negative() { Err(silent()) } else { Ok(same) }
+}
+
+fn to_price(x: U256) -> Outcome<U256> {
+    if x >> 160 == U256::ZERO { Ok(x) } else { Err(silent()) }
+}
+
+/// The liquidity after a change of it.
+pub fn changed(x: u128, by: i128) -> Outcome<u128> {
+    let sum = U256::from(x).wrapping_add(I256::from(by).bits());
+    if sum.high() == 0 {
+        Ok(sum.low())
+    } else if by < 0 {
+        Err(reasons::liquidity_sub())
+    } else {
+        Err(reasons::liquidity_add())
+    }
+}
+
+/// The price after some of token 0 is added or removed, rounded up.
+fn after_amount0(price: U256, liquidity: u128, amount: U256, adds: bool) -> Outcome<U256> {
+    if amount == U256::ZERO {
+        return Ok(price);
+    }
+    let worth = U256::from(liquidity) << 96;
+    let product = amount.wrapping_mul(price);
+    let fits = product.over(amount) == price;
+    if adds {
+        let by = worth.wrapping_add(product);
+        if fits && by >= worth {
+            return mul_div_up(worth, price, by);
+        }
+        return Ok(div_up(worth, add(worth.over(price), amount)?));
+    }
+    if !fits || worth <= product {
+        return Err(silent());
+    }
+    to_price(mul_div_up(worth, price, worth.wrapping_sub(product))?)
+}
+
+/// The price after some of token 1 is added or removed, rounded down.
+fn after_amount1(price: U256, liquidity: u128, amount: U256, adds: bool) -> Outcome<U256> {
+    let by = U256::from(liquidity);
+    if adds {
+        return to_price(add(price, mul_div(amount, one(), by)?)?);
+    }
+    let change = mul_div_up(amount, one(), by)?;
+    if price <= change { Err(silent()) } else { Ok(price.wrapping_sub(change)) }
+}
+
+/// The price after this much is paid, or after it is received.
+pub fn after(price: U256, liquidity: u128, amount: U256, zero_for_one: bool, pays: bool) -> Outcome<U256> {
+    if price == U256::ZERO || liquidity == 0 {
+        return Err(silent());
+    }
+    if zero_for_one == pays {
+        after_amount0(price, liquidity, amount, pays)
+    } else {
+        after_amount1(price, liquidity, amount, pays)
+    }
+}
+
+/// How much of token 0 this liquidity holds between two prices, in either order.
+pub fn amount0(a: U256, b: U256, liquidity: u128, up: bool) -> Outcome<U256> {
+    let (low, high) = if a > b { (b, a) } else { (a, b) };
+    if low == U256::ZERO {
+        return Err(silent());
+    }
+    let worth = U256::from(liquidity) << 96;
+    let width = high.wrapping_sub(low);
+    if up {
+        Ok(div_up(mul_div_up(worth, width, high)?, low))
+    } else {
+        Ok(mul_div(worth, width, high)?.over(low))
+    }
+}
+
+/// The same for token 1.
+pub fn amount1(a: U256, b: U256, liquidity: u128, up: bool) -> Outcome<U256> {
+    let width = if a > b { a.wrapping_sub(b) } else { b.wrapping_sub(a) };
+    let worth = U256::from(liquidity);
+    if up { mul_div_up(worth, width, one()) } else { mul_div(worth, width, one()) }
+}
+
+/// What the pool gets for a change of liquidity: negative if it pays, and rounded in its favor.
+pub fn change0(a: U256, b: U256, by: i128) -> Outcome<I256> {
+    let amount = to_signed(amount0(a, b, by.unsigned_abs(), by >= 0)?)?;
+    Ok(if by < 0 { amount.wrapping_neg() } else { amount })
+}
+
+pub fn change1(a: U256, b: U256, by: i128) -> Outcome<I256> {
+    let amount = to_signed(amount1(a, b, by.unsigned_abs(), by >= 0)?)?;
+    Ok(if by < 0 { amount.wrapping_neg() } else { amount })
+}

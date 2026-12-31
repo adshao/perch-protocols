@@ -1,0 +1,250 @@
+-- SPDX-License-Identifier: MIT
+-- `FullMath.mulDiv` divides a product of 512 bits by a word. Here is why what it does gives floor(a * b / d), however a
+-- compiler wrote it.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, bit_xor, min, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Places use by_case
+from lifter.World use W, bit, packed
+from native.Bits use bit_and-bit_not-add, bit_and-mul-two-pow, bit_and_self, bit_and_step, bit_not_of_lt, bit_or_comm, bit_xor-mod-two-pow, mul-two-pow-bit_or
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use add-mul-mod_self_left, div-lt_iff_lt-mul, mod-add-div, mod-eq_of_lt, mod-lt, mod-mul-mod, mul-le-mul, mul-mod, mul-mod-mod, one-le-pow, pow-add
+from std.Bool use ◌&&◌
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+the : (A : Type 0) → A → A
+the A x = x
+
+abbrev pub times : ℕ → ℕ → ℕ
+times x y = x * y % W
+abbrev pub plus : ℕ → ℕ → ℕ
+plus x y = (x + y) % W
+abbrev pub minus : ℕ → ℕ → ℕ
+minus x y = (x + W - y) % W
+
+-- The upper word of a product, from the lower one and what is left modulo 2^256 - 1.
+pub upper : (a b : ℕ) → a < W → b < W → minus (minus (a * b % (W - 1)) (a * b % W)) (bit (ltb (a * b % (W - 1)) (a * b % W))) ≡ a * b / W
+upper a b s t =
+  let n : ℕ = a * b in let l : ℕ = n % W in let h : ℕ = n / W in let m : ℕ = n % (W - 1) in
+  let whole : l + W * h ≡ n = mod-add-div n W in
+  let most : n ≤ (W - 1) * (W - 1) = mul-le-mul {n₁ = a} {m₁ = b} {n₂ = W - 1} {m₂ = W - 1} (omega s) (omega t) in
+  let rest : m ≡ (l + h) % (W - 1) = ap (λ x. x % (W - 1)) {x = n} {y = l + h + (W - 1) * h} (omega whole) ∙ add-mul-mod_self_left (l + h) (W - 1) h in
+  let small : l < W = mod-lt n omega in
+  by_case _ (ltb m l)
+    (λ q. ap (λ x. minus (minus m l) (bit x)) q ∙ omega (rest, whole, most, small, (ltb-eq-true_iff m l).0 q))
+    (λ q. ap (λ x. minus (minus m l) (bit x)) q ∙ omega (rest, whole, most, small, (ltb-eq-false_iff m l).0 q))
+
+-- Without the remainder.
+exact : (n d : ℕ) → n / W < d → d < W → let r : ℕ = n % d in minus (n % W) r + W * minus (n / W) (bit (ltb (n % W) r)) ≡ d * (n / d)
+exact n d h s =
+  let r : ℕ = n % d in let l : ℕ = n % W in let u : ℕ = n / W in
+  let whole : l + W * u ≡ n = mod-add-div n W in
+  let parts : r + d * (n / d) ≡ n = mod-add-div n d in
+  let less : r < d = mod-lt n (omega h) in
+  let small : l < W = mod-lt n omega in
+  by_case _ (ltb l r)
+    (λ q. ap (λ x. minus l r + W * minus u (bit x)) q ∙ omega (whole, parts, less, small, h, s, (ltb-eq-true_iff l r).0 q))
+    (λ q. ap (λ x. minus l r + W * minus u (bit x)) q ∙ omega (whole, parts, less, small, h, s, (ltb-eq-false_iff l r).0 q))
+
+-- A number is a power of two times an odd one.
+pub record Odd_part (n d : ℕ) : Type 0 where
+  pub k : ℕ
+  pub u : ℕ
+  pub less : k < n
+  pub is : d ≡ (2 * u + 1) * 2 ^ k
+
+pub odd_part : (n d : ℕ) → 0 < d → d < 2 ^ n → Odd_part n d
+odd_part zero d h l = absurd (omega (h, l))
+odd_part (suc n) d h l = by_case _ (eqb (d % 2) 0)
+  (λ q. let e : d % 2 ≡ 0 = (eqb-eq-true_iff _ 0).0 q in let two : 2 ^ suc n ≡ 2 ^ n * 2 = native.Nat.pow-suc 2 n in
+    let r : Odd_part n (d / 2) = odd_part n (d / 2) (omega (h, e)) (omega (l, two)) in
+    record { k = suc r.k; u = r.u; less = omega r.less; is = twice (r.u) (2 ^ r.k) r.is e ∙ ap (λ t. (2 * r.u + 1) * t) (sym (native.Nat.pow-suc 2 r.k)) })
+  (λ q. record { k = 0; u = d / 2; less = omega; is = omega ((eqb-eq-false_iff _ 0).0 q) })
+  where
+    twice : (u p : ℕ) → d / 2 ≡ (2 * u + 1) * p → d % 2 ≡ 0 → d ≡ (2 * u + 1) * (p * 2)
+    twice u p h e = let t : (2 * u + 1) * (p * 2) ≡ (2 * u + 1) * p * 2 = grind in omega (h, e, t)
+
+nothing_common : (j u : ℕ) → u < 2 ^ j → bit_and u (2 ^ j - 1 - u) ≡ 0
+nothing_common j u l = let h : _ = bit_and-bit_not-add j u u in let s : bit_and u u ≡ u = bit_and_self u in
+  ap (bit_and u) (sym (bit_not_of_lt j u l)) ∙ omega (h, ap (λ t. t % 2 ^ j) s)
+
+both_odd : (u v : ℕ) → bit_and (2 * u + 1) (2 * v + 1) ≡ bit_and u v * 2 + 1
+both_odd u v = bit_and_step (2 * u + 1) (2 * v + 1) ∙ (λ i. bit_and (half u i) (half v i) * 2 + min (one u i) (one v i))
+  where
+    half : (u : ℕ) → (2 * u + 1) / 2 ≡ u
+    half u = omega
+    one : (u : ℕ) → (2 * u + 1) % 2 ≡ 1
+    one u = omega
+
+-- What a number and its opposite have in common is that power of two.
+pub twos : (d : ℕ) → (p : Odd_part 256 d) → 0 < d → d < W → bit_and d (minus 0 d) ≡ 2 ^ p.k
+twos d p pos s =
+  let k : ℕ = p.k in let u : ℕ = p.u in let j : ℕ = 255 - k in let t : ℕ = 2 ^ k in let g : ℕ = 2 ^ j in
+  let w : W ≡ g * 2 * t = ap (λ x. 2 ^ x) {x = 256} {y = j + 1 + k} (omega p.less) ∙ pow-add 2 (j + 1) k ∙ ap (λ x. x * t) (pow-add 2 j 1) in
+  let t0 : 0 < t = one-le-pow k 2 omega in
+  let below : u < g = fits u g t (subst (λ x. x < g * 2 * t) p.is (subst (λ x. d < x) w s)) in
+  let v : ℕ = g - 1 - u in
+  let other : minus 0 d ≡ (2 * v + 1) * t = rest u v g t (omega below) w p.is in
+  (λ i. bit_and (p.is i) (other i)) ∙ sym (bit_and-mul-two-pow k (2 * u + 1) (2 * v + 1)) ∙ ap (λ x. x * t) (both_odd u v) ∙ ap (λ x. (x * 2 + 1) * t) (nothing_common j u below) ∙ grind
+  where
+    fits : (u g t : ℕ) → (2 * u + 1) * t < g * 2 * t → u < g
+    fits u g t h = omega (native.Nat.lt_of_mul-lt-mul_right t {m = 2 * u + 1} {n = g * 2} h)
+    rest : (u v g t : ℕ) → v + u + 1 ≡ g → W ≡ g * 2 * t → d ≡ (2 * u + 1) * t → minus 0 d ≡ (2 * v + 1) * t
+    rest u v g t e w h =
+      let a : (2 * v + 1) * t + (2 * u + 1) * t ≡ (v + u + 1) * 2 * t = grind in
+      let b : (2 * v + 1) * t + d ≡ W = (λ i. (2 * v + 1) * t + h i) ∙ a ∙ ap (λ x. x * 2 * t) e ∙ sym w in
+      omega (b, pos)
+
+-- The lower word of the exact product, after the division by that power of two.
+lower : (d l h q : ℕ) → (p : Odd_part 256 d) → l < W → l + W * h ≡ d * q → let t : ℕ = 2 ^ p.k in
+  bit_or (l / t) (times h (plus 1 (minus 0 t / t))) ≡ q * (2 * p.u + 1) % W
+lower d l h q p s e =
+  let k : ℕ = p.k in let t : ℕ = 2 ^ k in let g : ℕ = 2 ^ (256 - k) in let o : ℕ = 2 * p.u + 1 in
+  let w : W ≡ g * t = ap (λ x. 2 ^ x) {x = 256} {y = 256 - k + k} (omega p.less) ∙ pow-add 2 (256 - k) k in
+  let t0 : 0 < t = one-le-pow k 2 omega in let g0 : 0 < g = one-le-pow (256 - k) 2 omega in
+  let all : l + g * h * t ≡ q * o * t = ap (λ x. l + x) {x = g * h * t} {y = W * h} (sym (ap (λ x. x * h) w ∙ grind)) ∙ e ∙ ap (λ x. x * q) p.is ∙ grind in
+  let c : ℕ = l / t in
+  let sum : c + g * h ≡ q * o = sym (native.Nat.add-mul-div_right l (g * h) t0) ∙ ap (λ x. x / t) all ∙ native.Nat.mul-div_left (q * o) t0 in
+  let small : c < g = (div-lt_iff_lt-mul t0).1 (subst (λ x. l < x) w s) in
+  let other : minus 0 t / t ≡ g - 1 = turned g t g0 t0 w in
+  let shift : plus 1 (minus 0 t / t) ≡ g % W = ap (λ x. x % W) {x = 1 + minus 0 t / t} {y = g} (omega (other, g0)) in
+  let high : times h (plus 1 (minus 0 t / t)) ≡ h % t * g = ap (λ x. h * x % W) shift ∙ mul-mod-mod h g W ∙ ap (λ x. h * g % x) (w ∙ grind) ∙ scaled h t g t0 g0 in
+  ap (bit_or c) high ∙ bit_or_comm c (h % t * g) ∙ mul-two-pow-bit_or (256 - k) (h % t) c small ∙ final c g h t (q * o) w sum small t0
+  where
+    turned : (g t : ℕ) → 0 < g → 0 < t → W ≡ g * t → minus 0 t / t ≡ g - 1
+    turned zero t h k w = absurd (omega h)
+    turned (suc g) t h k w =
+      let e : suc g * t ≡ g * t + t = grind in
+      let r : minus 0 t ≡ g * t = omega (w, e, k) in ap (λ x. x / t) r ∙ native.Nat.mul-div_left g k ∙ omega
+    scaled : (h t g : ℕ) → 0 < t → 0 < g → h * g % (t * g) ≡ h % t * g
+    scaled h t g a b =
+      let r : ℕ = h % t in let v : ℕ = h / t in let e : r + t * v ≡ h = mod-add-div h t in
+      let less : r * g < t * g = native.Nat.mul-lt-mul_of_pos_right (mod-lt h a) b in
+      ap (λ x. x % (t * g)) {x = h * g} {y = r * g + t * g * v} (ap (λ x. x * g) (sym e) ∙ grind) ∙ add-mul-mod_self_left (r * g) (t * g) v ∙ mod-eq_of_lt less
+    final : (c g h t n : ℕ) → W ≡ g * t → c + g * h ≡ n → c < g → 0 < t → h % t * g + c ≡ n % W
+    final c g h t n w e l t0 =
+      let r : ℕ = h % t in let v : ℕ = h / t in let f : r + t * v ≡ h = mod-add-div h t in
+      let less : r < t = mod-lt h t0 in
+      let bound : suc r * g ≤ t * g = native.Nat.mul-le-mul_right g less in
+      let one : suc r * g ≡ r * g + g = grind in let turn : t * g ≡ g * t = grind in
+      let sum : r * g + c + W * v ≡ n = ap (λ x. r * g + c + x * v) w ∙ grind ∙ ap (λ x. c + g * x) f ∙ e in
+      sym (ap (λ x. x % W) (sym sum) ∙ add-mul-mod_self_left (r * g + c) W v ∙ mod-eq_of_lt {n = r * g + c} {m = W} (omega (bound, one, turn, w, l)))
+
+abbrev pub seed : ℕ → ℕ
+seed o = bit_xor 2 (times o 3)
+abbrev pub next : ℕ → ℕ → ℕ
+next o x = times (minus 2 (times o x)) x
+
+-- Newton's iteration from there.
+abbrev pub inverse : ℕ → ℕ
+inverse o = next o (next o (next o (next o (next o (next o (seed o))))))
+
+through : (o z m k : ℕ) → W ≡ m * k → o * (z % W) % m ≡ o * z % m
+through o z m k w =
+  let e : z % W + m * k * (z / W) ≡ z = ap (λ x. z % W + x * (z / W)) (sym w) ∙ mod-add-div z W in
+  sym (add-mul-mod_self_left (o * (z % W)) m (o * (k * (z / W)))) ∙ ap (λ x. x % m) (the (o * (z % W) + m * (o * (k * (z / W))) ≡ o * (z % W + m * k * (z / W))) grind ∙ ap (λ x. o * x) e)
+
+four : (u : ℕ) → (2 * u + 1) * seed (2 * u + 1) % 16 ≡ 1
+four u =
+  let o : ℕ = 2 * u + 1 in let v : ℕ = u % 8 in
+  let low : o % 16 ≡ 2 * v + 1 = omega in
+  let first : seed o % 16 ≡ bit_xor 2 ((2 * v + 1) * 3 % 16) = bit_xor-mod-two-pow 4 2 (times o 3) ∙ ap (bit_xor 2) (omega) in
+  mul-mod o (seed o) 16 ∙ (λ i. low i * first i % 16) ∙ each v (mod-lt u omega)
+  where
+    each : (v : ℕ) → v < 8 → (2 * v + 1) * bit_xor 2 ((2 * v + 1) * 3 % 16) % 16 ≡ 1
+    each zero l = refl
+    each (suc zero) l = refl
+    each (suc (suc zero)) l = refl
+    each (suc (suc (suc zero))) l = refl
+    each (suc (suc (suc (suc zero)))) l = refl
+    each (suc (suc (suc (suc (suc zero))))) l = refl
+    each (suc (suc (suc (suc (suc (suc zero)))))) l = refl
+    each (suc (suc (suc (suc (suc (suc (suc zero))))))) l = refl
+    each (suc (suc (suc (suc (suc (suc (suc (suc v)))))))) l = absurd (omega l)
+
+-- Each step doubles the number of bits that are right.
+doubles : (o x p k : ℕ) → 1 < p → W ≡ p * p * k → o * x % p ≡ 1 → o * next o x % (p * p) ≡ 1
+doubles o x p k p1 w h =
+  let n : ℕ = o * x in let m : ℕ = n / p in let s : ℕ = n % W in let e : ℕ = n / W in
+  let one : 1 + p * m ≡ n = ap (λ t. t + p * m) (sym h) ∙ mod-add-div n p in
+  let all : s + W * e ≡ n = mod-add-div n W in
+  let y : ℕ = minus 2 s in
+  let c : (c : ℕ) × (y + s ≡ 2 + W * c) = by_case _ (ltb 2 s) (λ q. (1, omega (mod-lt n {m = W} omega, (ltb-eq-true_iff 2 s).0 q))) (λ q. (0, omega ((ltb-eq-false_iff 2 s).0 q))) in
+  let g : ℕ = k * (c.0 + e) in
+  let sum : y + p * m ≡ 1 + p * p * g = gathered y s (c.0) e n (p * m) (p * p * g) (c.1) all one (ap (λ t. t * (c.0 + e)) w ∙ grind) in
+  through o (y * x) (p * p) k w ∙ ap (λ t. t % (p * p)) (the (o * (y * x) ≡ y * (o * x)) grind ∙ ap (λ t. y * t) (sym one)) ∙ last y m g sum
+  where
+    gathered : (y s c e n a b : ℕ) → y + s ≡ 2 + W * c → s + W * e ≡ n → 1 + a ≡ n → W * (c + e) ≡ b → y + a ≡ 1 + b
+    gathered y s c e n a b h k l r = omega (h, k, l, r)
+    last : (y m g : ℕ) → y + p * m ≡ 1 + p * p * g → y * (1 + p * m) % (p * p) ≡ 1
+    last y m g h =
+      let a : (y + p * m) * (1 + p * m) ≡ y * (1 + p * m) + p * p * (m * m) + p * m = grind in
+      let b : (1 + p * p * g) * (1 + p * m) ≡ 1 + p * p * (g * (1 + p * m)) + p * m = grind in
+      let f : y * (1 + p * m) + p * p * (m * m) ≡ 1 + p * p * (g * (1 + p * m)) = omega (a, b, ap (λ t. t * (1 + p * m)) h) in
+      let more : 1 < p * p = omega (native.Nat.mul-le-mul_left {m = 1} {n = p} p (omega p1), p1) in
+      sym (add-mul-mod_self_left (y * (1 + p * m)) (p * p) (m * m)) ∙ ap (λ t. t % (p * p)) f ∙ add-mul-mod_self_left 1 (p * p) (g * (1 + p * m)) ∙ mod-eq_of_lt more
+
+inverse-is : (u : ℕ) → (2 * u + 1) * inverse (2 * u + 1) % W ≡ 1
+inverse-is u =
+  let o : ℕ = 2 * u + 1 in
+  doubles o _ (2 ^ 128) 1 omega refl (doubles o _ (2 ^ 64) (2 ^ 128) omega refl (doubles o _ (2 ^ 32) (2 ^ 192) omega refl
+    (doubles o _ (2 ^ 16) (2 ^ 224) omega refl (doubles o _ (2 ^ 8) (2 ^ 240) omega refl (doubles o _ (2 ^ 4) (2 ^ 248) omega refl (four u))))))
+
+pub one_word : (n d : ℕ) → n / W < d → n / d < W
+one_word n d h = (div-lt_iff_lt-mul (the (0 < d) (omega h))).1 (subst (λ x. n < x) {x = d * W} {y = W * d} grind ((div-lt_iff_lt-mul (the (0 < W) omega)).0 h))
+
+pub one_product : (a b : ℕ) → a < W → b < W → a * b / W < W
+one_product a b s t = (div-lt_iff_lt-mul (the (0 < W) omega)).1 (omega (mul-le-mul {n₁ = a} {m₁ = b} {n₂ = W - 1} {m₂ = W - 1} (omega s) (omega t)))
+
+-- The whole of it, if the quotient has at most 256 bits.
+pub divides : (n d : ℕ) → n / W < d → d < W → let r : ℕ = n % d in let t : ℕ = bit_and d (minus 0 d) in
+  times (bit_or (minus (n % W) r / t) (times (minus (n / W) (bit (ltb (n % W) r))) (plus 1 (minus 0 t / t)))) (inverse (d / t)) ≡ n / d
+divides n d h s =
+  let pos : 0 < d = omega h in let p : Odd_part 256 d = odd_part 256 d pos s in let t : ℕ = 2 ^ p.k in let o : ℕ = 2 * p.u + 1 in
+  let t0 : 0 < t = one-le-pow p.k 2 omega in
+  let a : bit_and d (minus 0 d) ≡ t = twos d p pos s in
+  let b : d / t ≡ o = ap (λ x. x / t) p.is ∙ native.Nat.mul-div_left o t0 in
+  let l : ℕ = minus (n % W) (n % d) in let u : ℕ = minus (n / W) (bit (ltb (n % W) (n % d))) in let q : ℕ = n / d in
+  let less : q < W = one_word n d h in
+  (λ i. times (bit_or (l / a i) (times u (plus 1 (minus 0 (a i) / a i)))) (inverse (d / a i)))
+    ∙ (λ i. times (lower d l u q p (mod-lt _ omega) (exact n d h s) i) (inverse (b i)))
+    ∙ mod-mul-mod (q * o) (inverse o) W ∙ ap (λ x. x % W) (the (q * o * inverse o ≡ q * (o * inverse o)) grind) ∙ sym (mul-mod-mod q (o * inverse o) W)
+    ∙ ap (λ x. q * x % W) (inverse-is p.u) ∙ ap (λ x. x % W) (the (q * 1 ≡ q) grind) ∙ mod-eq_of_lt less
+
+-- Whether that is so: whether the quotient has at most 256 bits, and d isn't zero.
+abbrev pub room : ℕ → ℕ → ℕ → ℕ
+room a b d = bit (ltb (a * b / W) d)
+
+abbrev pub down : ℕ → ℕ → ℕ → ℕ
+down a b d = a * b / d
+
+-- The same, rounded up.
+abbrev pub up : ℕ → ℕ → ℕ → ℕ
+up a b d = a * b / d + bit (ltb 0 (a * b % d))
+
+abbrev pub up_room : ℕ → ℕ → ℕ → ℕ
+up_room a b d = bit (ltb (a * b / W) d && ltb (up a b d) W)
+
+-- The names of these functions. A compiler pushes the three words in its own order.
+abbrev pub Order : Type 0
+Order = ℕ → ℕ → ℕ → (ℕ → ℕ → ℕ → ℕ) → ℕ
+
+abbrev pub meaning : ℕ → ℕ → ℕ → ℕ → ℕ
+meaning zero = room
+meaning (suc zero) = down
+meaning (suc (suc zero)) = up_room
+meaning (suc (suc (suc zero))) = up
+meaning _ = λ _ _ _. 0
+
+unfoldable pub named_by : Order → ℕ → ℕ → ℕ
+named_by o k n = o (n % W) (n / W % W) (n / W / W % W) (meaning k) % W
+
+pub named-small : (o : Order) → (k n : ℕ) → named_by o k n < W
+unfolding named_by
+named-small o k n = mod-lt _ omega
+
+pub named-is : (o : Order) → (k x y z : ℕ) → x < W → y < W → z < W → named_by o k (packed (x ∷ y ∷ z ∷ [])) ≡ o x y z (meaning k) % W
+unfolding named_by
+named-is o k x y z h l s =
+  let n : ℕ = packed (x ∷ y ∷ z ∷ []) in
+  let a : n % W ≡ x = omega h in let b : n / W ≡ y + W * z = omega h in let c : n / W % W ≡ y = omega (b, l) in let d : n / W / W % W ≡ z = omega (b, l, s) in
+  λ i. o (a i) (c i) (d i) (meaning k) % W

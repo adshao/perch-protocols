@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What is borrowed from a market.
+from package.proofs.Calls use borrow
+from package.proofs.Rules use Right_for_holder_if_healthy
+from std.Path use refl
+
+pub borrow-right : Right_for_holder_if_healthy 228 borrow
+unfolding lifter.World.binary lifter.World.unary
+borrow-right = (refl, refl)

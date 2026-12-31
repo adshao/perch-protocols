@@ -1,0 +1,154 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What `Backed.antt` finds of each way through a leg, for `backing.py`, which works out what is on its way at each post and says
+-- where a contract doesn't keep to the rule. Nothing is proved here, and no proof rests on this.
+from Prim.Native.Nat use ℕ, suc, zero
+from cooler.Backed use Tally, Truth, Vault, Way, adds_up, all_early, backed_end, backed_leave, begins_with, call_adds, did_what, entry_by, equal, lowly, once, own, so_there, strange, truths_at, way_at, who_is, writes_add
+from lifter.Cases use Step, call, gave, staged, test, worked
+from lifter.Entries use key_data
+from lifter.Legs use Post, find_post, listed
+from lifter.Places use numbered
+from lifter.Sums use told
+from lifter.Terms use Data, Exp, duo, held, part, slice, trio, uno
+from lifter.Walk use SChain, SRequest, Sym, Tree, asking, back, clouding, fails, gives, noting, split, staging, undone, working
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- Where a way came to: the end of the call, the post with this number and label, one more than there are if it is none of them,
+-- or a place where nothing is known.
+pub data Where : Type 0 where
+  ended : Where
+  post : ℕ → ℕ → Where
+  nowhere : Where
+
+-- What isn't right: a call of which nothing is known, one of the safe for another address than this, writes of which it isn't clear
+-- what they do, or sums that differ, each with what more there is on one side and on the other.
+pub data Wrong : Type 0 where
+  asks : SRequest → SChain → Wrong
+  another : Exp → SRequest → Wrong
+  puts : Exp → List (Exp × Exp) → Wrong
+  sums : List Exp → List Exp → Wrong
+  shares : List Exp → List Exp → Wrong
+
+-- What may be on its way then, which of some guesses are true there, and what is wrong with nothing on its way.
+abbrev pub Found : Type 0
+Found = Where × (List Way × (List Bool × List Wrong))
+
+abbrev len_of : {A : Type 0} → List A → ℕ
+len_of [] = 0
+len_of (q ∷ qs) = suc (len_of qs)
+
+abbrev may_be : List Step → Vault → List Truth → List Exp → Tally → ℕ → List Exp → List Way
+may_be w V T f r k [] = []
+may_be w V T f r k (x ∷ xs) = cond (equal w V T (lowly w x ∷ r.inn) (f ++ r.out)) (some k ∷ may_be w V T f r (suc k) xs) (may_be w V T f r (suc k) xs)
+
+abbrev lost : List Step → Vault → List Truth → Exp → ℕ → List Step → ℕ → List (Exp × Exp) → List Wrong
+lost w V T who b [] e ws = elim (writes_add w V T who [] e ws) [ none ↦ puts who ws ∷ [] | some _ ↦ [] ]
+lost w V T who b (call i q t ∷ p) e ws = cond (eqb e (suc i))
+  (lost w V T who b p t.epoch t.stored ++ (elim (did_what w V T p i t q) [ none ↦ asks q t ∷ [] | some d ↦ elim (call_adds who d) [ none ↦ another who q ∷ [] | some _ ↦ [] ] ] ++ elim (writes_add w V T who (call i q t ∷ p) e ws) [ none ↦ puts who ws ∷ [] | some _ ↦ [] ])) (lost w V T who b p e ws)
+lost w V T who b (test _ _ ∷ p) e ws = lost w V T who b p e ws
+lost w V T who b (worked _ _ _ ∷ p) e ws = lost w V T who b p e ws
+lost w V T who b (staged _ _ _ _ _ _ _ ∷ p) e ws = puts who ws ∷ []
+
+abbrev sides : List Step → Vault → List Truth → List Exp → List Exp → List Exp
+sides w V T xs' ys' = let f : _ = told [] w in let xs : _ = once false f xs' ys' in let ys : _ = once false f ys' xs' in all_early w V T (once false f xs ys)
+
+abbrev found : Vault → List Truth → ℕ → List Exp → List Step → SChain → List Exp → List Bool → List Way × (List Bool × List Wrong)
+found V T b f p s xs so = elim (adds_up p V T (who_is V T p s.stored) b p s.epoch s.stored) [ none ↦ ([], (so, lost p V T (who_is V T p s.stored) b p s.epoch s.stored))
+  | some r ↦ cond (equal p V T r.up r.down)
+      (cond (equal p V T r.inn (f ++ r.out)) (none ∷ may_be p V T f r 0 xs, (so, [])) (may_be p V T f r 0 xs, (so, sums (sides p V T r.inn (f ++ r.out)) (sides p V T (f ++ r.out) r.inn) ∷ [])))
+      ([], (so, shares (sides p V T r.up r.down) (sides p V T r.down r.up) ∷ [])) ]
+
+abbrev pub comes : List Post → List Exp → Sym → Where
+comes ps [] s = nowhere
+comes ps (x ∷ xs) s = elim (numbered x) [ none ↦ nowhere | some l ↦ elim (find_post ps 0 l.0 xs s) [ none ↦ post (len_of ps) l.0 | some i ↦ post i l.0 ] ]
+abbrev pub behind : List Exp → List Exp
+behind [] = []
+behind (x ∷ xs) = xs
+abbrev guesses : List Step → Vault → List Truth → List Exp → SChain → List Truth → List Bool
+guesses p V T xs s [] = []
+guesses p V T xs s (t ∷ ts) = so_there p V T xs s t ∷ guesses p V T xs s ts
+abbrev pub guessed : List (List Truth) → Where → List Truth
+guessed ts (post i l) = truths_at ts i
+guessed ts _ = []
+abbrev arrived : Vault → List Truth → List (List Truth) → ℕ → List Exp → List Step → SChain → List Exp → Where → Found
+arrived V T ts b f p s xs h = (h, found V T b f p s xs (guesses p V T xs s (guessed ts h)))
+
+-- The data whose hashes may have to be compared on a way: those of the keys that are written, asked about, or read by a term, and
+-- those of the entries behind them. `n` is how deep to look into a term.
+abbrev owned : Vault → List Truth → Exp → List Data
+owned V T k = elim (entry_by T V k) [ none ↦ [] | some x ↦ own V x ∷ [] ]
+abbrev halves : Vault → List Truth → Exp → List Data
+halves V T (duo o a b) = owned V T a ++ owned V T b
+halves V T _ = []
+abbrev of_key : Vault → List Truth → Exp → List Data
+of_key V T k = key_data k ++ (owned V T k ++ halves V T k)
+abbrev of_term : Vault → List Truth → ℕ → Exp → List Data
+of_term V T zero e = []
+of_term V T (suc n) (held i k) = of_key V T k
+of_term V T (suc n) (uno o a) = of_term V T n a
+of_term V T (suc n) (duo o a b) = of_term V T n a ++ of_term V T n b
+of_term V T (suc n) (trio o a b m) = of_term V T n a ++ (of_term V T n b ++ of_term V T n m)
+of_term V T (suc n) _ = []
+abbrev DEEP : ℕ
+DEEP = 6
+abbrev of_data : Vault → List Truth → Data → List Data
+of_data V T (part n e d) = of_term V T DEEP e ++ of_data V T d
+of_data V T (slice _ _ _ d) = of_data V T d
+of_data V T _ = []
+abbrev of_writes : Vault → List Truth → List (Exp × Exp) → List Data
+of_writes V T [] = []
+of_writes V T (u ∷ ws) = of_key V T u.0 ++ (of_term V T DEEP u.1 ++ of_writes V T ws)
+abbrev of_terms : Vault → List Truth → List Exp → List Data
+of_terms V T [] = []
+of_terms V T (x ∷ xs) = of_term V T DEEP x ++ of_terms V T xs
+abbrev of_test : Vault → List Truth → Exp → List Data
+of_test V T (duo o a b) = cond (eqb o 20) (of_key V T a ++ of_key V T b) []
+of_test V T _ = []
+abbrev of_way : Vault → List Truth → List Step → List Data
+of_way V T [] = []
+of_way V T (test e b ∷ p) = of_test V T e ++ of_way V T p
+of_way V T (call i q t ∷ p) = of_writes V T t.stored ++ (of_term V T DEEP q.target ++ (of_data V T q.input ++ of_way V T p))
+of_way V T (_ ∷ p) = of_way V T p
+-- Each of them once.
+abbrev singly : List Data → List Data → List Data
+singly L [] = L
+singly L (d ∷ ds) = singly (cond (listed d L) L (d ∷ L)) ds
+abbrev pub all_data : Vault → List Truth → List Step → List Exp → SChain → List Data
+all_data V T p xs s = singly [] (of_writes V T s.stored ++ (of_terms V T xs ++ of_way V T p))
+abbrev pub with_data : Vault → List Data → Vault
+with_data V L = record { mapping = V.mapping; total = V.total; safe = V.safe; numbers = V.numbers; puts = V.puts; takes = V.takes; quiet = V.quiet; others = V.others; hashes = L }
+-- Of these data, some with which the check still goes through, one by one left out. Nothing if it doesn't with all.
+abbrev fewer : (List Data → Bool) → List Data → List Data → List Data
+fewer f L [] = L
+fewer f L (d ∷ ds) = cond (f (L ++ ds)) (fewer f L ds) (fewer f (d ∷ L) ds)
+abbrev pub needed : (List Data → Bool) → List Data → Option (List Data)
+needed f L = cond (f []) (some []) (cond (f L) (some (fewer f [] L)) none)
+
+-- What the first rule needs of each way, with what is on its way at each post and what is true there.
+abbrev pub backed_needs : Vault → List Post → List Way → List (List Truth) → List Truth → ℕ → Way → List Step → Tree → List (Option (List Data))
+backed_needs V ps ms ts T b m p (split e t u) = backed_needs V ps ms ts T b m (test e false ∷ p) t ++ backed_needs V ps ms ts T b m (test e true ∷ p) u
+backed_needs V ps ms ts T b m p (asking i q c t) = backed_needs V ps ms ts T b m (call i q c ∷ p) t
+backed_needs V ps ms ts T b m p (noting i n Z a k t) = backed_needs V ps ms ts T b m p t
+backed_needs V ps ms ts T b m p (clouding i e t) = backed_needs V ps ms ts T b m p t
+backed_needs V ps ms ts T b m p (working i k xs t) = backed_needs V ps ms ts T b m (worked i k xs ∷ p) t
+backed_needs V ps ms ts T b m p (staging i k xs s l h zs t) = backed_needs V ps ms ts T b m (staged i k xs s l h zs ∷ p) t
+backed_needs V ps ms ts T b m p (gives d c) = needed (λ L. backed_end (with_data V L) T b (begins_with m) p (gave d c)) (all_data V T p [] c) ∷ []
+backed_needs V ps ms ts T b m p (back xs s) = elim (comes ps xs s) [ ended ↦ none | nowhere ↦ none | post j l ↦
+  needed (λ L. backed_leave (with_data V L) T b (begins_with m) (way_at ms j) (truths_at ts j) p (behind xs) s.chain) (all_data V T p (behind xs) s.chain) ] ∷ []
+backed_needs V ps ms ts T b m p _ = []
+
+-- `T` is what is true where the leg begins, and `ts` what may be at each post.
+abbrev pub unbacked : Vault → List Post → List (List Truth) → List Truth → ℕ → Way → List Step → Tree → List Found
+unbacked V ps ts T b m p (split e t u) = unbacked V ps ts T b m (test e false ∷ p) t ++ unbacked V ps ts T b m (test e true ∷ p) u
+unbacked V ps ts T b m p (asking i q c t) = unbacked V ps ts T b m (call i q c ∷ p) t
+unbacked V ps ts T b m p (noting i n Z a k t) = unbacked V ps ts T b m p t
+unbacked V ps ts T b m p (clouding i e t) = unbacked V ps ts T b m p t
+unbacked V ps ts T b m p (working i k xs t) = unbacked V ps ts T b m (worked i k xs ∷ p) t
+unbacked V ps ts T b m p (staging i k xs s l h zs t) = unbacked V ps ts T b m (staged i k xs s l h zs ∷ p) t
+unbacked V ps ts T b m p (gives d c) = let V : _ = with_data V (all_data V T p [] c) in cond (strange p V T p) [] ((ended, found V T b (begins_with m) p c [] []) ∷ [])
+unbacked V ps ts T b m p (undone d) = []
+unbacked V ps ts T b m p fails = []
+unbacked V ps ts T b m p (back xs s) = let V : _ = with_data V (all_data V T p (behind xs) s.chain) in cond (strange p V T p) [] (arrived V T ts b (begins_with m) p s.chain (behind xs) (comes ps xs s) ∷ [])
+unbacked V ps ts T b m p _ = (nowhere, ([], ([], []))) ∷ []

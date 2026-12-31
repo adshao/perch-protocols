@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+//! Fees in millionths. After `LPFeeLibrary` and `ProtocolFeeLibrary`.
+
+use crate::fail::{Outcome, with};
+use crate::step::MAX_FEE;
+use evm::U256;
+
+pub const DYNAMIC: u32 = 0x800000;
+pub const OVERRIDE: u32 = 0x400000;
+const MAX_PROTOCOL_FEE: u32 = 1000;
+
+pub fn check(fee: u32) -> Outcome<u32> {
+    if fee > MAX_FEE { Err(with(0x14002113, U256::from(fee as u128))) } else { Ok(fee) }
+}
+
+/// The fee that a pool starts with.
+pub fn initial(fee: u32) -> Outcome<u32> {
+    if fee == DYNAMIC { Ok(0) } else { check(fee) }
+}
+
+pub fn overrides(fee: u32) -> bool {
+    fee & OVERRIDE != 0
+}
+
+pub fn without_flag(fee: u32) -> Outcome<u32> {
+    check(fee & 0xbfffff)
+}
+
+/// The protocol's share for one direction, out of the two that are packed together.
+pub fn of_direction(both: u32, zero_for_one: bool) -> u32 {
+    if zero_for_one { both & 0xfff } else { (both >> 12) & 0xfff }
+}
+
+pub fn is_protocol_fee(both: u32) -> bool {
+    both & 0xfff <= MAX_PROTOCOL_FEE && (both >> 12) & 0xfff <= MAX_PROTOCOL_FEE
+}
+
+/// Both fees together: the second is taken from what the first leaves.
+pub fn together(protocol: u32, pool: u32) -> u32 {
+    let both = (protocol as u128) * (pool as u128) / 1_000_000;
+    (protocol as u128 + pool as u128 - both) as u32
+}

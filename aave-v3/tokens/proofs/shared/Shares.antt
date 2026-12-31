@@ -1,0 +1,205 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What one stretch of a token's own writes does to the shares of a user and to the total of all shares.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went
+from lifter.Course use Rule, only, only-is, value-is, value_at
+from lifter.Facts use binary-low, chain_of, two-is
+from lifter.Halves use lower, lower-is
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, more-not
+from lifter.Rule use seen, seen-is
+from lifter.Sums use adds, adds-is, is, is-is, or, or-is, takes, takes-is
+from lifter.Terms use Exp, Fair, Scene, chain_at, duo, eval, eval-small, held, num, uno
+from lifter.Walk use SChain, two
+from lifter.World use W, binary, bit, unary
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Nat use le_refl, mod-eq_of_lt, mul-le-mul
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Layout use TOTAL
+from package.proofs.Rounding use Fair_shares, RAY, nearest
+
+-- A user's word has their shares in its low half, and the index of their last change in the other.
+abbrev pub shares_of : ℕ → (ℕ → ℕ) → ℕ
+shares_of u s = s u % 2 ^ 128
+
+-- As many shares as are fair, and never none: else small amounts could be had for nothing.
+abbrev pub Some_shares : ℕ → ℕ → ℕ → Type 0
+Some_shares q a i = Fair_shares q a i × (1 ≤ q)
+
+-- Shares for this amount are made for the user with this word, or taken away, and in the total too.
+abbrev pub Made : ℕ → ℕ → ℕ → Rule
+Made u a i s t = (q : ℕ) × (Some_shares q a i × ((shares_of u t ≡ shares_of u s + q) × (t TOTAL ≡ s TOTAL + q)))
+abbrev pub Taken : ℕ → ℕ → ℕ → Rule
+Taken u a i s t = (q : ℕ) × (Some_shares q a i × ((shares_of u t + q ≡ shares_of u s) × (t TOTAL + q ≡ s TOTAL)))
+
+-- So nobody gets more for their shares than these are worth, but for half a share.
+pub worth_it : (u a i : ℕ) → (s t : ℕ → ℕ) → Taken u a i s t → 2 * (RAY * a) ≤ 2 * (shares_of u s * i) + i
+worth_it u a i s t h = let q : ℕ = h.0 in let l : q ≤ shares_of u s = omega (h.1.1.0) in
+  let m : q * i ≤ shares_of u s * i = mul-le-mul l (le_refl i) in omega (h.1.0.0.1, m)
+
+-- What someone may use of what another has gets less by this amount.
+abbrev pub Spent : ℕ → ℕ → Rule
+Spent k a s t = t k + a ≡ s k
+abbrev pub Same : Rule
+Same s t = (x : ℕ) → t x ≡ s x
+abbrev pub Made_if_any : ℕ → ℕ → ℕ → Rule
+Made_if_any u a i s t = ((a ≡ 0) × Same s t) ⊎ Made u a i s t
+
+abbrev pub Pairs : Type 0
+Pairs = List (Exp × Exp)
+
+abbrev pub LOW : ℕ
+LOW = 2 ^ 128 - 1
+
+mod _ (f : Facts) where
+  -- A user's shares, of what their word is.
+  abbrev pub low : Exp → Exp
+  low x = two f 22 (num LOW) (lower 128 x)
+
+  -- The shares for the amount a at the index i, and whether the contract made sure that nothing overflows.
+  abbrev half : Exp → Exp
+  half i = duo 4 i (num 2)
+  abbrev pub nearest_to : Exp → Exp → Exp
+  nearest_to a i = duo 4 (duo 1 (half i) (duo 2 (num RAY) a)) i
+  abbrev pub fair : Exp → Exp → Bool
+  fair a i = denied f (duo 17 a (duo 4 (uno 25 (half i)) (num RAY))) && denied f (uno 21 i)
+
+  -- Whether x is y and q more, or q less. A sum can be cut to 128 bits if it was asked whether it has more.
+  abbrev more_by : Exp → Exp → Exp → Bool
+  more_by q x y = is x (duo 1 y q) && adds f y q
+  abbrev pub cut_more_by : Exp → Exp → Exp → Bool
+  cut_more_by q x y = is x (duo 22 (num LOW) (duo 1 q y)) && (denied f (duo 17 q (num LOW)) && denied f (duo 17 y (duo 3 (num LOW) q)))
+  abbrev pub less_by : Exp → Exp → Exp → Bool
+  less_by q x y = is x (duo 3 y q) && takes f y q
+
+  -- What a check says of the last value under a key, if it is clear.
+  abbrev pub with_last : ℕ → Exp → Pairs → (Exp → Bool) → Bool
+  with_last n k ws go = elim (value_at f n k ws) [ none ↦ false | some v ↦ go v ]
+
+  -- Whether these writes are such a change.
+  abbrev some_for : List Step → Exp → Exp → Bool
+  some_for p a i = fair a i && seen (nearest_to a i) true p
+  abbrev pub made : Exp → Exp → Exp → List Step → SChain → Bool
+  made u a i p s = let n : ℕ = s.epoch in let q : Exp = nearest_to a i in some_for p a i &&
+    with_last n u s.stored (λ v. with_last n (num TOTAL) s.stored (λ t. cut_more_by q (low v) (low (held n u)) && more_by q t (held n (num TOTAL))))
+  abbrev pub taken : Exp → Exp → Exp → List Step → SChain → Bool
+  taken u a i p s = let n : ℕ = s.epoch in let q : Exp = nearest_to a i in some_for p a i &&
+    with_last n u s.stored (λ v. with_last n (num TOTAL) s.stored (λ t. less_by q (low v) (low (held n u)) && less_by q t (held n (num TOTAL))))
+  abbrev pub spent : Exp → Exp → SChain → Bool
+  spent k a s = with_last s.epoch k s.stored (λ v. less_by a v (held s.epoch k))
+  -- That nothing is done is also right for an amount of zero.
+  abbrev pub made_if_any : Exp → Exp → Exp → List Step → SChain → Bool
+  made_if_any u a i p s = or (denied f a && only [] s.stored) (made u a i p s)
+  abbrev pub untouched : SChain → Bool
+  untouched s = only [] s.stored
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair-scene : Fair G) (f : Facts) (kn : Known G f) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  pub constant : (n : ℕ) → n < W → va (num n) ≡ n
+  constant n l = mod-eq_of_lt {n = n} {m = W} l
+
+  pub low-is : (e : Exp) → va (low f e) ≡ va e % 2 ^ 128
+  low-is e = two-is G fair-scene f kn 22 (num LOW) (lower 128 e) ∙ ap (λ t. binary 22 t (va (lower 128 e))) (constant LOW omega) ∙ binary-low 128 (va (lower 128 e)) ∙ lower-is G fair-scene 128 e
+
+  small : (e : Exp) → va e < W
+  small e = eval-small G fair-scene e
+
+  positive : (x : ℕ) → unary 21 x ≡ 0 → 0 < x
+  unfolding unary
+  positive x h = by_case _ (eqb x 0) (λ q. absurd (one-not (sym (ap bit q) ∙ h))) (λ q. omega ((eqb-eq-false_iff x 0).0 q))
+    where
+      one-not : bit true ≡ 0 → ⊥
+      one-not h = grind_qf h
+
+  -- The product and the sum in it stay below 2 ^ 256.
+  no_carry : (a i : ℕ) → a < W → i < W → a ≤ (W - 1 - i / 2) / RAY → binary 1 (i / 2) (binary 2 RAY a) ≡ i / 2 + RAY * a
+  unfolding binary
+  no_carry a i la li h =
+    let n : ℕ = W - 1 - i / 2 in
+    let m : n % RAY + RAY * (n / RAY) ≡ n = native.Nat.mod-add-div n RAY in
+    let k : RAY * a < W = omega (m, h) in
+    let e : RAY * a % W ≡ RAY * a = mod-eq_of_lt {n = RAY * a} {m = W} k in
+    ap (λ t. (i / 2 + t) % W) e ∙ mod-eq_of_lt {n = i / 2 + RAY * a} {m = W} (omega (m, h, li))
+
+  pub fair-is : (a i : Exp) → fair f a i ≡ true → Fair_shares (va (nearest_to f a i)) (va a) (va i)
+  unfolding binary unary
+  fair-is a i h =
+    let u : _ = both_true _ _ h in
+    let two : va (num 2) ≡ 2 = constant 2 omega in
+    let ray : va (num RAY) ≡ RAY = constant RAY omega in
+    let hf : va (half f i) ≡ va i / 2 = ap (λ t. va i / t) two in
+    let l : va a ≤ va (duo 4 (uno 25 (half f i)) (num RAY)) = more-not _ _ (denied-is G fair-scene f kn (duo 17 a (duo 4 (uno 25 (half f i)) (num RAY))) (u.0)) in
+    let b : va (duo 4 (uno 25 (half f i)) (num RAY)) ≡ (W - 1 - va i / 2) / RAY = λ k. (W - 1 - hf k) / ray k in
+    let p : 0 < va i = positive (va i) (denied-is G fair-scene f kn (uno 21 i) (u.1)) in
+    let s : va (duo 1 (half f i) (duo 2 (num RAY) a)) ≡ va i / 2 + RAY * va a = (λ k. binary 1 (hf k) (binary 2 (ray k) (va a))) ∙ no_carry (va a) (va i) (small a) (small i) (subst (λ t. va a ≤ t) b l) in
+    subst (λ t. Fair_shares t (va a) (va i)) (sym (ap (λ t. t / va i) s)) (nearest (va a) (va i) p)
+
+  some-of : (x : ℕ) → (x ≡ 0 → ⊥) → 1 ≤ x
+  some-of x h = by_case _ (eqb x 0) (λ q. absurd (h ((eqb-eq-true_iff x 0).0 q))) (λ q. omega ((eqb-eq-false_iff x 0).0 q))
+  some_for-is : (a i : Exp) → (p : List Step) → Went G p → some_for f p a i ≡ true → Some_shares (va (nearest_to f a i)) (va a) (va i)
+  some_for-is a i p w h = let u : _ = both_true _ _ h in (fair-is a i (u.0), some-of (va (nearest_to f a i)) (seen-is G (nearest_to f a i) true p (u.1) w))
+
+  more_by-is : (q x y : Exp) → more_by f q x y ≡ true → va x ≡ va y + va q
+  more_by-is q x y h = let u : _ = both_true _ _ h in ap va (is-is x (duo 1 y q) (u.0)) ∙ adds-is G fair-scene f kn y q (u.1)
+
+  pub less_by-is : (q x y : Exp) → less_by f q x y ≡ true → va x + va q ≡ va y
+  less_by-is q x y h = let u : _ = both_true _ _ h in let t : _ = takes-is G fair-scene f kn y q (u.1) in
+    let e : va x ≡ va y - va q = ap va (is-is x (duo 3 y q) (u.0)) ∙ t.1 in omega (e, t.0)
+
+  -- The sum has no more than 128 bits, so cutting it changes nothing.
+  pub cut : (q y : ℕ) → q ≤ LOW → y ≤ LOW - q → (q + y) % W % 2 ^ 128 ≡ y + q
+  cut q y l h = omega (l, h)
+  pub cut_more_by-is : (q x y : Exp) → cut_more_by f q x y ≡ true → va x ≡ va y + va q
+  unfolding binary
+  cut_more_by-is q x y h =
+    let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+    let c : va (num LOW) ≡ LOW = constant LOW omega in
+    let a : va q ≤ LOW = subst (λ t. va q ≤ t) c (more-not _ _ (denied-is G fair-scene f kn (duo 17 q (num LOW)) (v.0))) in
+    let d : va (duo 3 (num LOW) q) ≡ LOW - va q = ap (λ t. binary 3 t (va q)) c ∙ omega a in
+    let b : va y ≤ LOW - va q = subst (λ t. va y ≤ t) d (more-not _ _ (denied-is G fair-scene f kn (duo 17 y (duo 3 (num LOW) q)) (v.1))) in
+    ap va (is-is x (duo 22 (num LOW) (duo 1 q y)) (u.0)) ∙ ap (λ t. binary 22 t (va (duo 1 q y))) c ∙ binary-low 128 (va (duo 1 q y)) ∙ cut (va q) (va y) a b
+
+  abbrev pub from : SChain → ℕ → ℕ
+  from s = (chain_at G s.epoch).storage
+  abbrev pub to : SChain → ℕ → ℕ
+  to s = (chain_of G s).storage
+
+  pub with_last-is : (s : SChain) → {P : Type 0} → (key : Exp) → (go : Exp → Bool) → with_last f s.epoch key s.stored go ≡ true →
+    ((v : Exp) → to s (va key) ≡ va v → go v ≡ true → P) → P
+  with_last-is s {P = P} key go q r = found (value_at f s.epoch key s.stored) refl q
+    where
+      found : (o : Option Exp) → value_at f s.epoch key s.stored ≡ o → elim o [ none ↦ false | some v ↦ go v ] ≡ true → P
+      found none e q = absurd (grind_qf q)
+      found (some v) e q = r v (value-is G fair-scene f kn s.epoch key s.stored v e) q
+
+  total_at : va (num TOTAL) ≡ TOTAL
+  total_at = constant TOTAL omega
+
+  pub made-is : (u a i : Exp) → (p : List Step) → Went G p → (s : SChain) → made f u a i p s ≡ true → Made (va u) (va a) (va i) (from s) (to s)
+  made-is u a i p w s h = let x : _ = both_true _ _ h in with_last-is s u _ (x.1) (λ v e r. with_last-is s (num TOTAL) _ r (λ t g r.
+    let y : _ = both_true _ _ r in let q : Exp = nearest_to f a i in
+    (va q, (some_for-is a i p w (x.0),
+      (ap (λ z. z % 2 ^ 128) e ∙ sym (low-is v) ∙ cut_more_by-is q (low f v) (low f (held s.epoch u)) (y.0) ∙ ap (λ z. z + va q) (low-is (held s.epoch u)),
+        ap (to s) (sym total_at) ∙ g ∙ more_by-is q t (held s.epoch (num TOTAL)) (y.1) ∙ ap (λ z. from s z + va q) total_at)))))
+
+  pub taken-is : (u a i : Exp) → (p : List Step) → Went G p → (s : SChain) → taken f u a i p s ≡ true → Taken (va u) (va a) (va i) (from s) (to s)
+  taken-is u a i p w s h = let x : _ = both_true _ _ h in with_last-is s u _ (x.1) (λ v e r. with_last-is s (num TOTAL) _ r (λ t g r.
+    let y : _ = both_true _ _ r in let q : Exp = nearest_to f a i in
+    (va q, (some_for-is a i p w (x.0),
+      (ap (λ z. z % 2 ^ 128 + va q) e ∙ ap (λ z. z + va q) (sym (low-is v)) ∙ less_by-is q (low f v) (low f (held s.epoch u)) (y.0) ∙ low-is (held s.epoch u),
+        ap (λ z. to s z + va q) (sym total_at) ∙ ap (λ z. z + va q) g ∙ less_by-is q t (held s.epoch (num TOTAL)) (y.1) ∙ ap (from s) total_at)))))
+
+  pub untouched-is : (s : SChain) → untouched f s ≡ true → Same (from s) (to s)
+  untouched-is s h x = only-is G [] (from s) s.stored h x tt
+
+  pub made_if_any-is : (u a i : Exp) → (p : List Step) → Went G p → (s : SChain) → made_if_any f u a i p s ≡ true → Made_if_any (va u) (va a) (va i) (from s) (to s)
+  made_if_any-is u a i p w s = or-is (denied f a && only [] s.stored) (made f u a i p s)
+    (λ q. let x : _ = both_true _ _ q in inl (denied-is G fair-scene f kn a (x.0), untouched-is s (x.1))) (λ q. inr (made-is u a i p w s q))
+
+  pub spent-is : (k a : Exp) → (s : SChain) → spent f k a s ≡ true → Spent (va k) (va a) (from s) (to s)
+  spent-is k a s h = with_last-is s k _ h (λ v e r. omega (e, less_by-is a v (held s.epoch k) r))

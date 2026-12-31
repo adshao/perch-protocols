@@ -1,0 +1,768 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What the pool owes in one slot, of the first token in the low half and of the second in the high one, and how it
+-- pays that out: the slot is lowered first, then the token is told, and nothing else changes or is sent.
+from Prim.Native.Nat use ℕ, bit_or, suc, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use End, Step, Went, call, ending, gave, refused, test, staged, worked
+from lifter.Course use only, only-is, value-is, value_at
+from lifter.Facts use chain_of, request_of, written
+from lifter.Fields use field, field-is
+from lifter.Halves use fits, fits-is
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, left, none-not, right, some-is
+from lifter.Sums use is, is-is, or, or-is, told, told-is
+from lifter.Terms use Data, Exp, Fair, Scene, chain_at, duo, empty, eval, eval-small, fill, held, num, part, slice, total, uno
+from lifter.Walk use SChain, SRequest
+from lifter.World use Chain, Ending, Outside, Request, W, binary, bit, gives_back, reverts, unary
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Sent use Accepted, Paid, Pays, Sends, accepted, accepted-is, sends, sends-is, with_open
+from package.proofs.Shut use Left_alone
+
+-- And with so much less in the two halves of a slot.
+abbrev pub less : ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+less k a0 a1 s x = cond (eqb x k) ((s k / 2 ^ 128 - a1) * 2 ^ 128 + (s k % 2 ^ 128 - a0)) (s x)
+
+-- The whole of a call that pays out of slot k and gives back the two amounts.
+abbrev pub Settled : {Rest : Type 0} → Outside Rest → (token0 token1 to k : ℕ) → (due0 due1 : ℕ → Type 0) → Chain Rest → Ending Rest → Type 0
+Settled O token0 token1 to k due0 due1 c (reverts n b) = Unit
+Settled O token0 token1 to k due0 due1 c (gives_back n b e) = (a0 : ℕ) × ((a1 : ℕ) × ((b ≡ a0 * W + a1) × ((due0 a0 × due1 a1) ×
+  (((x : ℕ) → e.storage x ≡ with_open 1 (less k a0 a1 c.storage) x) × ((v0 : Chain _) × ((v1 : Chain _) ×
+    (Pays O token0 to a0 (with_open 0 (less k a0 0 c.storage)) c v0 × (Pays O token1 to a1 (with_open 0 (less k a0 a1 c.storage)) v0 v1 × (e.rest ≡ v1.rest)))))))))
+
+abbrev MASK : Exp
+MASK = num (2 ^ 128 - 1)
+
+-- How far a run has come: which halves are lowered, which are paid, and the byte of the lock. That is 2 for as it was.
+pub record Phase : Type 0 where
+  pub low0 : Bool
+  pub low1 : Bool
+  pub paid0 : Bool
+  pub paid1 : Bool
+  pub lock : ℕ
+
+-- Whether this is known to be 0.
+abbrev nought : Facts → Exp → Bool
+nought f e = or (is e (num 0)) (denied f e)
+
+abbrev pub bare : Exp → Exp
+bare z = cond (is z (duo 22 MASK (right z))) (right z) z
+-- The half is read again, or it's still known from the start: `first` is what it was then.
+abbrev drops : Facts → Exp → Exp → Exp → Exp → Bool
+drops f new old first a = let z : Exp = bare new in is z (duo 3 (left z) (right z)) && (or (is (field f (left z) 0 128) old) (is (field f (left z) 0 128) first) && is (field f (right z) 0 128) (field f a 0 128))
+abbrev change : Facts → Exp → Exp → Exp → Exp → Bool → Option Bool
+change f new old first a was = cond (or (is new old) (is new (num 0) && nought f old)) (some was) (cond was none (cond (drops f new old first a) (some true) none))
+abbrev relock : Facts → Exp → Exp → ℕ → Option ℕ
+relock f new old was = cond (is new old) (some was) (cond (is new (num 0)) (some 0) (cond (is new (num 1)) (some 1) none))
+
+pub record Terms : Type 0 where
+  pub key : Exp
+  pub token0 : Exp
+  pub token1 : Exp
+  pub to : Exp
+  pub a0 : Exp
+  pub a1 : Exp
+
+abbrev moved : Facts → Terms → ℕ → List (Exp × Exp) → Phase → Option Phase
+moved f t n ws b = cond (only (num 0 ∷ t.key ∷ []) ws)
+  (elim (value_at f n t.key ws) [ none ↦ none | some v ↦ elim (value_at f n (num 0) ws) [ none ↦ none | some z ↦
+    cond (is (field f z 0 240) (field f (held n (num 0)) 0 240) && is (field f z 248 8) (field f (held n (num 0)) 248 8))
+      (elim (relock f (field f z 240 8) (field f (held n (num 0)) 240 8) b.lock) [ none ↦ none | some l ↦
+        elim (change f (field f v 0 128) (field f (held n t.key) 0 128) (field f (held 0 t.key) 0 128) t.a0 b.low0) [ none ↦ none | some x ↦
+          elim (change f (field f v 128 128) (field f (held n t.key) 128 128) (field f (held 0 t.key) 128 128) t.a1 b.low1) [ none ↦ none | some y ↦
+            some (record { low0 = x; low1 = y; paid0 = b.paid0; paid1 = b.paid1; lock = l }) ] ] ]) none ] ]) none
+
+abbrev eqv : Bool → Bool → Bool
+eqv x y = cond x y (cond y false true)
+
+abbrev pays : Facts → Terms → List Step → ℕ → SRequest → Phase → Option Phase
+pays f t all i q b = cond (eqb b.lock 0 && accepted all i)
+  (cond ((b.low0 && not b.low1) && (not b.paid0 && (not b.paid1 && sends f q t.token0 t.to t.a0))) (some (record { low0 = b.low0; low1 = b.low1; paid0 = true; paid1 = b.paid1; lock = b.lock }))
+    (cond ((b.low1 && not b.paid1) && (eqv b.low0 b.paid0 && sends f q t.token1 t.to t.a1)) (some (record { low0 = b.low0; low1 = b.low1; paid0 = b.paid0; paid1 = true; lock = b.lock })) none)) none
+  where
+    not : Bool → Bool
+    not x = cond x false true
+
+abbrev phase : Facts → Terms → List Step → List Step → SChain → Option Phase
+phase f t all [] s = cond (eqb s.epoch 0) (moved f t 0 s.stored (record { low0 = false; low1 = false; paid0 = false; paid1 = false; lock = 2 })) none
+phase f t all (worked i n xs ∷ p) s = phase f t all p s
+phase f t all (staged i k xs r l g zs ∷ p) s = none
+phase f t all (test e b ∷ p) s = phase f t all p s
+phase f t all (call i q r ∷ p) s = cond (eqb s.epoch (suc i))
+  (elim (phase f t all p r) [ none ↦ none | some b ↦ elim (pays f t all i q b) [ none ↦ none | some x ↦ moved f t s.epoch s.stored x ] ])
+  (cond (eqb q.kind 250) (phase f t all p s) none)
+
+-- Whether this term is a number of 128 bits, and one of these that all mean the same.
+abbrev pub among : Exp → List Exp → Bool
+among e [] = false
+among e (x ∷ xs) = or (is e x) (among e xs)
+abbrev pub stands_for : Facts → Exp → List Exp → Bool
+stands_for f e xs = fits f 128 e && among (field f e 0 128) xs
+
+-- Whether the facts have compared these two, and this came out.
+abbrev pub compared : Facts → ℕ → List Exp → List Exp → ℕ → Facts → Bool
+compared f o x y v [] = false
+compared f o x y v (p ∷ r) = or ((eqb p.1 v && is p.0 (duo o (left p.0) (right p.0))) && (stands_for f (left p.0) x && stands_for f (right p.0) y)) (compared f o x y v r)
+abbrev inside : Exp → Exp
+inside (uno o e) = e
+inside e = e
+-- Whether they say that it is zero, or that it isn't, or that it is zero or not the other one.
+abbrev pub zero_told : Facts → List Exp → Facts → Bool
+zero_told f x [] = false
+zero_told f x (p ∷ r) = or (eqb p.1 0 && stands_for f p.0 x) (zero_told f x r)
+abbrev some_told : Facts → List Exp → Facts → Bool
+some_told f x [] = false
+some_told f x (p ∷ r) = or ((eqb p.1 0 && is p.0 (uno 21 (inside p.0))) && stands_for f (inside p.0) x) (some_told f x r)
+abbrev either_told : Facts → List Exp → List Exp → Facts → Bool
+either_told f x y [] = false
+either_told f x y (p ∷ r) = let u : Exp = left (inside p.0) in let v : Exp = inside (right (inside p.0)) in
+  or ((eqb p.1 0 && is p.0 (uno 21 (duo 23 (uno 21 (inside u)) (uno 21 (duo 20 (left v) (right v)))))) && (stands_for f (inside u) x && (stands_for f (left v) x && stands_for f (right v) y))) (either_told f x y r)
+
+-- Whether it is one of these, or 0 if these are known to be.
+abbrev pub equals : Facts → Exp → List Exp → Bool
+equals f a x = or (among a x) (is a (num 0) && zero_told f x f)
+
+-- What is due if so much was asked for and so much is there: the lesser.
+abbrev pub Lesser : ℕ → ℕ → ℕ → Type 0
+Lesser asked there a = a ≡ cond (ltb there asked) there asked
+abbrev pub lesser : Facts → List Exp → List Exp → Exp → Bool
+lesser f asked there a = or (equals f a there && compared f 17 asked there 1 f) (equals f a asked && compared f 17 asked there 0 f)
+
+-- The same, but 1 less than all.
+abbrev pub But_one : ℕ → ℕ → ℕ → Type 0
+But_one asked there a = a ≡ cond (ltb asked there) asked (there - 1)
+abbrev one_less : Facts → Exp → List Exp → Bool
+one_less f a x = let z : Exp = bare a in is z (duo 3 (left z) (num 1)) && among (field f (left z) 0 128) x
+abbrev but_one_of : Facts → List Exp → List Exp → Bool → Exp → Bool
+but_one_of f x there same a = or (equals f a x && or (zero_told f x f) (or (or (compared f 20 x there 0 f) (compared f 20 there x 0 f)) (either_told f x there f)))
+  (one_less f a x && (some_told f x f && or same (or (compared f 20 x there 1 f) (compared f 20 there x 1 f))))
+abbrev pub but_one : Facts → List Exp → List Exp → Exp → Bool
+but_one f asked there a = or (compared f 17 asked there 1 f && but_one_of f there there true a) (compared f 17 asked there 0 f && but_one_of f asked there false a)
+
+-- Whether this is no more than what is there, whatever else is due.
+abbrev bounded : Facts → List Exp → List Exp → Exp → Bool
+bounded f asked there a = or (is a (num 0)) (or (among a there) (or (one_less f a there && some_told f there f)
+  (compared f 17 asked there 0 f && or (among a asked) (one_less f a asked && some_told f asked f))))
+
+abbrev pair : Data → Option (Exp × Exp)
+pair (part n a (part m b empty)) = cond (eqb n 32 && eqb m 32) (some (a, b)) none
+pair _ = none
+
+-- What a function that pays is asked: the slot, the tokens, for whom, and how much of each at most.
+pub record Order : Type 0 where
+  pub key : Exp
+  pub token0 : Exp
+  pub token1 : Exp
+  pub to : Exp
+  pub most0 : Exp
+  pub most1 : Exp
+
+abbrev pub Due : Type 0
+Due = Facts → List Exp → List Exp → Exp → Bool
+
+abbrev done : Facts → Terms → Option Phase → Bool
+done f t none = false
+done f t (some b) = eqb b.lock 1 && ((eqv b.low0 b.paid0 && or b.low0 (nought f t.a0)) && (eqv b.low1 b.paid1 && or b.low1 (nought f t.a1)))
+
+-- After which calls to others the second half is still what it was at the start.
+abbrev kept_after : Facts → Terms → List Step → List Step → SChain → List ℕ
+kept_after f t all [] s = 0 ∷ []
+kept_after f t all (worked i n xs ∷ p) s = kept_after f t all p s
+kept_after f t all (staged i k xs r l g zs ∷ p) s = 0 ∷ []
+kept_after f t all (test e b ∷ p) s = kept_after f t all p s
+kept_after f t all (call i q r ∷ p) s = cond (eqb s.epoch (suc i))
+  (elim (phase f t all p r) [ none ↦ 0 ∷ [] | some b ↦ cond (cond b.low1 false (eqb b.lock 0)) (suc i ∷ kept_after f t all p r) (kept_after f t all p r) ])
+  (kept_after f t all p s)
+abbrev highs : Facts → Exp → List ℕ → List Exp
+highs f k [] = []
+highs f k (n ∷ ns) = field f (held n k) 128 128 ∷ highs f k ns
+
+abbrev settles_with : Facts → Order → Due → List Step → SChain → Option (Exp × Exp) → Bool
+settles_with f o due p s none = false
+settles_with f o due p s (some a) = let t : Terms = record { key = o.key; token0 = o.token0; token1 = o.token1; to = o.to; a0 = a.0; a1 = a.1 } in
+  let most0 : List Exp = field f o.most0 0 128 ∷ [] in let most1 : List Exp = field f o.most1 0 128 ∷ [] in
+  let there0 : List Exp = field f (held 0 o.key) 0 128 ∷ [] in let there1 : List Exp = field f (held 0 o.key) 128 128 ∷ [] in
+  let x0 : Exp = field f a.0 0 128 in let x1 : Exp = field f a.1 0 128 in
+  ((fits f 128 a.0 && fits f 128 a.1) && (bounded f most0 there0 x0 && bounded f most1 there1 x1)) &&
+    ((due f most0 there0 x0 && due f most1 (highs f o.key (kept_after f t p p s)) x1) && done f t (phase f t p p s))
+
+abbrev pub settles : Facts → Order → Due → List Step → End → Bool
+settles f o due p (refused d) = true
+settles f o due p (gave d s) = settles_with (told f p) o due p s (pair d)
+
+pub some_from : {A B : Type 0} → (o : Option A) → (k : A → Option B) → (r : B) → elim o [ none ↦ none | some v ↦ k v ] ≡ some r → (v : A) × ((o ≡ some v) × (k v ≡ some r))
+some_from none k r h = absurd (none-not r h)
+some_from (some v) k r h = (v, (refl, h))
+
+abbrev pick : Bool → ℕ → ℕ
+pick b a = cond b a 0
+
+HALF : ℕ
+HALF = 2 ^ 128
+
+taken : (x y u a : ℕ) → x < W → y < W → x % 2 ^ 128 ≡ u → y % 2 ^ 128 ≡ a → a ≤ u → binary 3 x y % 2 ^ 128 ≡ u - a
+unfolding binary
+taken x y u a hx hy p q l = omega (hx, hy, p, q, l)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  pub low-is : (e : Exp) → va (field f e 0 128) ≡ va e % 2 ^ 128
+  low-is e = field-is G fair f kn e 0 128 omega ∙ ap (λ t. t % 2 ^ 128) (native.Nat.div-one (va e))
+  high-is : (e : Exp) → va (field f e 128 128) ≡ va e / 2 ^ 128
+  high-is e = field-is G fair f kn e 128 128 omega ∙ top (va e) (eval-small G fair e)
+    where
+      top : (x : ℕ) → x < W → x / 2 ^ 128 % 2 ^ 128 ≡ x / 2 ^ 128
+      top x h = omega h
+
+  mask-is : (x : Exp) → va (duo 22 MASK x) ≡ va x % 2 ^ 128
+  unfolding binary
+  mask-is x = bit_and_comm (2 ^ 128 - 1) (va x) ∙ bit_and-two-pow-sub-one 128 (va x)
+
+  nought-is : (e : Exp) → nought f e ≡ true → va e ≡ 0
+  nought-is e h = or-is (is e (num 0)) (denied f e) (λ q. ap va (is-is e (num 0) q)) (λ q. denied-is G fair f kn e q) h
+
+  bare-is : (z : Exp) → va z < 2 ^ 128 → va z ≡ va (bare z) % 2 ^ 128
+  bare-is z l = by_case _ (is z (duo 22 MASK (right z)))
+    (λ q. ap va (is-is z (duo 22 MASK (right z)) q) ∙ mask-is (right z) ∙ ap (λ t. va (cond t (right z) z) % 2 ^ 128) (sym q))
+    (λ q. sym (mod-eq_of_lt l) ∙ ap (λ t. va (cond t (right z) z) % 2 ^ 128) (sym q))
+
+  drops-is : (new old first a : Exp) → (u : ℕ) → va new < 2 ^ 128 → va old ≡ u → va first ≡ u → va a % 2 ^ 128 ≤ u → drops f new old first a ≡ true → va new ≡ u - va a % 2 ^ 128
+  drops-is new old first a u l p q b h =
+    let z : Exp = bare new in let v : _ = both_true _ _ h in let w : _ = both_true _ _ (v.1) in
+    let x : va (left z) % 2 ^ 128 ≡ u = sym (low-is (left z)) ∙ or-is (is (field f (left z) 0 128) old) (is (field f (left z) 0 128) first) (λ r. ap va (is-is _ old r) ∙ p) (λ r. ap va (is-is _ first r) ∙ q) (w.0) in
+    let y : va (right z) % 2 ^ 128 ≡ va a % 2 ^ 128 = sym (low-is (right z)) ∙ ap va (is-is _ (field f a 0 128) (w.1)) ∙ low-is a in
+    bare-is new l ∙ ap (λ t. va t % 2 ^ 128) (is-is z (duo 3 (left z) (right z)) (v.0)) ∙ taken (va (left z)) (va (right z)) u (va a % 2 ^ 128) (eval-small G fair (left z)) (eval-small G fair (right z)) x y b
+
+  change-is : (new old first a : Exp) → (was now : Bool) → (u : ℕ) → va new < 2 ^ 128 → va old ≡ u - pick was (va a % 2 ^ 128) → va first ≡ u → va a % 2 ^ 128 ≤ u → change f new old first a was ≡ some now →
+    va new ≡ u - pick now (va a % 2 ^ 128)
+  change-is new old first a was now u l p q b h = by_case _ (or (is new old) (is new (num 0) && nought f old))
+    (λ r. let e : was ≡ now = some-is was now (subst (λ t. cond t (some was) (cond was none (cond (drops f new old first a) (some true) none)) ≡ some now) r h) in
+      or-is (is new old) _ (λ z. ap va (is-is new old z)) (λ z. let v : _ = both_true _ _ z in ap va (is-is new (num 0) (v.0)) ∙ sym (nought-is old (v.1))) r ∙ p ∙ ap (λ t. u - pick t (va a % 2 ^ 128)) e)
+    (λ r. rest was p (subst (λ t. cond t (some was) (cond was none (cond (drops f new old first a) (some true) none)) ≡ some now) r h))
+    where
+      rest : (was : Bool) → va old ≡ u - pick was (va a % 2 ^ 128) → cond was none (cond (drops f new old first a) (some true) none) ≡ some now → va new ≡ u - pick now (va a % 2 ^ 128)
+      rest true p h = absurd (none-not now h)
+      rest false p h = by_case _ (drops f new old first a)
+        (λ r. drops-is new old first a u l (omega p) q b r ∙ ap (λ t. u - pick t (va a % 2 ^ 128)) (some-is true now (subst (λ t. cond t (some true) none ≡ some now) r h)))
+        (λ r. absurd (none-not now (subst (λ t. cond t (some true) none ≡ some now) r h)))
+
+  abbrev Byte : ℕ → ℕ → Type 0
+  Byte n x = (n ≡ 2) ⊎ (x ≡ n)
+
+  relock-is : (new old : Exp) → (was now : ℕ) → Byte was (va old) → relock f new old was ≡ some now → Byte now (va new)
+  relock-is new old was now b h = by_case _ (is new old)
+    (λ r. let e : was ≡ now = some-is was now (subst (λ t. cond t (some was) R ≡ some now) r h) in subst (λ n. Byte n (va new)) e (subst (λ x. Byte was (va x)) (sym (is-is new old r)) b))
+    (λ r. let h : R ≡ some now = subst (λ t. cond t (some was) R ≡ some now) r h in by_case _ (is new (num 0))
+      (λ z. let e : 0 ≡ now = some-is 0 now (subst (λ t. cond t (some 0) Q ≡ some now) z h) in inr (ap va (is-is new (num 0) z) ∙ e))
+      (λ z. let h : Q ≡ some now = subst (λ t. cond t (some 0) Q ≡ some now) z h in by_case _ (is new (num 1))
+        (λ y. let e : 1 ≡ now = some-is 1 now (subst (λ t. cond t (some 1) none ≡ some now) y h) in inr (ap va (is-is new (num 1) y) ∙ e))
+        (λ y. absurd (none-not now (subst (λ t. cond t (some 1) none ≡ some now) y h)))))
+    where
+      Q : Option ℕ
+      Q = cond (is new (num 1)) (some 1) none
+      R : Option ℕ
+      R = cond (is new (num 0)) (some 0) Q
+
+bit-one : (b : Bool) → bit b ≡ 1 → b ≡ true
+bit-one true h = refl
+bit-one false h = absurd (grind_qf h)
+bit-zero : (b : Bool) → bit b ≡ 0 → b ≡ false
+bit-zero true h = absurd (grind_qf h)
+bit-zero false h = refl
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  -- That all of these are this number.
+  abbrev pub All : List Exp → ℕ → Type 0
+  All [] n = Unit
+  All (x ∷ xs) n = (eval G x ≡ n) × All xs n
+
+  among-is : (e : Exp) → (xs : List Exp) → (n : ℕ) → All xs n → among e xs ≡ true → eval G e ≡ n
+  among-is e [] n k h = absurd (grind_qf h)
+  among-is e (x ∷ xs) n k h = or-is (is e x) (among e xs) (λ q. ap (eval G) (is-is e x q) ∙ k.0) (λ q. among-is e xs n (k.1) q) h
+
+  pub stands-is : (e : Exp) → (xs : List Exp) → (n : ℕ) → All xs n → stands_for f e xs ≡ true → eval G e ≡ n
+  stands-is e xs n k h = let u : _ = both_true _ _ h in sym (mod-eq_of_lt (fits-is G fair f kn 128 e (u.0))) ∙ sym (low-is G fair f kn e) ∙ among-is (field f e 0 128) xs n k (u.1)
+
+  pub compared-is : (o : ℕ) → (x y : List Exp) → (a b v : ℕ) → All x a → All y b → (r : Facts) → Known G r → compared f o x y v r ≡ true → binary o a b ≡ v % W
+  compared-is o x y a b v ha hb [] k h = absurd (grind_qf h)
+  compared-is o x y a b v ha hb (p ∷ r) k h = or-is _ (compared f o x y v r)
+    (λ q. let u : _ = both_true _ _ q in let w : _ = both_true _ _ (u.0) in let z : _ = both_true _ _ (u.1) in
+      (λ i. binary o (sym (stands-is (left p.0) x a ha (z.0)) i) (sym (stands-is (right p.0) y b hb (z.1)) i)) ∙ sym (ap (eval G) (is-is p.0 (duo o (left p.0) (right p.0)) (w.1))) ∙ k.0 ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 v).0 (w.0)))
+    (compared-is o x y a b v ha hb r (k.1)) h
+
+  more-is : (x y : List Exp) → (a b : ℕ) → All x a → All y b → compared f 17 x y 1 f ≡ true → ltb b a ≡ true
+  unfolding binary
+  more-is x y a b ha hb h = bit-one _ (compared-is 17 x y a b 1 ha hb f kn h)
+  no_more-is : (x y : List Exp) → (a b : ℕ) → All x a → All y b → compared f 17 x y 0 f ≡ true → ltb b a ≡ false
+  unfolding binary
+  no_more-is x y a b ha hb h = bit-zero _ (compared-is 17 x y a b 0 ha hb f kn h)
+  equal-is : (x y : List Exp) → (a b : ℕ) → All x a → All y b → compared f 20 x y 1 f ≡ true → a ≡ b
+  unfolding binary
+  equal-is x y a b ha hb h = (eqb-eq-true_iff a b).0 (bit-one _ (compared-is 20 x y a b 1 ha hb f kn h))
+  unequal-is : (x y : List Exp) → (a b : ℕ) → All x a → All y b → compared f 20 x y 0 f ≡ true → a ≡ b → ⊥
+  unfolding binary
+  unequal-is x y a b ha hb h = (eqb-eq-false_iff a b).0 (bit-zero _ (compared-is 20 x y a b 0 ha hb f kn h))
+
+  zero_told-is : (x : List Exp) → (a : ℕ) → All x a → (r : Facts) → Known G r → zero_told f x r ≡ true → a ≡ 0
+  zero_told-is x a ha [] k h = absurd (grind_qf h)
+  zero_told-is x a ha (p ∷ r) k h = or-is _ (zero_told f x r)
+    (λ q. let u : _ = both_true _ _ q in sym (stands-is p.0 x a ha (u.1)) ∙ k.0 ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (u.0))) (zero_told-is x a ha r (k.1)) h
+
+  not-zero : (x : ℕ) → unary 21 x ≡ 0 → x ≡ 0 → ⊥
+  unfolding unary
+  not-zero x h = (eqb-eq-false_iff x 0).0 (bit-zero _ h)
+
+  some_told-is : (x : List Exp) → (a : ℕ) → All x a → (r : Facts) → Known G r → some_told f x r ≡ true → a ≡ 0 → ⊥
+  some_told-is x a ha [] k h = absurd (grind_qf h)
+  some_told-is x a ha (p ∷ r) k h = or-is _ (some_told f x r)
+    (λ q. let u : _ = both_true _ _ q in let w : _ = both_true _ _ (u.0) in
+      λ z. not-zero (eval G (inside p.0)) (sym (ap (eval G) (is-is p.0 (uno 21 (inside p.0)) (w.1))) ∙ k.0 ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (w.0))) (stands-is (inside p.0) x a ha (u.1) ∙ z))
+    (some_told-is x a ha r (k.1)) h
+
+  either-zero : (a b : ℕ) → unary 21 (binary 23 (unary 21 a) (unary 21 (binary 20 a b))) ≡ 0 → (a ≡ 0) ⊎ (a ≡ b → ⊥)
+  unfolding binary unary
+  either-zero a b h = by_case _ (eqb a 0) (λ q. inl ((eqb-eq-true_iff a 0).0 q)) (λ q. inr (λ e. bad (eqb a 0) (eqb a b) q ((eqb-eq-true_iff a b).1 e) h))
+    where
+      bad : (s t : Bool) → s ≡ false → t ≡ true → bit (eqb (bit_or (bit s) (bit (eqb (bit t) 0))) 0) ≡ 0 → ⊥
+      bad s t p q h = grind
+
+  either_told-is : (x y : List Exp) → (a b : ℕ) → All x a → All y b → (r : Facts) → Known G r → either_told f x y r ≡ true → (a ≡ 0) ⊎ (a ≡ b → ⊥)
+  either_told-is x y a b ha hb [] k h = absurd (grind_qf h)
+  either_told-is x y a b ha hb (p ∷ r) k h = or-is _ (either_told f x y r)
+    (λ q. let U : Exp = inside (left (inside p.0)) in let V : Exp = inside (right (inside p.0)) in
+      let u : _ = both_true _ _ q in let w : _ = both_true _ _ (u.0) in let z : _ = both_true _ _ (u.1) in let s : _ = both_true _ _ (z.1) in
+      let whole : unary 21 (binary 23 (unary 21 (eval G U)) (unary 21 (binary 20 (eval G (left V)) (eval G (right V))))) ≡ 0 =
+        sym (ap (eval G) (is-is p.0 (uno 21 (duo 23 (uno 21 U) (uno 21 (duo 20 (left V) (right V))))) (w.1))) ∙ k.0 ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (w.0)) in
+      either-zero a b ((λ i. unary 21 (binary 23 (unary 21 (sym (stands-is U x a ha (z.0)) i)) (unary 21 (binary 20 (sym (stands-is (left V) x a ha (s.0)) i) (sym (stands-is (right V) y b hb (s.1)) i))))) ∙ whole))
+    (either_told-is x y a b ha hb r (k.1)) h
+
+  pub equals-is : (a : Exp) → (x : List Exp) → (n : ℕ) → All x n → equals f a x ≡ true → eval G a ≡ n
+  equals-is a x n k h = or-is (among a x) _ (λ r. among-is a x n k r) (λ r. let v : _ = both_true _ _ r in ap (eval G) (is-is a (num 0) (v.0)) ∙ sym (zero_told-is x n k f kn (v.1))) h
+
+  one_less-is : (a : Exp) → (x : List Exp) → (n : ℕ) → All x n → eval G a < 2 ^ 128 → one_less f a x ≡ true → (n ≡ 0 → ⊥) → eval G a ≡ n - 1
+  one_less-is a x n k l h nz =
+    let z : Exp = bare a in let u : _ = both_true _ _ h in
+    let y : eval G (left z) % 2 ^ 128 ≡ n = sym (low-is G fair f kn (left z)) ∙ among-is (field f (left z) 0 128) x n k (u.1) in
+    bare-is G fair f kn a l ∙ ap (λ t. eval G t % 2 ^ 128) (is-is z (duo 3 (left z) (num 1)) (u.0)) ∙ taken (eval G (left z)) 1 n 1 (eval-small G fair (left z)) omega y refl (omega nz)
+
+  zero_or_no : (x there : List Exp) → (n m : ℕ) → All x n → All there m → or (zero_told f x f) (or (or (compared f 20 x there 0 f) (compared f 20 there x 0 f)) (either_told f x there f)) ≡ true → (n ≡ 0) ⊎ (n ≡ m → ⊥)
+  zero_or_no x there n m hn hm h = or-is (zero_told f x f) _ (λ q. inl (zero_told-is x n hn f kn q)) (λ q. or-is (or (compared f 20 x there 0 f) (compared f 20 there x 0 f)) (either_told f x there f)
+    (λ r. inr (or-is (compared f 20 x there 0 f) (compared f 20 there x 0 f) (λ s. unequal-is x there n m hn hm s) (λ s e. unequal-is there x m n hm hn s (sym e)) r))
+    (λ r. either_told-is x there n m hn hm f kn r) q) h
+
+  but_one_of-is : (x there : List Exp) → (n m : ℕ) → All x n → All there m → (same : Bool) → (same ≡ true → n ≡ m) → (a : Exp) → eval G a < 2 ^ 128 → but_one_of f x there same a ≡ true →
+    ((eval G a ≡ n) × ((n ≡ 0) ⊎ (n ≡ m → ⊥))) ⊎ ((eval G a ≡ n - 1) × ((n ≡ 0 → ⊥) × (n ≡ m)))
+  but_one_of-is x there n m hn hm same e a l h = or-is _ _
+    (λ q. let u : _ = both_true _ _ q in inl (equals-is a x n hn (u.0), zero_or_no x there n m hn hm (u.1)))
+    (λ q. let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.1) in let nz : n ≡ 0 → ⊥ = some_told-is x n hn f kn (v.0) in
+      inr (one_less-is a x n hn l (u.0) nz, (nz, or-is same _ e (λ r. or-is (compared f 20 x there 1 f) (compared f 20 there x 1 f) (λ s. equal-is x there n m hn hm s) (λ s. sym (equal-is there x m n hm hn s)) r) (v.1)))) h
+
+  pub but_one-is : (asked there : List Exp) → (q m : ℕ) → All asked q → All there m → (a : Exp) → eval G a < 2 ^ 128 → but_one f asked there a ≡ true → But_one q m (eval G a)
+  but_one-is asked there q m hq hm a l h = or-is _ _
+    (λ r. let u : _ = both_true _ _ r in let gt : m < q = (ltb-eq-true_iff m q).0 (more-is asked there q m hq hm (u.0)) in
+      above gt (but_one_of-is there there m m hm hm true (λ z. refl) a l (u.1)) ∙ sym (ap (λ t. cond t q (m - 1)) ((ltb-eq-false_iff q m).1 (omega gt))))
+    (λ r. let u : _ = both_true _ _ r in let le : q ≤ m = (ltb-eq-false_iff m q).0 (no_more-is asked there q m hq hm (u.0)) in
+      by_case _ (ltb q m) (λ z. below z (but_one_of-is asked there q m hq hm false (λ z. absurd (grind_qf z)) a l (u.1)) ∙ sym (ap (λ t. cond t q (m - 1)) z))
+        (λ z. level (omega (le, (ltb-eq-false_iff q m).0 z)) (but_one_of-is asked there q m hq hm false (λ z. absurd (grind_qf z)) a l (u.1)) ∙ sym (ap (λ t. cond t q (m - 1)) z))) h
+    where
+      A : ℕ
+      A = eval G a
+      above : m < q → ((A ≡ m) × ((m ≡ 0) ⊎ (m ≡ m → ⊥))) ⊎ ((A ≡ m - 1) × ((m ≡ 0 → ⊥) × (m ≡ m))) → A ≡ m - 1
+      above g (inl (e, inl z)) = omega (e, z)
+      above g (inl (e, inr z)) = absurd (z refl)
+      above g (inr e) = e.0
+      below : ltb q m ≡ true → ((A ≡ q) × ((q ≡ 0) ⊎ (q ≡ m → ⊥))) ⊎ ((A ≡ q - 1) × ((q ≡ 0 → ⊥) × (q ≡ m))) → A ≡ q
+      below g (inl e) = e.0
+      below g (inr e) = absurd (omega ((ltb-eq-true_iff q m).0 g, e.1.1))
+      level : q ≡ m → ((A ≡ q) × ((q ≡ 0) ⊎ (q ≡ m → ⊥))) ⊎ ((A ≡ q - 1) × ((q ≡ 0 → ⊥) × (q ≡ m))) → A ≡ m - 1
+      level g (inl (e, inl z)) = omega (e, z, g)
+      level g (inl (e, inr z)) = absurd (z g)
+      level g (inr e) = omega (e.0, g)
+
+  pub lesser-is : (asked there : List Exp) → (q m : ℕ) → All asked q → All there m → (a : Exp) → eval G a < 2 ^ 128 → lesser f asked there a ≡ true → Lesser q m (eval G a)
+  lesser-is asked there q m hq hm a l h = or-is _ _
+    (λ r. let u : _ = both_true _ _ r in equals-is a there m hm (u.0) ∙ sym (ap (λ t. cond t m q) (more-is asked there q m hq hm (u.1))))
+    (λ r. let u : _ = both_true _ _ r in equals-is a asked q hq (u.0) ∙ sym (ap (λ t. cond t m q) (no_more-is asked there q m hq hm (u.1)))) h
+
+  bounded-is : (asked there : List Exp) → (q m : ℕ) → All asked q → All there m → (a : Exp) → eval G a < 2 ^ 128 → bounded f asked there a ≡ true → eval G a ≤ m
+  bounded-is asked there q m hq hm a l h = or-is (is a (num 0)) _ (λ r. let e : eval G a ≡ 0 = ap (eval G) (is-is a (num 0) r) in omega e)
+    (or-is (among a there) _ (λ r. let e : eval G a ≡ m = among-is a there m hm r in omega e)
+      (or-is (one_less f a there && some_told f there f) _
+        (λ r. let u : _ = both_true _ _ r in let e : eval G a ≡ m - 1 = one_less-is a there m hm l (u.0) (some_told-is there m hm f kn (u.1)) in omega e)
+        (λ r. let u : _ = both_true _ _ r in let le : q ≤ m = (ltb-eq-false_iff m q).0 (no_more-is asked there q m hq hm (u.0)) in
+          or-is (among a asked) _ (λ s. let e : eval G a ≡ q = among-is a asked q hq s in omega (e, le))
+            (λ s. let v : _ = both_true _ _ s in let e : eval G a ≡ q - 1 = one_less-is a asked q hq l (v.0) (some_told-is asked q hq f kn (v.1)) in omega (e, le)) (u.1)))) h
+
+-- What a word of two halves is, and its halves.
+halves : (x h l : ℕ) → x < W → x / 2 ^ 128 ≡ h → x % 2 ^ 128 ≡ l → x ≡ h * 2 ^ 128 + l
+halves x h l b p q = omega (p, q)
+half-of : (x h l a b : ℕ) → x < W → h ≡ x / 2 ^ 128 - a → l ≡ x % 2 ^ 128 - b → ((h * 2 ^ 128 + l) / 2 ^ 128 ≡ h) × ((h * 2 ^ 128 + l) % 2 ^ 128 ≡ l)
+half-of x h l a b s p q = (omega (s, p, q), omega (s, p, q))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (t : Terms) (all : List Step) (whole : Went G all) (alone : Left_alone G.outside)
+  (some_key : eval G t.key ≡ 0 → ⊥) (priced : G.first.storage 0 % 2 ^ 160 ≡ 0 → ⊥)
+  (few0 : eval G t.a0 % 2 ^ 128 ≤ G.first.storage (eval G t.key) % 2 ^ 128) (few1 : eval G t.a1 % 2 ^ 128 ≤ G.first.storage (eval G t.key) / 2 ^ 128) where
+  abbrev s0 : ℕ → ℕ
+  s0 = G.first.storage
+  abbrev K : ℕ
+  K = eval G t.key
+  abbrev A0 : ℕ
+  A0 = eval G t.a0 % 2 ^ 128
+  abbrev A1 : ℕ
+  A1 = eval G t.a1 % 2 ^ 128
+
+  -- What is in the storage once a run came so far, and how it came there.
+  abbrev Holds : Phase → (ℕ → ℕ) → Type 0
+  Holds b h = ((x : ℕ) → (x ≡ 0 → ⊥) → h x ≡ less K (pick b.low0 A0) (pick b.low1 A1) s0 x) ×
+    ((h 0 % 2 ^ 240 ≡ s0 0 % 2 ^ 240) × ((h 0 / 2 ^ 248 ≡ s0 0 / 2 ^ 248) × ((b.lock ≡ 2) ⊎ (h 0 / 2 ^ 240 % 2 ^ 8 ≡ b.lock))))
+
+  at-key : (b : Phase) → (h : ℕ → ℕ) → Holds b h → (h K / 2 ^ 128 ≡ s0 K / 2 ^ 128 - pick b.low1 A1) × (h K % 2 ^ 128 ≡ s0 K % 2 ^ 128 - pick b.low0 A0)
+  at-key b h r = let e : h K ≡ (s0 K / 2 ^ 128 - pick b.low1 A1) * 2 ^ 128 + (s0 K % 2 ^ 128 - pick b.low0 A0) = r.0 K some_key ∙ ap (λ c. cond c X (s0 K)) ((eqb-eq-true_iff K K).1 refl) in
+    let u : _ = half-of (s0 K) (s0 K / 2 ^ 128 - pick b.low1 A1) (s0 K % 2 ^ 128 - pick b.low0 A0) (pick b.low1 A1) (pick b.low0 A0) (fair.storage 0 K) refl refl in
+    (ap (λ z. z / 2 ^ 128) e ∙ u.0, ap (λ z. z % 2 ^ 128) e ∙ u.1)
+    where
+      X : ℕ
+      X = (s0 K / 2 ^ 128 - pick b.low1 A1) * 2 ^ 128 + (s0 K % 2 ^ 128 - pick b.low0 A0)
+
+  moved-is : (n : ℕ) → (ws : List (Exp × Exp)) → (b now : Phase) → moved f t n ws b ≡ some now → Holds b (chain_at G n).storage → Holds now (written G (chain_at G n).storage ws)
+  moved-is n ws b now h r =
+    let g : _ = lifter.Places.passes (only (num 0 ∷ t.key ∷ []) ws) _ now h in
+    let v : _ = some_from (value_at f n t.key ws) _ now (g.1) in let z : _ = some_from (value_at f n (num 0) ws) _ now (v.1.1) in
+    let k : _ = lifter.Places.passes (is (field f z.0 0 240) (field f (held n (num 0)) 0 240) && is (field f z.0 248 8) (field f (held n (num 0)) 248 8)) _ now (z.1.1) in
+    let l : _ = some_from (relock f (field f z.0 240 8) (field f (held n (num 0)) 240 8) b.lock) _ now (k.1) in
+    let x : _ = some_from (change f (field f v.0 0 128) (field f (held n t.key) 0 128) (field f (held 0 t.key) 0 128) t.a0 b.low0) _ now (l.1.1) in
+    let y : _ = some_from (change f (field f v.0 128 128) (field f (held n t.key) 128 128) (field f (held 0 t.key) 128 128) t.a1 b.low1) _ now (x.1.1) in
+    subst (λ q. Holds q new) (some-is _ now (y.1.1)) (go v.0 z.0 l.0 x.0 y.0 (g.0) (v.1.0) (z.1.0) (k.0) (l.1.0) (x.1.0) (y.1.0))
+    where
+      base : ℕ → ℕ
+      base = (chain_at G n).storage
+      new : ℕ → ℕ
+      new = written G base ws
+      go : (v z : Exp) → (l : ℕ) → (x y : Bool) → only (num 0 ∷ t.key ∷ []) ws ≡ true → value_at f n t.key ws ≡ some v → value_at f n (num 0) ws ≡ some z →
+        (is (field f z 0 240) (field f (held n (num 0)) 0 240) && is (field f z 248 8) (field f (held n (num 0)) 248 8)) ≡ true →
+        relock f (field f z 240 8) (field f (held n (num 0)) 240 8) b.lock ≡ some l →
+        change f (field f v 0 128) (field f (held n t.key) 0 128) (field f (held 0 t.key) 0 128) t.a0 b.low0 ≡ some x →
+        change f (field f v 128 128) (field f (held n t.key) 128 128) (field f (held 0 t.key) 128 128) t.a1 b.low1 ≡ some y →
+        Holds (record { low0 = x; low1 = y; paid0 = b.paid0; paid1 = b.paid1; lock = l }) new
+      go v z l x y o hv hz k hl hx hy = (others, (same 0 240 omega (u.0) ∙ r.1.0, (same_top (u.1) ∙ r.1.1.0, byte)))
+        where
+          u : (is (field f z 0 240) (field f (held n (num 0)) 0 240) ≡ true) × (is (field f z 248 8) (field f (held n (num 0)) 248 8) ≡ true)
+          u = both_true _ _ k
+          at_key : new K ≡ eval G v
+          at_key = value-is G fair f kn n t.key ws v hv
+          at_zero : new 0 ≡ eval G z
+          at_zero = value-is G fair f kn n (num 0) ws z hz
+          bits : (e : Exp) → (i j : ℕ) → i + j ≤ 256 → eval G (field f e i j) ≡ eval G e / 2 ^ i % 2 ^ j
+          bits e i j q = field-is G fair f kn e i j q
+          same_bits : (i j : ℕ) → i + j ≤ 256 → is (field f z i j) (field f (held n (num 0)) i j) ≡ true → new 0 / 2 ^ i % 2 ^ j ≡ base 0 / 2 ^ i % 2 ^ j
+          same_bits i j q h = ap (λ w. w / 2 ^ i % 2 ^ j) at_zero ∙ sym (bits z i j q) ∙ ap (eval G) (is-is (field f z i j) (field f (held n (num 0)) i j) h) ∙ bits (held n (num 0)) i j q
+          same : (i j : ℕ) → j ≤ 256 → is (field f z 0 j) (field f (held n (num 0)) 0 j) ≡ true → new 0 % 2 ^ j ≡ base 0 % 2 ^ j
+          same i j q h = ap (λ w. w % 2 ^ j) (sym (native.Nat.div-one (new 0))) ∙ same_bits 0 j (omega q) h ∙ ap (λ w. w % 2 ^ j) (native.Nat.div-one (base 0))
+          top : (w : ℕ) → w < W → w / 2 ^ 248 % 2 ^ 8 ≡ w / 2 ^ 248
+          top w q = omega q
+          same_top : is (field f z 248 8) (field f (held n (num 0)) 248 8) ≡ true → new 0 / 2 ^ 248 ≡ base 0 / 2 ^ 248
+          same_top h = sym (top (new 0) (subst (λ w. w < W) (sym at_zero) (eval-small G fair z))) ∙ same_bits 248 8 omega h ∙ top (base 0) (fair.storage n 0)
+          byte : (l ≡ 2) ⊎ (new 0 / 2 ^ 240 % 2 ^ 8 ≡ l)
+          byte = subst (λ w. (l ≡ 2) ⊎ (w ≡ l)) (bits z 240 8 omega ∙ ap (λ w. w / 2 ^ 240 % 2 ^ 8) (sym at_zero))
+            (relock-is G fair f kn (field f z 240 8) (field f (held n (num 0)) 240 8) b.lock l (subst (λ w. (b.lock ≡ 2) ⊎ (w ≡ b.lock)) (sym (bits (held n (num 0)) 240 8 omega)) (r.1.1.1)) hl)
+          old : (base K / 2 ^ 128 ≡ s0 K / 2 ^ 128 - pick b.low1 A1) × (base K % 2 ^ 128 ≡ s0 K % 2 ^ 128 - pick b.low0 A0)
+          old = at-key b base r
+          small : (e : Exp) → eval G e % 2 ^ 128 < 2 ^ 128
+          small e = mod-lt (eval G e) omega
+          tall : (e : Exp) → eval G e / 2 ^ 128 < 2 ^ 128
+          tall e = let l : eval G e < W = eval-small G fair e in omega l
+          low : eval G v % 2 ^ 128 ≡ s0 K % 2 ^ 128 - pick x A0
+          low = sym (low-is G fair f kn v) ∙ change-is G fair f kn (field f v 0 128) (field f (held n t.key) 0 128) (field f (held 0 t.key) 0 128) t.a0 b.low0 x (s0 K % 2 ^ 128)
+            (subst (λ w. w < 2 ^ 128) (sym (low-is G fair f kn v)) (small v)) (low-is G fair f kn (held n t.key) ∙ old.1) (low-is G fair f kn (held 0 t.key)) few0 hx
+          high : eval G v / 2 ^ 128 ≡ s0 K / 2 ^ 128 - pick y A1
+          high = sym (high-is G fair f kn v) ∙ change-is G fair f kn (field f v 128 128) (field f (held n t.key) 128 128) (field f (held 0 t.key) 128 128) t.a1 b.low1 y (s0 K / 2 ^ 128)
+            (subst (λ w. w < 2 ^ 128) (sym (high-is G fair f kn v)) (tall v)) (high-is G fair f kn (held n t.key) ∙ old.0) (high-is G fair f kn (held 0 t.key)) few1 hy
+          others : (i : ℕ) → (i ≡ 0 → ⊥) → new i ≡ less K (pick x A0) (pick y A1) s0 i
+          others i nz = by_case _ (eqb i K)
+            (λ q. let e : i ≡ K = (eqb-eq-true_iff i K).0 q in
+              ap new e ∙ at_key ∙ halves (eval G v) (s0 K / 2 ^ 128 - pick y A1) (s0 K % 2 ^ 128 - pick x A0) (eval-small G fair v) high low ∙ sym (ap (λ c. cond c ((s0 K / 2 ^ 128 - pick y A1) * 2 ^ 128 + (s0 K % 2 ^ 128 - pick x A0)) (s0 i)) q))
+            (λ q. only-is G (num 0 ∷ t.key ∷ []) base ws o i (nz, ((eqb-eq-false_iff i K).0 q, tt)) ∙ r.0 i nz
+              ∙ ap (λ c. cond c ((s0 K / 2 ^ 128 - pick b.low1 A1) * 2 ^ 128 + (s0 K % 2 ^ 128 - pick b.low0 A0)) (s0 i)) q ∙ sym (ap (λ c. cond c ((s0 K / 2 ^ 128 - pick y A1) * 2 ^ 128 + (s0 K % 2 ^ 128 - pick x A0)) (s0 i)) q))
+
+  abbrev O : Outside Rest
+  O = G.outside
+  abbrev T0 : ℕ
+  T0 = eval G t.token0
+  abbrev T1 : ℕ
+  T1 = eval G t.token1
+  abbrev TO : ℕ
+  TO = eval G t.to
+
+  abbrev First : Bool → Chain Rest → Type 0
+  First true v = Paid O T0 TO A0 (with_open 0 (less K A0 0 s0)) G.first v
+  First false v = v ≡ G.first
+  abbrev Second : Bool → Bool → Chain Rest → Chain Rest → Type 0
+  Second first true u v = Paid O T1 TO A1 (with_open 0 (less K (pick first A0) A1 s0)) u v
+  Second first false u v = v ≡ u
+  -- Which payments were made on the way to this chain.
+  abbrev Way : Phase → Chain Rest → Type 0
+  Way b h = (u : Chain Rest) × ((v : Chain Rest) × ((First b.paid0 u × Second b.paid0 b.paid1 u v) × (h.rest ≡ v.rest)))
+
+  -- The whole storage, once the byte of the lock is known.
+  holds-open : (b : Phase) → (h : ℕ → ℕ) → Holds b h → (n : ℕ) → h 0 / 2 ^ 240 % 2 ^ 8 ≡ n → (x : ℕ) → h x ≡ with_open n (less K (pick b.low0 A0) (pick b.low1 A1) s0) x
+  holds-open b h r n q x = by_case _ (eqb x 0)
+    (λ z. ap h ((eqb-eq-true_iff x 0).0 z) ∙ parts (h 0) (s0 0) n (r.1.0) (r.1.1.0) q ∙ sym (ap (λ w. w % 2 ^ 240 + (n * 2 ^ 240 + w / 2 ^ 248 * 2 ^ 248)) at_zero)
+      ∙ sym (ap (λ c. cond c (less K (pick b.low0 A0) (pick b.low1 A1) s0 0 % 2 ^ 240 + (n * 2 ^ 240 + less K (pick b.low0 A0) (pick b.low1 A1) s0 0 / 2 ^ 248 * 2 ^ 248)) (less K (pick b.low0 A0) (pick b.low1 A1) s0 x)) z))
+    (λ z. r.0 x ((eqb-eq-false_iff x 0).0 z)
+      ∙ sym (ap (λ c. cond c (less K (pick b.low0 A0) (pick b.low1 A1) s0 0 % 2 ^ 240 + (n * 2 ^ 240 + less K (pick b.low0 A0) (pick b.low1 A1) s0 0 / 2 ^ 248 * 2 ^ 248)) (less K (pick b.low0 A0) (pick b.low1 A1) s0 x)) z))
+    where
+      at_zero : less K (pick b.low0 A0) (pick b.low1 A1) s0 0 ≡ s0 0
+      at_zero = ap (λ c. cond c ((s0 K / 2 ^ 128 - pick b.low1 A1) * 2 ^ 128 + (s0 K % 2 ^ 128 - pick b.low0 A0)) (s0 0)) ((eqb-eq-false_iff 0 K).1 (λ e. some_key (sym e)))
+      parts : (a s n : ℕ) → a % 2 ^ 240 ≡ s % 2 ^ 240 → a / 2 ^ 248 ≡ s / 2 ^ 248 → a / 2 ^ 240 % 2 ^ 8 ≡ n → a ≡ s % 2 ^ 240 + (n * 2 ^ 240 + s / 2 ^ 248 * 2 ^ 248)
+      parts a s n p q r = omega (p, q, r)
+
+  -- After a call the pool's storage is what it was, as it was shut.
+  same-after : (b : Phase) → (h : Chain Rest) → (r : Request) → Holds b h.storage → b.lock ≡ 0 → Holds b (O.calls r h).chain.storage
+  same-after b h r s l = (λ x nz. same x ∙ s.0 x nz, (ap (λ w. w % 2 ^ 240) (same 0) ∙ s.1.0, (ap (λ w. w / 2 ^ 248) (same 0) ∙ s.1.1.0, inr (ap (λ w. w / 2 ^ 240 % 2 ^ 8) (same 0) ∙ closed (s.1.1.1)))))
+    where
+      closed : ((b.lock ≡ 2) ⊎ (h.storage 0 / 2 ^ 240 % 2 ^ 8 ≡ b.lock)) → h.storage 0 / 2 ^ 240 % 2 ^ 8 ≡ b.lock
+      closed (inl e) = absurd (omega (e, l))
+      closed (inr e) = e
+      price_same : (a s : ℕ) → a % 2 ^ 240 ≡ s % 2 ^ 240 → a % 2 ^ 160 ≡ s % 2 ^ 160
+      price_same a s e = omega e
+      same : (x : ℕ) → (O.calls r h).chain.storage x ≡ h.storage x
+      same = alone r h (closed (s.1.1.1) ∙ l, λ e. priced (sym (price_same (h.storage 0) (s0 0) (s.1.0)) ∙ e))
+
+  not-is : (x : Bool) → cond x false true ≡ true → x ≡ false
+  not-is true h = absurd (grind_qf h)
+  not-is false h = refl
+  eqv-is : (x y : Bool) → eqv x y ≡ true → x ≡ y
+  eqv-is true true h = refl
+  eqv-is false false h = refl
+  eqv-is true false h = absurd (grind_qf h)
+  eqv-is false true h = absurd (grind_qf h)
+
+  pays-is : (i : ℕ) → (q : SRequest) → (r : SChain) → (b now : Phase) → pays f t all i q b ≡ some now → G.answers i ≡ O.calls (request_of G q) (chain_of G r) →
+    Holds b (chain_of G r).storage → Way b (chain_of G r) → eval G t.a0 ≡ A0 → eval G t.a1 ≡ A1 → Holds now (G.answers i).chain.storage × Way now (G.answers i).chain
+  pays-is i q r b now h k s w e0 e1 =
+    let g : _ = lifter.Places.passes (eqb b.lock 0 && accepted all i) _ now h in let l : _ = both_true _ _ (g.0) in
+    let shut : b.lock ≡ 0 = (eqb-eq-true_iff b.lock 0).0 (l.0) in
+    let ok : Accepted (O.calls (request_of G q) H) = subst Accepted k (accepted-is G fair f kn all whole i (l.1)) in
+    by_case _ C0
+      (λ c. subst (λ z. Holds z (G.answers i).chain.storage × Way z (G.answers i).chain) (some-is N0 now (subst (λ z. cond z (some N0) R ≡ some now) c (g.1)))
+        (subst (λ a. Holds b a.chain.storage) (sym k) (same-after b H (request_of G q) s shut), pay_first c shut ok))
+      (λ c. let g1 : R ≡ some now = subst (λ z. cond z (some N0) R ≡ some now) c (g.1) in by_case _ C1
+        (λ d. subst (λ z. Holds z (G.answers i).chain.storage × Way z (G.answers i).chain) (some-is N1 now (subst (λ z. cond z (some N1) none ≡ some now) d g1))
+          (subst (λ a. Holds b a.chain.storage) (sym k) (same-after b H (request_of G q) s shut), pay_second d shut ok))
+        (λ d. absurd (none-not now (subst (λ z. cond z (some N1) none ≡ some now) d g1))))
+    where
+      H : Chain Rest
+      H = chain_of G r
+      N0 : Phase
+      N0 = record { low0 = b.low0; low1 = b.low1; paid0 = true; paid1 = b.paid1; lock = b.lock }
+      N1 : Phase
+      N1 = record { low0 = b.low0; low1 = b.low1; paid0 = b.paid0; paid1 = true; lock = b.lock }
+      C0 : Bool
+      C0 = (b.low0 && cond b.low1 false true) && (cond b.paid0 false true && (cond b.paid1 false true && sends f q t.token0 t.to t.a0))
+      C1 : Bool
+      C1 = (b.low1 && cond b.paid1 false true) && (eqv b.low0 b.paid0 && sends f q t.token1 t.to t.a1)
+      R : Option Phase
+      R = cond C1 (some N1) none
+      byte_zero : b.lock ≡ 0 → H.storage 0 / 2 ^ 240 % 2 ^ 8 ≡ 0
+      byte_zero l = go (s.1.1.1)
+        where
+          go : ((b.lock ≡ 2) ⊎ (H.storage 0 / 2 ^ 240 % 2 ^ 8 ≡ b.lock)) → H.storage 0 / 2 ^ 240 % 2 ^ 8 ≡ 0
+          go (inl e) = absurd (omega (e, l))
+          go (inr e) = e ∙ l
+      pay_first : C0 ≡ true → b.lock ≡ 0 → Accepted (O.calls (request_of G q) H) → Way N0 (G.answers i).chain
+      pay_first c l ok =
+        let u : _ = both_true _ _ c in let u0 : _ = both_true _ _ (u.0) in let u1 : _ = both_true _ _ (u.1) in let u2 : _ = both_true _ _ (u1.1) in
+        let p0 : b.paid0 ≡ false = not-is b.paid0 (u1.0) in let p1 : b.paid1 ≡ false = not-is b.paid1 (u2.0) in
+        let from : H.rest ≡ G.first.rest = w.1.1.1 ∙ ap (λ z. z.rest) (subst (λ z. Second b.paid0 z w.0 w.1.0) p1 (w.1.1.0.1) ∙ subst (λ z. First z w.0) p0 (w.1.1.0.0)) in
+        let done : Paid O T0 TO A0 (with_open 0 (less K A0 0 s0)) G.first (G.answers i).chain =
+          (request_of G q, (H, ((from, λ x. subst (λ z. H.storage x ≡ with_open 0 (less K (pick z A0) 0 s0) x) (u0.0)
+              (subst (λ z. H.storage x ≡ with_open 0 (less K (pick b.low0 A0) (pick z A1) s0) x) (not-is b.low1 (u0.1)) (holds-open b H.storage s 0 (byte_zero l) x))),
+            (subst (Sends (request_of G q) T0 TO) e0 (sends-is G fair f kn q t.token0 t.to t.a0 (u2.1)), (ok, ap (λ z. z.chain) k))))) in
+        ((G.answers i).chain, ((G.answers i).chain, ((done, subst (λ z. Second true z (G.answers i).chain (G.answers i).chain) (sym p1) refl), refl)))
+      pay_second : C1 ≡ true → b.lock ≡ 0 → Accepted (O.calls (request_of G q) H) → Way N1 (G.answers i).chain
+      pay_second c l ok =
+        let u : _ = both_true _ _ c in let u0 : _ = both_true _ _ (u.0) in let u1 : _ = both_true _ _ (u.1) in
+        let p1 : b.paid1 ≡ false = not-is b.paid1 (u0.1) in let same : b.low0 ≡ b.paid0 = eqv-is b.low0 b.paid0 (u1.0) in
+        let from : H.rest ≡ w.0.rest = w.1.1.1 ∙ ap (λ z. z.rest) (subst (λ z. Second b.paid0 z w.0 w.1.0) p1 (w.1.1.0.1)) in
+        let done : Paid O T1 TO A1 (with_open 0 (less K (pick b.paid0 A0) A1 s0)) w.0 (G.answers i).chain =
+          (request_of G q, (H, ((from, λ x. subst (λ z. H.storage x ≡ with_open 0 (less K (pick b.paid0 A0) (pick z A1) s0) x) (u0.0)
+              (subst (λ z. H.storage x ≡ with_open 0 (less K (pick z A0) (pick b.low1 A1) s0) x) same (holds-open b H.storage s 0 (byte_zero l) x))),
+            (subst (Sends (request_of G q) T1 TO) e1 (sends-is G fair f kn q t.token1 t.to t.a1 (u1.1)), (ok, ap (λ z. z.chain) k))))) in
+        (w.0, ((G.answers i).chain, ((w.1.1.0.0, done), refl)))
+
+  -- A stretch between two calls changes nothing about what is paid.
+  same-paid : (n : ℕ) → (ws : List (Exp × Exp)) → (b now : Phase) → moved f t n ws b ≡ some now → (l0 : Bool) × ((l1 : Bool) × ((l : ℕ) × (record { low0 = l0; low1 = l1; paid0 = b.paid0; paid1 = b.paid1; lock = l } ≡ now)))
+  same-paid n ws b now h =
+    let g : _ = lifter.Places.passes (only (num 0 ∷ t.key ∷ []) ws) _ now h in
+    let v : _ = some_from (value_at f n t.key ws) _ now (g.1) in let z : _ = some_from (value_at f n (num 0) ws) _ now (v.1.1) in
+    let k : _ = lifter.Places.passes (is (field f z.0 0 240) (field f (held n (num 0)) 0 240) && is (field f z.0 248 8) (field f (held n (num 0)) 248 8)) _ now (z.1.1) in
+    let l : _ = some_from (relock f (field f z.0 240 8) (field f (held n (num 0)) 240 8) b.lock) _ now (k.1) in
+    let x : _ = some_from (change f (field f v.0 0 128) (field f (held n t.key) 0 128) (field f (held 0 t.key) 0 128) t.a0 b.low0) _ now (l.1.1) in
+    let y : _ = some_from (change f (field f v.0 128 128) (field f (held n t.key) 128 128) (field f (held 0 t.key) 128 128) t.a1 b.low1) _ now (x.1.1) in
+    (x.0, (y.0, (l.0, some-is _ now (y.1.1))))
+
+  phase-is : eval G t.a0 ≡ A0 → eval G t.a1 ≡ A1 → (p : List Step) → (s : SChain) → (b : Phase) → phase f t all p s ≡ some b → Went G p → Holds b (chain_of G s).storage × Way b (chain_of G s)
+  phase-is e0 e1 [] s b h w =
+    let g : _ = lifter.Places.passes (eqb s.epoch 0) _ b h in let e : s.epoch ≡ 0 = (eqb-eq-true_iff s.epoch 0).0 (g.0) in
+    (subst (λ n. Holds b (written G (chain_at G n).storage s.stored)) (sym e) (moved-is 0 s.stored START b (g.1) at_start),
+      subst (λ z. Way z (chain_of G s)) ((same-paid 0 s.stored START b (g.1)).1.1.1) (G.first, (G.first, ((refl, refl), ap (λ n. (chain_at G n).rest) e))))
+    where
+      START : Phase
+      START = record { low0 = false; low1 = false; paid0 = false; paid1 = false; lock = 2 }
+      at_start : Holds START s0
+      at_start = (λ x nz. by_case _ (eqb x K)
+          (λ q. ap s0 ((eqb-eq-true_iff x K).0 q) ∙ whole_word (s0 K) ∙ sym (ap (λ c. cond c ((s0 K / 2 ^ 128 - 0) * 2 ^ 128 + (s0 K % 2 ^ 128 - 0)) (s0 x)) q))
+          (λ q. sym (ap (λ c. cond c ((s0 K / 2 ^ 128 - 0) * 2 ^ 128 + (s0 K % 2 ^ 128 - 0)) (s0 x)) q)), (refl, (refl, inl refl)))
+        where
+          whole_word : (x : ℕ) → x ≡ (x / 2 ^ 128 - 0) * 2 ^ 128 + (x % 2 ^ 128 - 0)
+          whole_word x = omega
+  phase-is e0 e1 (worked i n xs ∷ p) s b h w = phase-is e0 e1 p s b h (w.1)
+  phase-is e0 e1 (staged i k xs r l g zs ∷ p) s b h w = absurd (grind_qf h)
+  phase-is e0 e1 (test e y ∷ p) s b h w = phase-is e0 e1 p s b h (w.1)
+  phase-is e0 e1 (call i q r ∷ p) s b h w = after (λ c z. phase-is e0 e1 p r c z (w.1)) (λ z. phase-is e0 e1 p s b z (w.1))
+    where
+      Q : Option Phase
+      Q = elim (phase f t all p r) [ none ↦ none | some c ↦ elim (pays f t all i q c) [ none ↦ none | some x ↦ moved f t s.epoch s.stored x ] ]
+      after : ((c : Phase) → phase f t all p r ≡ some c → Holds c (chain_of G r).storage × Way c (chain_of G r)) →
+        (phase f t all p s ≡ some b → Holds b (chain_of G s).storage × Way b (chain_of G s)) → Holds b (chain_of G s).storage × Way b (chain_of G s)
+      after deeper beside = by_case _ (eqb s.epoch (suc i))
+        (λ y. let e : s.epoch ≡ suc i = (eqb-eq-true_iff _ _).0 y in
+          let c : _ = some_from (phase f t all p r) _ b (subst (λ z. cond z Q (cond (eqb q.kind 250) (phase f t all p s) none) ≡ some b) y h) in
+          let x : _ = some_from (pays f t all i q c.0) _ b (c.1.1) in let k : _ = deeper c.0 (c.1.0) in
+          let n : _ = pays-is i q r c.0 x.0 (x.1.0) (w.0) (k.0) (k.1) e0 e1 in
+          let m : moved f t (suc i) s.stored x.0 ≡ some b = subst (λ z. moved f t z s.stored x.0 ≡ some b) e (x.1.1) in
+          (subst (λ z. Holds b (written G (chain_at G z).storage s.stored)) (sym e) (moved-is (suc i) s.stored x.0 b m (n.0)),
+            subst (λ z. Way z (chain_of G s)) ((same-paid (suc i) s.stored x.0 b m).1.1.1)
+              (n.1.0, (n.1.1.0, (n.1.1.1.0, ap (λ z. (chain_at G z).rest) e ∙ n.1.1.1.1)))))
+        (λ y. beside ((lifter.Places.passes (eqb q.kind 250) (phase f t all p s) b (subst (λ z. cond z Q (cond (eqb q.kind 250) (phase f t all p s) none) ≡ some b) y h)).1))
+
+  kept_after-is : eval G t.a0 ≡ A0 → eval G t.a1 ≡ A1 → (p : List Step) → (s : SChain) → Went G p → All G fair f kn (highs f t.key (kept_after f t all p s)) (s0 K / 2 ^ 128)
+  kept_after-is e0 e1 [] s w = (high-is G fair f kn (held 0 t.key), tt)
+  kept_after-is e0 e1 (worked i n xs ∷ p) s w = kept_after-is e0 e1 p s (w.1)
+  kept_after-is e0 e1 (staged i k xs r l g zs ∷ p) s w = (high-is G fair f kn (held 0 t.key), tt)
+  kept_after-is e0 e1 (test e y ∷ p) s w = kept_after-is e0 e1 p s (w.1)
+  kept_after-is e0 e1 (call i q r ∷ p) s w = go (kept_after-is e0 e1 p r (w.1)) (kept_after-is e0 e1 p s (w.1)) (phase f t all p r) (λ b z. phase-is e0 e1 p r b z (w.1))
+    where
+      Q : Option Phase → List ℕ
+      Q o = elim o [ none ↦ 0 ∷ [] | some b ↦ cond (cond b.low1 false (eqb b.lock 0)) (suc i ∷ kept_after f t all p r) (kept_after f t all p r) ]
+      Fine : List ℕ → Type 0
+      Fine ns = All G fair f kn (highs f t.key ns) (s0 K / 2 ^ 128)
+      now : (b : Phase) → Holds b (chain_of G r).storage → cond b.low1 false (eqb b.lock 0) ≡ true → eval G (field f (held (suc i) t.key) 128 128) ≡ s0 K / 2 ^ 128
+      now b h z = by_case _ b.low1 (λ y. absurd (true-false (sym (subst (λ x. cond x false (eqb b.lock 0) ≡ true) y z))))
+        (λ y. let l : b.lock ≡ 0 = (eqb-eq-true_iff b.lock 0).0 (subst (λ x. cond x false (eqb b.lock 0) ≡ true) y z) in
+          high-is G fair f kn (held (suc i) t.key) ∙ ap (λ a. a.chain.storage K / 2 ^ 128) (w.0)
+            ∙ (at-key b (O.calls (request_of G q) (chain_of G r)).chain.storage (same-after b (chain_of G r) (request_of G q) h l)).0 ∙ ap (λ x. s0 K / 2 ^ 128 - pick x A1) y ∙ nothing (s0 K / 2 ^ 128))
+        where
+          true-false : true ≡ false → ⊥
+          true-false h = grind_qf h
+          nothing : (x : ℕ) → x - 0 ≡ x
+          nothing x = omega
+      go : Fine (kept_after f t all p r) → Fine (kept_after f t all p s) → (o : Option Phase) → ((b : Phase) → o ≡ some b → Holds b (chain_of G r).storage × Way b (chain_of G r)) →
+        Fine (cond (eqb s.epoch (suc i)) (Q o) (kept_after f t all p s))
+      go deep beside o h = by_case _ (eqb s.epoch (suc i))
+        (λ y. subst (λ c. Fine (cond c (Q o) (kept_after f t all p s))) (sym y) (inner o h))
+        (λ y. subst (λ c. Fine (cond c (Q o) (kept_after f t all p s))) (sym y) beside)
+        where
+          inner : (o : Option Phase) → ((b : Phase) → o ≡ some b → Holds b (chain_of G r).storage × Way b (chain_of G r)) → Fine (Q o)
+          inner none h = (high-is G fair f kn (held 0 t.key), tt)
+          inner (some b) h = by_case _ (cond b.low1 false (eqb b.lock 0))
+            (λ y. subst (λ c. Fine (cond c (suc i ∷ kept_after f t all p r) (kept_after f t all p r))) (sym y) (now b ((h b refl).0) y, deep))
+            (λ y. subst (λ c. Fine (cond c (suc i ∷ kept_after f t all p r) (kept_after f t all p r))) (sym y) deep)
+
+  -- A run that came to the end so has paid just what is due.
+  ended-is : eval G t.a0 ≡ A0 → eval G t.a1 ≡ A1 → (p : List Step) → (s : SChain) → Went G p → done f t (phase f t all p s) ≡ true →
+    ((x : ℕ) → (chain_of G s).storage x ≡ with_open 1 (less K A0 A1 s0) x) × ((v0 : Chain Rest) × ((v1 : Chain Rest) ×
+      (Pays O T0 TO A0 (with_open 0 (less K A0 0 s0)) G.first v0 × (Pays O T1 TO A1 (with_open 0 (less K A0 A1 s0)) v0 v1 × ((chain_of G s).rest ≡ v1.rest)))))
+  ended-is e0 e1 p s w h = go (phase f t all p s) (λ b z. phase-is e0 e1 p s b z w) h
+    where
+      go : (o : Option Phase) → ((b : Phase) → o ≡ some b → Holds b (chain_of G s).storage × Way b (chain_of G s)) → done f t o ≡ true →
+        ((x : ℕ) → (chain_of G s).storage x ≡ with_open 1 (less K A0 A1 s0) x) × ((v0 : Chain Rest) × ((v1 : Chain Rest) ×
+          (Pays O T0 TO A0 (with_open 0 (less K A0 0 s0)) G.first v0 × (Pays O T1 TO A1 (with_open 0 (less K A0 A1 s0)) v0 v1 × ((chain_of G s).rest ≡ v1.rest)))))
+      go none k h = absurd (grind_qf h)
+      go (some b) k h =
+        let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let y0 : _ = both_true _ _ (v.0) in let y1 : _ = both_true _ _ (v.1) in
+        let r : _ = k b refl in
+        let p0 : pick b.low0 A0 ≡ A0 = full b.low0 (nought f t.a0) A0 (λ z. sym e0 ∙ nought-is G fair f kn t.a0 z) (y0.1) in
+        let p1 : pick b.low1 A1 ≡ A1 = full b.low1 (nought f t.a1) A1 (λ z. sym e1 ∙ nought-is G fair f kn t.a1 z) (y1.1) in
+        let q0 : pick b.paid0 A0 ≡ A0 = ap (λ z. pick z A0) (sym (eqv-is b.low0 b.paid0 (y0.0))) ∙ p0 in
+        let q1 : pick b.paid1 A1 ≡ A1 = ap (λ z. pick z A1) (sym (eqv-is b.low1 b.paid1 (y1.0))) ∙ p1 in
+        ((λ x. holds-open b (chain_of G s).storage (r.0) 1 (opened ((eqb-eq-true_iff b.lock 1).0 (u.0)) (r.0.1.1.1)) x ∙ (λ i. with_open 1 (less K (p0 i) (p1 i) s0) x)),
+          (r.1.0, (r.1.1.0, (first b.paid0 r.1.0 (r.1.1.1.0.0) q0, (second b.paid0 b.paid1 r.1.0 r.1.1.0 (r.1.1.1.0.1) q0 q1, r.1.1.1.1)))))
+        where
+          full : (b n : Bool) → (a : ℕ) → (n ≡ true → a ≡ 0) → or b n ≡ true → pick b a ≡ a
+          full true n a z h = refl
+          full false n a z h = sym (z h)
+          opened : b.lock ≡ 1 → ((b.lock ≡ 2) ⊎ ((chain_of G s).storage 0 / 2 ^ 240 % 2 ^ 8 ≡ b.lock)) → (chain_of G s).storage 0 / 2 ^ 240 % 2 ^ 8 ≡ 1
+          opened l (inl e) = absurd (omega (l, e))
+          opened l (inr e) = e ∙ l
+          first : (paid : Bool) → (u : Chain Rest) → First paid u → pick paid A0 ≡ A0 → Pays O T0 TO A0 (with_open 0 (less K A0 0 s0)) G.first u
+          first true u h q = inr h
+          first false u h q = inl (sym q, h)
+          second : (one paid : Bool) → (u v : Chain Rest) → Second one paid u v → pick one A0 ≡ A0 → pick paid A1 ≡ A1 → Pays O T1 TO A1 (with_open 0 (less K A0 A1 s0)) u v
+          second one true u v h z q = inr (subst (λ a. Paid O T1 TO A1 (with_open 0 (less K a A1 s0)) u v) z h)
+          second one false u v h z q = inl (sym q, h)
+
+pair-is : {Rest : Type 0} → (G : Scene Rest) → (d : Data) → (a : Exp × Exp) → pair d ≡ some a → total G d 0 ≡ eval G a.0 * W + eval G a.1
+pair-is G (part n x (part m y empty)) a h = let u : _ = lifter.Places.passes (eqb n 32 && eqb m 32) (some (x, y)) a h in let v : _ = both_true _ _ (u.0) in
+  (λ i. (0 * 256 ^ (eqb-eq-true_iff n 32).0 (v.0) i + eval G x) * 256 ^ (eqb-eq-true_iff m 32).0 (v.1) i + eval G y) ∙ row (eval G x) (eval G y) ∙ ap (λ z. eval G z.0 * W + eval G z.1) (some-is (x, y) a (u.1))
+  where
+    row : (x y : ℕ) → (0 * 256 ^ 32 + x) * 256 ^ 32 + y ≡ x * W + y
+    row x y = omega
+pair-is G empty a h = absurd (none-not a h)
+pair-is G (slice _ _ _ _) a h = absurd (none-not a h)
+pair-is G (fill _ _) a h = absurd (none-not a h)
+pair-is G (part _ _ empty) a h = absurd (none-not a h)
+pair-is G (part _ _ (slice _ _ _ _)) a h = absurd (none-not a h)
+pair-is G (part _ _ (fill _ _)) a h = absurd (none-not a h)
+pair-is G (part _ _ (part _ _ (part _ _ _))) a h = absurd (none-not a h)
+pair-is G (part _ _ (part _ _ (slice _ _ _ _))) a h = absurd (none-not a h)
+pair-is G (part _ _ (part _ _ (fill _ _))) a h = absurd (none-not a h)
+
+-- What a check of what is due has to be enough for.
+abbrev pub Enough : {Rest : Type 0} → (G : Scene Rest) → Due → (ℕ → ℕ → ℕ → Type 0) → Type 0
+Enough G due D = (fair : Fair G) → (f : Facts) → (kn : Known G f) → (asked there : List Exp) → (q m : ℕ) → All G fair f kn asked q → All G fair f kn there m → (a : Exp) → eval G a < 2 ^ 128 → due f asked there a ≡ true → D q m (eval G a)
+
+pub settles-is : {Rest : Type 0} → (G : Scene Rest) → Fair G → (f : Facts) → Known G f → (o : Order) → (due : Due) → (D : ℕ → ℕ → ℕ → Type 0) → Enough G due D → Left_alone G.outside →
+  (eval G o.key ≡ 0 → ⊥) → (G.first.storage 0 % 2 ^ 160 ≡ 0 → ⊥) → (p : List Step) → Went G p → (e : End) → settles f o due p e ≡ true →
+  let there : ℕ = G.first.storage (eval G o.key) in
+    Settled G.outside (eval G o.token0) (eval G o.token1) (eval G o.to) (eval G o.key) (D (eval G o.most0 % 2 ^ 128) (there % 2 ^ 128)) (D (eval G o.most1 % 2 ^ 128) (there / 2 ^ 128)) G.first (ending G e)
+settles-is G fair f0 kn0 o due D enough alone some_key priced p w (refused d) h = tt
+settles-is {Rest} G fair f0 kn0 o due D enough alone some_key priced p w (gave d s) h = go (pair d) (pair-is G d) h
+  where
+    f : Facts
+    f = told f0 p
+    kn : Known G f
+    kn = told-is G fair f0 kn0 p w
+    K : ℕ
+    K = eval G o.key
+    there : ℕ
+    there = G.first.storage K
+    go : (a : Option (Exp × Exp)) → ((x : Exp × Exp) → a ≡ some x → total G d 0 ≡ eval G x.0 * W + eval G x.1) → settles_with f o due p s a ≡ true →
+      Settled G.outside (eval G o.token0) (eval G o.token1) (eval G o.to) K (D (eval G o.most0 % 2 ^ 128) (there % 2 ^ 128)) (D (eval G o.most1 % 2 ^ 128) (there / 2 ^ 128)) G.first (ending G (gave d s))
+    go none k h = absurd (grind_qf h)
+    go (some a) k h =
+      let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let x : _ = both_true _ _ (u.1) in
+      let small : _ = both_true _ _ (v.0) in let few : _ = both_true _ _ (v.1) in let dues : _ = both_true _ _ (x.0) in
+      let s0 : eval G a.0 < 2 ^ 128 = fits-is G fair f kn 128 a.0 (small.0) in let s1 : eval G a.1 < 2 ^ 128 = fits-is G fair f kn 128 a.1 (small.1) in
+      let e0 : eval G a.0 ≡ eval G a.0 % 2 ^ 128 = sym (mod-eq_of_lt s0) in let e1 : eval G a.1 ≡ eval G a.1 % 2 ^ 128 = sym (mod-eq_of_lt s1) in
+      let m0 : All G fair f kn (field f o.most0 0 128 ∷ []) (eval G o.most0 % 2 ^ 128) = (low-is G fair f kn o.most0, tt) in
+      let m1 : All G fair f kn (field f o.most1 0 128 ∷ []) (eval G o.most1 % 2 ^ 128) = (low-is G fair f kn o.most1, tt) in
+      let t0 : All G fair f kn (field f (held 0 o.key) 0 128 ∷ []) (there % 2 ^ 128) = (low-is G fair f kn (held 0 o.key), tt) in
+      let t1 : All G fair f kn (field f (held 0 o.key) 128 128 ∷ []) (there / 2 ^ 128) = (high-is G fair f kn (held 0 o.key), tt) in
+      let x0 : Exp = field f a.0 0 128 in let x1 : Exp = field f a.1 0 128 in
+      let l0 : eval G x0 < 2 ^ 128 = subst (λ z. z < 2 ^ 128) (sym (low-is G fair f kn a.0)) (mod-lt (eval G a.0) omega) in
+      let l1 : eval G x1 < 2 ^ 128 = subst (λ z. z < 2 ^ 128) (sym (low-is G fair f kn a.1)) (mod-lt (eval G a.1) omega) in
+      let b0 : eval G a.0 % 2 ^ 128 ≤ there % 2 ^ 128 = subst (λ z. z ≤ there % 2 ^ 128) (low-is G fair f kn a.0) (bounded-is G fair f kn (field f o.most0 0 128 ∷ []) (field f (held 0 o.key) 0 128 ∷ []) (eval G o.most0 % 2 ^ 128) (there % 2 ^ 128) m0 t0 x0 l0 (few.0)) in
+      let b1 : eval G a.1 % 2 ^ 128 ≤ there / 2 ^ 128 = subst (λ z. z ≤ there / 2 ^ 128) (low-is G fair f kn a.1) (bounded-is G fair f kn (field f o.most1 0 128 ∷ []) (field f (held 0 o.key) 128 128 ∷ []) (eval G o.most1 % 2 ^ 128) (there / 2 ^ 128) m1 t1 x1 l1 (few.1)) in
+      let t : Terms = record { key = o.key; token0 = o.token0; token1 = o.token1; to = o.to; a0 = a.0; a1 = a.1 } in
+      (eval G a.0 % 2 ^ 128, (eval G a.1 % 2 ^ 128, (k a refl ∙ (λ i. e0 i * W + e1 i),
+        ((subst (D (eval G o.most0 % 2 ^ 128) (there % 2 ^ 128)) (low-is G fair f kn a.0) (enough fair f kn (field f o.most0 0 128 ∷ []) (field f (held 0 o.key) 0 128 ∷ []) (eval G o.most0 % 2 ^ 128) (there % 2 ^ 128) m0 t0 x0 l0 (dues.0)),
+          subst (D (eval G o.most1 % 2 ^ 128) (there / 2 ^ 128)) (low-is G fair f kn a.1)
+            (enough fair f kn (field f o.most1 0 128 ∷ []) (highs f o.key (kept_after f (record { key = o.key; token0 = o.token0; token1 = o.token1; to = o.to; a0 = a.0; a1 = a.1 }) p p s)) (eval G o.most1 % 2 ^ 128) (there / 2 ^ 128) m1 (kept_after-is G fair f kn t p w alone some_key priced b0 b1 e0 e1 p s w) x1 l1 (dues.1))),
+        ended-is G fair f kn t p w alone some_key priced b0 b1 e0 e1 p s w (x.1)))))

@@ -1,0 +1,280 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Who adds to the pool gets no more shares than what they add is worth, so the others lose nothing by it.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from contract use code
+from lifter.Cases use End, Step, Went, ending, gave, judge, refused
+from lifter.Facts use chain_of
+from lifter.Machine use at, ended, run
+from lifter.Places use Facts, Known, both_true, by_case, either_true, left, less-not, right
+from lifter.Rule use last-is, last_at, met, seen, seen-is
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, duo, eval, eval-small, held, named, num
+from lifter.World use Call, Chain, Ending, Outside, W, begun, binary, bit, evm, gives_back, reverts, unary
+from native.Bool use leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use add-mul, le_refl, mod-add-div, mod-eq_of_lt, mod-lt, mul-le-mul
+from reading use names, names-small
+from loops.Root use named-root, root, root-low
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Lock use ends, facts_of, far, joined, tree_with
+from package.proofs.Mint use mint, mint-right
+from package.proofs.Pair use OLD0, OLD1, To, calling, calling-is, is, is-is, new0, new1, old0-is, old1-is, packs, packs-is, product-is, product_right, reserve0, reserve1, rest-is, rest_right, sum-is, sum_right, times, times-is, times_right
+
+-- The shares that the protocol gets if fees are on: a sixth of what the root of the product grew by since the last time.
+abbrev pub fee : (ℕ → ℕ) → ℕ
+fee s = let q : ℕ = root (reserve0 s * reserve1 s) in let l : ℕ = root (s 11) in s 0 * (q - l) / (q * 5 + l)
+
+abbrev pub SUPPLY : Exp
+SUPPLY = held 0 (num 0)
+abbrev ROOT : Exp
+ROOT = named 0 (duo 2 OLD0 OLD1)
+abbrev LAST : Exp
+LAST = named 0 (held 0 (num 11))
+-- The root of what both reserves multiply to, however that is written.
+abbrev is_root : List Step → Exp → Bool
+is_root p R = cond (is R ROOT) true (is R (named 0 (num 0)) && seen OLD1 false p)
+abbrev new_part : List Step → Exp → Exp
+new_part p R = duo 4 (times p SUPPLY (duo 3 R LAST)) (duo 1 (duo 2 R (num 5)) LAST)
+-- Whether these are the protocol's shares.
+abbrev pub fee_right : List Step → Exp → Bool
+fee_right p F = let R : Exp = left (left (right F)) in is F (new_part p R) && ((is_root p R && rest_right p R LAST) && (times_right p SUPPLY (duo 3 R LAST) && sum_right p SUPPLY F))
+
+root-within : (x n : ℕ) → x < W → x < n * n → root x < n
+root-within x n l h = by_case _ (leb n (root x))
+  (λ q. let a : n * n ≤ root x * root x = mul-le-mul ((leb-eq-true_iff n (root x)).0 q) ((leb-eq-true_iff n (root x)).0 q) in absurd (omega (a, root-low x l, h)))
+  (λ q. (leb-eq-false_iff n (root x)).0 q)
+
+-- By which supply the new shares were measured: the old one, or that with the protocol's shares.
+abbrev pub measured : List Step → Exp → Bool
+measured p S = cond (is S SUPPLY) true (is S (duo 1 SUPPLY (right S)) && fee_right p (right S))
+
+-- What an amount of one token brings: its part of the reserve in shares.
+abbrev part_of : Exp → Exp → Exp → Exp
+part_of S new old = duo 4 (duo 2 (duo 3 new old) S) old
+abbrev part_right : List Step → Exp → Exp → Exp → Bool
+part_right p S new old = rest_right p new old && product_right p (duo 3 new old) S
+
+abbrev least_of : List Step → Exp → Exp → Exp → Bool
+least_of p x a b = cond (is x a && seen (duo 16 a b) true p) true (is x b && seen (duo 16 a b) false p)
+
+abbrev pub later : List Step → Exp → Exp → Exp → Exp → Bool
+later p S T n0 n1 = (is T (duo 1 S (right T)) && sum_right p S (right T)) &&
+  (least_of p (right T) (part_of S n0 OLD0) (part_of S n1 OLD1) && (part_right p S n0 OLD0 && part_right p S n1 OLD1))
+
+-- The first shares are the root of what both amounts multiply to. A thousand of them go to nobody.
+abbrev START : List Step → Exp → Exp → Exp
+START p n0 n1 = named 0 (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1))
+abbrev from_start : List Step → Exp → Exp → Exp → Exp
+from_start p k n0 n1 = duo 1 k (duo 3 (START p n0 n1) (num 1000))
+abbrev pub first : List Step → Exp → Exp → Exp → Exp → Bool
+first p S T n0 n1 = (seen S false p && cond (is T (from_start p (num 1000) n0 n1)) true (is T (from_start p (duo 1 (num 1000) S) n0 n1))) &&
+  (rest_right p (START p n0 n1) (num 1000) && (times_right p (duo 3 n0 OLD0) (duo 3 n1 OLD1) && (rest_right p n0 OLD0 && rest_right p n1 OLD1)))
+
+abbrev shares_right : List Step → Exp → Exp → Exp → Bool
+shares_right p T w S = measured p S && cond (first p S T (new0 w) (new1 w)) true (later p S T (new0 w) (new1 w))
+
+abbrev with_fee : List Step → Exp → Exp
+with_fee p R = duo 1 SUPPLY (new_part p R)
+
+abbrev both_words : List Step → Option Exp → Option Exp → Bool
+both_words p (some T) (some w) = packs w p && cond (shares_right p T w SUPPLY) true (cond (shares_right p T w (with_fee p ROOT)) true (shares_right p T w (with_fee p (named 0 (num 0)))))
+both_words p _ _ = false
+
+abbrev pub FACTS : Facts
+FACTS = facts_of mint
+
+abbrev pub fair_shares : List Step → End → Bool
+fair_shares p (refused d) = true
+fair_shares p (gave d c) = both_words p (last_at FACTS 0 c) (last_at FACTS 8 c)
+
+checked : judge fair_shares [] (tree_with FACTS) ≡ true
+unfolding binary unary lifter.World.power
+checked = refl
+
+-- What a mint may do to the supply. `S` is the supply by which the new shares were measured. In short: a
+-- share of the old supply stood for no more of either reserve than one of the new supply does.
+abbrev pub Fair_supply : (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Fair_supply s t = (S : ℕ) × (((S ≡ s 0) ⊎ (S ≡ s 0 + fee s)) ×
+  (((S ≡ 0) × (t 0 * t 0 ≤ reserve0 t * reserve1 t)) ⊎ ((reserve0 s * t 0 ≤ reserve0 t * S) × (reserve1 s * t 0 ≤ reserve1 t * S))))
+
+abbrev pub Fairly : {Rest : Type 0} → Chain Rest → Ending Rest → Type 0
+Fairly c (gives_back n b d) = Fair_supply c.storage d.storage
+Fairly c (reverts n b) = Unit
+
+no-loss : (o n S x : ℕ) → o ≤ n → x ≤ (n - o) * S / o → o * (S + x) ≤ n * S
+no-loss o n S x l h =
+  let a : o * x ≤ o * ((n - o) * S / o) = mul-le-mul (le_refl o) h in
+  let b : (n - o) * S % o + o * ((n - o) * S / o) ≡ (n - o) * S = mod-add-div ((n - o) * S) o in
+  let c : (n - o) * S + o * S ≡ n * S = sym (add-mul (n - o) o S) ∙ ap (λ t. t * S) (omega l) in
+  let d : o * (S + x) ≡ o * S + o * x = grind in
+  omega (a, b, c, d)
+
+pub product-small : (a b : ℕ) → a * b < 2 ^ 224 → binary 2 a b ≡ a * b
+unfolding binary
+product-small a b h = mod-eq_of_lt {n = a * b} {m = W} (omega h)
+
+pub divided : (a b : ℕ) → binary 4 a b ≡ a / b
+unfolding binary
+divided a b = refl
+
+less : (a b : ℕ) → (binary 16 a b ≡ 0 → ⊥) → a ≤ b
+unfolding binary
+less a b h = by_case _ (ltb a b) (λ q. omega ((ltb-eq-true_iff a b).0 q)) (λ q. absurd (h (ap bit q)))
+
+nothing_more : binary 1 0 (1000 % W) ≡ 1000 % W
+unfolding binary
+nothing_more = refl
+
+again : (r x : ℕ) → 1000 % W ≤ r → x ≡ r - 1000 % W → r < W → binary 1 (1000 % W) x ≡ r
+unfolding binary
+again r x a b c = omega (a, b, c)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (named_root : (x : ℕ) → x < W → G.names 0 x ≡ root x) (p : List Step) (w : Went G p) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev s : ℕ → ℕ
+  s = G.first.storage
+
+  old0 : va OLD0 ≡ reserve0 s
+  old0 = old0-is G fair
+  old1 : va OLD1 ≡ reserve1 s
+  old1 = old1-is G fair
+
+  names-is : (x : Exp) → va (named 0 x) ≡ root (va x)
+  names-is x = named_root (va x) (eval-small G fair x)
+
+  square : (a b : ℕ) → a < 2 ^ 112 → b < 2 ^ 112 → a * b < 2 ^ 224
+  square a b l h = let m : a * b ≤ (2 ^ 112 - 1) * (2 ^ 112 - 1) = mul-le-mul {n₂ = 2 ^ 112 - 1} {m₂ = 2 ^ 112 - 1} (omega l) (omega h) in omega m
+
+  small-sum : (q l : ℕ) → q < 2 ^ 112 → l < 2 ^ 128 → binary 1 (binary 2 q (5 % W)) l ≡ q * 5 + l
+  unfolding binary
+  small-sum q l a b = omega (a, b)
+
+  root-is : (R : Exp) → is_root p R ≡ true → va R ≡ root (reserve0 s * reserve1 s)
+  root-is R h = go (either_true (is R ROOT) _ h)
+    where
+      k : reserve0 s * reserve1 s < 2 ^ 224
+      k = square _ _ (mod-lt _ omega) (mod-lt _ omega)
+      nothing : (x y : ℕ) → y ≡ 0 → 0 % W ≡ x * y
+      nothing x y h = grind h
+      go : (is R ROOT ≡ true) ⊎ ((is R (named 0 (num 0)) && seen OLD1 false p) ≡ true) → va R ≡ root (reserve0 s * reserve1 s)
+      go (inl q) = ap va (is-is R ROOT q) ∙ names-is (duo 2 OLD0 OLD1) ∙ ap root ((λ i. binary 2 (old0 i) (old1 i)) ∙ product-small _ _ k)
+      go (inr q) = let u : _ = both_true _ _ q in ap va (is-is R (named 0 (num 0)) (u.0)) ∙ names-is (num 0) ∙ ap root (nothing (reserve0 s) (reserve1 s) (sym old1 ∙ seen-is G OLD1 false p (u.1) w))
+
+  pub fee_alone : (F : Exp) → fee_right p F ≡ true → va F ≡ fee s
+  fee_alone F h =
+    let c : _ = both_true _ _ h in let a : _ = both_true _ _ (c.1) in let a' : _ = both_true _ _ (a.0) in let b : _ = both_true _ _ (a.1) in
+    let k : reserve0 s * reserve1 s < 2 ^ 224 = square _ _ (mod-lt _ omega) (mod-lt _ omega) in
+    let q : va R ≡ root (reserve0 s * reserve1 s) = root-is R (a'.0) in
+    let l : va LAST ≡ root (s 11) = names-is (held 0 (num 11)) in
+    let ql : root (reserve0 s * reserve1 s) < 2 ^ 112 = root-within _ _ (omega k) (omega k) in
+    let ll : root (s 11) < 2 ^ 128 = root-within _ _ (fair.storage 0 11) (omega (fair.storage 0 11)) in
+    let d : va (duo 3 R LAST) ≡ root (reserve0 s * reserve1 s) - root (s 11) = (rest-is G fair p w R LAST (a'.1)).1 ∙ (λ i. q i - l i) in
+    let n : va (times p SUPPLY (duo 3 R LAST)) ≡ s 0 * (root (reserve0 s * reserve1 s) - root (s 11)) = times-is G fair p w SUPPLY (duo 3 R LAST) (b.0) ∙ ap (λ t. s 0 * t) d in
+    let m : va (duo 1 (duo 2 R (num 5)) LAST) ≡ root (reserve0 s * reserve1 s) * 5 + root (s 11) = (λ i. binary 1 (binary 2 (q i) (5 % W)) (l i)) ∙ small-sum _ _ ql ll in
+    ap va (is-is F (new_part p R) (c.0)) ∙ divided _ _ ∙ (λ i. n i / m i)
+    where
+      R : Exp
+      R = left (left (right F))
+
+  pub fee-is : (F : Exp) → fee_right p F ≡ true → va (duo 1 SUPPLY F) ≡ s 0 + fee s
+  fee-is F h = sum-is G fair p w SUPPLY F (last_of (is F (new_part p R)) (is_root p R && rest_right p R LAST) (times_right p SUPPLY (duo 3 R LAST)) (sum_right p SUPPLY F) h) ∙ ap (λ t. s 0 + t) (fee_alone F h)
+    where
+      R : Exp
+      R = left (left (right F))
+      last_of : (a b c d : Bool) → (a && (b && (c && d))) ≡ true → d ≡ true
+      last_of a b c d h = let u : _ = both_true a (b && (c && d)) h in let v : _ = both_true b (c && d) (u.1) in (both_true c d (v.1)).1
+
+  pub measured-is : (S : Exp) → measured p S ≡ true → (va S ≡ s 0) ⊎ (va S ≡ s 0 + fee s)
+  measured-is S h = go (either_true (is S SUPPLY) _ h)
+    where
+      go : (is S SUPPLY ≡ true) ⊎ ((is S (duo 1 SUPPLY (right S)) && fee_right p (right S)) ≡ true) → (va S ≡ s 0) ⊎ (va S ≡ s 0 + fee s)
+      go (inl q) = inl (ap va (is-is S SUPPLY q))
+      go (inr q) = let u : _ = both_true _ _ q in inr (ap va (is-is S (duo 1 SUPPLY (right S)) (u.0)) ∙ fee-is (right S) (u.1))
+
+  part-is : (S new old : Exp) → part_right p S new old ≡ true → (va old ≤ va new) × (va (part_of S new old) ≡ (va new - va old) * va S / va old)
+  unfolding binary
+  part-is S new old h = let u : _ = both_true _ _ h in let r : _ = rest-is G fair p w new old (u.0) in
+    (r.0, ap (λ t. t / va old) (product-is G fair p w (duo 3 new old) S (u.1) ∙ ap (λ t. t * va S) (r.1)))
+
+  least-is : (x a b : Exp) → least_of p x a b ≡ true → (va x ≤ va a) × (va x ≤ va b)
+  least-is x a b h = go (either_true (is x a && seen (duo 16 a b) true p) _ h)
+    where
+      go : ((is x a && seen (duo 16 a b) true p) ≡ true) ⊎ ((is x b && seen (duo 16 a b) false p) ≡ true) → (va x ≤ va a) × (va x ≤ va b)
+      go (inl q) = let u : _ = both_true _ _ q in let e : va x ≡ va a = ap va (is-is x a (u.0)) in
+        let l : va a ≤ va b = less _ _ (seen-is G (duo 16 a b) true p (u.1) w) in (omega e, omega (e, l))
+      go (inr q) = let u : _ = both_true _ _ q in let e : va x ≡ va b = ap va (is-is x b (u.0)) in
+        let l : va b ≤ va a = less-not _ _ (seen-is G (duo 16 a b) false p (u.1) w) in (omega (e, l), omega e)
+
+  later-is : (S T n0 n1 : Exp) → later p S T n0 n1 ≡ true → (reserve0 s * va T ≤ va n0 * va S) × (reserve1 s * va T ≤ va n1 * va S)
+  later-is S T n0 n1 h =
+    let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.0) in let c : _ = both_true _ _ (a.1) in let d : _ = both_true _ _ (c.1) in
+    let t : va T ≡ va S + va (right T) = ap va (is-is T (duo 1 S (right T)) (b.0)) ∙ sum-is G fair p w S (right T) (b.1) in
+    let l : _ = least-is (right T) (part_of S n0 OLD0) (part_of S n1 OLD1) (c.0) in
+    let x : _ = part-is S n0 OLD0 (d.0) in let y : _ = part-is S n1 OLD1 (d.1) in
+    let u : va OLD0 * (va S + va (right T)) ≤ va n0 * va S = no-loss (va OLD0) (va n0) (va S) (va (right T)) (x.0) (subst (λ z. va (right T) ≤ z) (x.1) (l.0)) in
+    let v : va OLD1 * (va S + va (right T)) ≤ va n1 * va S = no-loss (va OLD1) (va n1) (va S) (va (right T)) (y.0) (subst (λ z. va (right T) ≤ z) (y.1) (l.1)) in
+    (subst (λ z. z ≤ va n0 * va S) (λ i. old0 i * sym t i) u, subst (λ z. z ≤ va n1 * va S) (λ i. old1 i * sym t i) v)
+
+  first-is : (S T n0 n1 : Exp) → first p S T n0 n1 ≡ true → (va S ≡ 0) × (va T * va T ≤ va n0 * va n1)
+  unfolding binary
+  first-is S T n0 n1 h =
+    let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.0) in let c : _ = both_true _ _ (a.1) in let d : _ = both_true _ _ (c.1) in let e : _ = both_true _ _ (d.1) in
+    let k : _ = rest-is G fair p w (START p n0 n1) (num 1000) (c.0) in
+    let x : _ = rest-is G fair p w n0 OLD0 (e.0) in let y : _ = rest-is G fair p w n1 OLD1 (e.1) in
+    let t : va T ≡ va (START p n0 n1) = began (either_true (is T (from_start p (num 1000) n0 n1)) _ (b.1)) ∙ again (va (START p n0 n1)) (va (duo 3 (START p n0 n1) (num 1000))) (k.0) (k.1) (eval-small G fair (START p n0 n1)) in
+    let q : va (START p n0 n1) ≡ root (va (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1))) = names-is (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1)) in
+    let l : root (va (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1))) * root (va (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1))) ≤ va (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1)) = root-low _ (eval-small G fair (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1))) in
+    let m : va (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1)) ≡ va (duo 3 n0 OLD0) * va (duo 3 n1 OLD1) = times-is G fair p w (duo 3 n0 OLD0) (duo 3 n1 OLD1) (d.0) in
+    let r : va (duo 3 n0 OLD0) * va (duo 3 n1 OLD1) ≤ va n0 * va n1 = mul-le-mul (omega (x.1)) (omega (y.1)) in
+    let z : va T * va T ≤ va (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1)) = subst (λ u. u * u ≤ va (times p (duo 3 n0 OLD0) (duo 3 n1 OLD1))) (sym (t ∙ q)) l in
+    (seen-is G S false p (b.0) w, omega (z, m, r))
+    where
+      zero : va S ≡ 0
+      zero = seen-is G S false p ((both_true _ _ ((both_true _ _ h).0)).0) w
+      began : (is T (from_start p (num 1000) n0 n1) ≡ true) ⊎ (is T (from_start p (duo 1 (num 1000) S) n0 n1) ≡ true) → va T ≡ binary 1 (1000 % W) (va (duo 3 (START p n0 n1) (num 1000)))
+      began (inl q) = ap va (is-is T (from_start p (num 1000) n0 n1) q)
+      began (inr q) = ap va (is-is T (from_start p (duo 1 (num 1000) S) n0 n1) q) ∙ ap (λ t. binary 1 t (va (duo 3 (START p n0 n1) (num 1000)))) (ap (binary 1 (1000 % W)) zero ∙ nothing_more)
+
+  shares-is : (T w : Exp) → (S : Exp) → shares_right p T w S ≡ true → ((va S ≡ s 0) ⊎ (va S ≡ s 0 + fee s)) ×
+    (((va S ≡ 0) × (va T * va T ≤ va (new0 w) * va (new1 w))) ⊎ ((reserve0 s * va T ≤ va (new0 w) * va S) × (reserve1 s * va T ≤ va (new1 w) * va S)))
+  shares-is T w S h = let u : _ = both_true _ _ h in (measured-is S (u.0), go (either_true (first p S T (new0 w) (new1 w)) _ (u.1)))
+    where
+      go : (first p S T (new0 w) (new1 w) ≡ true) ⊎ (later p S T (new0 w) (new1 w) ≡ true) → ((va S ≡ 0) × (va T * va T ≤ va (new0 w) * va (new1 w))) ⊎ ((reserve0 s * va T ≤ va (new0 w) * va S) × (reserve1 s * va T ≤ va (new1 w) * va S))
+      go (inl q) = inl (first-is S T (new0 w) (new1 w) q)
+      go (inr q) = inr (later-is S T (new0 w) (new1 w) q)
+
+  pub fairly-is : Known G FACTS → (e : End) → fair_shares p e ≡ true → Fairly G.first (ending G e)
+  fairly-is kn (refused d) h = tt
+  fairly-is kn (gave d c) h = go (last_at FACTS 0 c) (last_at FACTS 8 c) refl refl h
+    where
+      t : ℕ → ℕ
+      t = (chain_of G c).storage
+      go : (a b : Option Exp) → last_at FACTS 0 c ≡ a → last_at FACTS 8 c ≡ b → both_words p a b ≡ true → Fair_supply s t
+      go none b e f h = absurd (grind_qf h)
+      go (some T) none e f h = absurd (grind_qf h)
+      go (some T) (some o) e f h =
+        let u : _ = both_true _ _ h in let r : _ = packs-is G fair o p (u.0) w in
+        let t0 : t 0 ≡ va T = last-is G fair FACTS kn 0 c T e in
+        let t8 : t 8 ≡ va o = last-is G fair FACTS kn 8 c o f in
+        let n0 : va (new0 o) ≡ reserve0 t = sym (ap (λ x. x % 2 ^ 112) t8 ∙ r.0.0) in
+        let n1 : va (new1 o) ≡ reserve1 t = sym (ap (λ x. x / 2 ^ 112 % 2 ^ 112) t8 ∙ r.0.1) in
+        let made : (S : Exp) → shares_right p T o S ≡ true → Fair_supply s t = λ S q.
+          let v : _ = shares-is T o S q in
+          (va S, (v.0, subst {A = ℕ × (ℕ × ℕ)} (λ x. ((va S ≡ 0) × (x.0 * x.0 ≤ x.1.0 * x.1.1)) ⊎ ((reserve0 s * x.0 ≤ x.1.0 * va S) × (reserve1 s * x.0 ≤ x.1.1 * va S)))
+            {x = (va T, (va (new0 o), va (new1 o)))} {y = (t 0, (reserve0 t, reserve1 t))} (λ i. (sym t0 i, (n0 i, n1 i))) (v.1))) in
+        either_way (made SUPPLY) (λ q. either_way (made (with_fee p ROOT)) (made (with_fee p (named 0 (num 0)))) (either_true (shares_right p T o (with_fee p ROOT)) _ q)) (either_true (shares_right p T o SUPPLY) _ (u.1))
+        where
+          either_way : {P Q R : Type 0} → (P → R) → (Q → R) → P ⊎ Q → R
+          either_way f g (inl a) = f a
+          either_way f g (inr b) = g b
+
+-- However a call to `mint` goes: if it isn't undone, it gives no more shares than what came in is worth.
+pub mint-fair : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → To mint.selector C →
+  Known (met O C o c w names names-small (tree_with FACTS)) (far mint.keys) →
+  (e : Ending Rest) × (((m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e)) × Fairly c e)
+mint-fair O C o c w to keys = ends O C o c w FACTS fair_shares (Fairly c) (mint-right.0) checked
+  (joined (met O C o c w names names-small (tree_with FACTS)) (calling mint.selector) (far mint.keys) (calling-is (met O C o c w names names-small (tree_with FACTS)) mint.selector omega to) keys)
+  (λ fair p v kn. fairly-is (met O C o c w names names-small (tree_with FACTS)) fair named-root p v kn)

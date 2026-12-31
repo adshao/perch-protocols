@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The functions that only look: each writes nothing.
+from package.proofs.Calls use calling
+from package.proofs.Rules use Right_for_others, anybody
+from std.List use []
+from std.Path use refl
+
+pub DEFAULT_ADMIN_ROLE-right : Right_for_others (anybody) (calling 0xa217fddf) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+DEFAULT_ADMIN_ROLE-right = (refl, refl)
+pub MANAGER-right : Right_for_others (anybody) (calling 0x1b2df850) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+MANAGER-right = (refl, refl)
+pub OPERATOR-right : Right_for_others (anybody) (calling 0x983d2737) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+OPERATOR-right = (refl, refl)
+pub PAUSER-right : Right_for_others (anybody) (calling 0xd9dc8694) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+PAUSER-right = (refl, refl)
+pub UPGRADE_INTERFACE_VERSION-right : Right_for_others (anybody) (calling 0xad3cb1cc) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+UPGRADE_INTERFACE_VERSION-right = (refl, refl)
+pub getPriceOf-right : Right_for_others (anybody) (calling 0x4b6cfbc3) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+getPriceOf-right = (refl, refl)
+pub brokers-right : Right_for_others (anybody) (calling 0x2b9a878a) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+brokers-right = (refl, refl)
+pub defaultMarketFee-right : Right_for_others (anybody) (calling 0xaebad6fb) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+defaultMarketFee-right = (refl, refl)
+pub domainSeparator-right : Right_for_others (anybody) (calling 0xf698da25) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+domainSeparator-right = (refl, refl)
+pub feeRecipient-right : Right_for_others (anybody) (calling 0x46904840) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+feeRecipient-right = (refl, refl)
+pub flashLoanTokenBlacklist-right : Right_for_others (anybody) (calling 0x02c48ef6) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+flashLoanTokenBlacklist-right = (refl, refl)
+pub getPrice-right : Right_for_others (anybody) (calling 0x15a45656) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+getPrice-right = (refl, refl)
+pub getRoleAdmin-right : Right_for_others (anybody) (calling 0x248a9ca3) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+getRoleAdmin-right = (refl, refl)
+pub getRoleMember-right : Right_for_others (anybody) (calling 0x9010d07c) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+getRoleMember-right = (refl, refl)
+pub getRoleMemberCount-right : Right_for_others (anybody) (calling 0xca15c873) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+getRoleMemberCount-right = (refl, refl)
+pub hasRole-right : Right_for_others (anybody) (calling 0x91d14854) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+hasRole-right = (refl, refl)
+pub idToMarketParams-right : Right_for_others (anybody) (calling 0x2c3c9157) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+idToMarketParams-right = (refl, refl)
+pub isAuthorized-right : Right_for_others (anybody) (calling 0x65e4ad9e) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+isAuthorized-right = (refl, refl)
+pub isHealthy-right : Right_for_others (anybody) (calling 0x2c2c904f) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+isHealthy-right = (refl, refl)
+pub isIrmEnabled-right : Right_for_others (anybody) (calling 0xf2b863ce) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+isIrmEnabled-right = (refl, refl)
+pub isLiquidationWhitelist-right : Right_for_others (anybody) (calling 0x294935d9) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+isLiquidationWhitelist-right = (refl, refl)
+pub isLltvEnabled-right : Right_for_others (anybody) (calling 0xb485f3b8) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+isLltvEnabled-right = (refl, refl)
+pub isWhiteList-right : Right_for_others (anybody) (calling 0xd657177d) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+isWhiteList-right = (refl, refl)
+pub market-right : Right_for_others (anybody) (calling 0x5c60e39a) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+market-right = (refl, refl)
+pub minLoan-right : Right_for_others (anybody) (calling 0x282b870e) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+minLoan-right = (refl, refl)
+pub minLoanValue-right : Right_for_others (anybody) (calling 0x3d50fde2) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+minLoanValue-right = (refl, refl)
+pub nonce-right : Right_for_others (anybody) (calling 0x70ae92d2) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+nonce-right = (refl, refl)
+pub paused-right : Right_for_others (anybody) (calling 0x5c975abb) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+paused-right = (refl, refl)
+pub position-right : Right_for_others (anybody) (calling 0x93c52062) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+position-right = (refl, refl)
+pub providers-right : Right_for_others (anybody) (calling 0x1e6189b4) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+providers-right = (refl, refl)
+pub proxiableUUID-right : Right_for_others (anybody) (calling 0x52d1902d) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+proxiableUUID-right = (refl, refl)
+pub supportsInterface-right : Right_for_others (anybody) (calling 0x01ffc9a7) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+supportsInterface-right = (refl, refl)
+pub vaultBlacklist-right : Right_for_others (anybody) (calling 0xd09e2692) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+vaultBlacklist-right = (refl, refl)

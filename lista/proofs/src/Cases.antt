@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- A liquidation in 16 cases, each of which is checked by itself: whether anybody may liquidate or only a list, whether the
+-- call says how much to seize or how much to repay, whether it wants to be called back, and whether interest
+-- is to be added first.
+from Prim.Native.Nat use ◌-◌, ◌^◌
+from lifter.Places use Facts
+from lifter.Terms use Exp, asked, duo, held, input, num, uno
+from std.Bool use Bool, cond
+from std.List use [], ◌++◌, ◌∷◌
+from package.proofs.Calls use Entry, MARKET, list_at, liquidate
+from package.proofs.Stretch use after
+
+pub record Case : Type 0 where
+  pub listed : Bool
+  pub seizes : Bool
+  pub calls_back : Bool
+  -- Whether time has passed since interest was last added.
+  pub later : Bool
+
+-- That this is zero, or isn't.
+abbrev zero_if_not : Bool → Exp → Facts
+zero_if_not b e = (cond b (uno 21 e) e, 0) ∷ []
+abbrev pub SINCE : Exp
+SINCE = duo 3 (asked 66 (num 0) 0 0) (duo 22 (num (2 ^ 128 - 1)) (held 0 (after 2 MARKET)))
+
+abbrev pub case_facts : Case → Facts
+case_facts k = zero_if_not k.listed (held 0 (list_at 8)) ++ (zero_if_not k.seizes (input (num 196)) ++ (zero_if_not k.calls_back (input (duo 1 (num 4) (input (num 260)))) ++ zero_if_not k.later SINCE))
+
+abbrev pub liquidate_in : Case → Entry
+liquidate_in k = record { selector = liquidate.selector; hashes = liquidate.hashes ++ case_facts k; slots = liquidate.slots; books = liquidate.books }

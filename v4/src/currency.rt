@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT
+//! Tokens, and the chain's own currency as the address zero. After `Currency`.
+
+use crate::fail::{Outcome, silent, wrapped};
+use crate::state::State;
+use evm::{Address, Bytes, Env, U256};
+
+pub fn is_native(currency: Address) -> bool {
+    currency.bits() == U256::ZERO
+}
+
+/// How much of it this contract has.
+pub fn own_balance(env: &mut Env, state: &State, currency: Address) -> Outcome<U256> {
+    if is_native(currency) {
+        return Ok(env.own_balance());
+    }
+    let mut message = Bytes::new(36);
+    message.set_start(0x70a08231);
+    message.set_word(4, env.this().bits());
+    if !env.look(state, currency, &message) {
+        return Err(env.answer());
+    }
+    if env.answered() < 32 {
+        return Err(silent());
+    }
+    Ok(env.answer().word(0))
+}
+
+/// Send some of it. A token may answer nothing, or `true`.
+pub fn send(env: &mut Env, state: &mut State, currency: Address, to: Address, amount: U256) -> Outcome<()> {
+    if is_native(currency) {
+        return if env.call(state, to, amount, &Bytes::new(0)) { Ok(()) } else { Err(wrapped(env, to, 0, 0xf4b3b1bc)) };
+    }
+    let mut message = Bytes::new(68);
+    message.set_start(0xa9059cbb);
+    message.set_word(4, to.bits());
+    message.set_word(36, amount);
+    let called = env.call(state, currency, U256::ZERO, &message);
+    let size = env.answered();
+    if called && (size == 0 || size >= 32 && env.answer().word(0) == U256::ONE) {
+        Ok(())
+    } else {
+        Err(wrapped(env, currency, 0xa9059cbb, 0xf27f64e4))
+    }
+}

@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What a theorem about a function takes from the call: that it is one to this function.
+from Prim.Native.Nat use ℕ, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Places use Facts, Known
+from lifter.Terms use Scene
+from lifter.World use Call, W, binary, bit, fetch
+from native.Bool use ltb-eq-false_iff
+from native.Nat use mod-eq_of_lt
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from package.proofs.Calls use calling
+
+-- The call is one to the function with this selector.
+abbrev pub To : ℕ → Call → Type 0
+To s C = (4 ≤ C.size) × (fetch 32 C.input 0 / 2 ^ 224 ≡ s)
+
+pub joined : {Rest : Type 0} → (G : Scene Rest) → (f g : Facts) → Known G f → Known G g → Known G (f ++ g)
+joined G [] g h k = k
+joined G (p ∷ f) g h k = (h.0, joined G f g (h.1) k)
+
+pub calling-is : {Rest : Type 0} → (G : Scene Rest) → (s : ℕ) → s < 2 ^ 32 → To s G.call → Known G (calling s)
+unfolding binary
+calling-is G s l to = (to.1 ∙ sym (mod-eq_of_lt {n = s} {m = W} (omega l)), (ap bit ((ltb-eq-false_iff G.call.size 4).1 (to.0)), tt))

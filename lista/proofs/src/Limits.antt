@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The fee that a new market gets: whoever sets it can't make it more than a quarter of the interest.
+from Prim.Native.Nat use ◌≤◌
+from lifter.Cases use Step
+from lifter.Course use Rule
+from lifter.Places use Facts, Known, denied, denied-is, more-not
+from lifter.Sums use is, is-is, or, or-is
+from lifter.Terms use Ordinary, Scene, Words, atom, duo, eval, held, num
+from lifter.Walk use SChain
+from lifter.World use Call, Chain, Outside, W
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Calls use MANAGER, calling, role_of
+from package.proofs.Market use MOST
+from package.proofs.Rules use Let_in, Who, let_in, let_in-is, with_role
+from package.proofs.Runs use Keeps, Right, Runs, runs, scene_of
+from package.proofs.Stretch use with_last, with_last-is
+
+abbrev pub Limited : Rule
+Limited s t = (t 12 ≡ s 12) ⊎ (t 12 ≤ MOST)
+
+abbrev limited : Facts → List Step → SChain → Bool
+limited f p s = with_last f s.epoch (num 12) s.stored (λ v. or (is v (held s.epoch (num 12))) (denied f (duo 17 v (num MOST))))
+abbrev TO_SET : Who
+TO_SET = with_role (role_of MANAGER (atom 0))
+
+pub setDefaultMarketFee-right : Right (calling 0x7a315e77) (num 12 ∷ []) [] limited (let_in TO_SET)
+unfolding lifter.World.binary lifter.World.unary
+setDefaultMarketFee-right = (refl, refl)
+
+pub for_limit : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → let G : Scene Rest = scene_of O C o c w (calling 0x7a315e77) in Known G (calling 0x7a315e77) →
+  Runs O C c (Keeps G (num 12 ∷ []) [] Limited (λ d. Let_in G TO_SET))
+for_limit O C o c w kn = let G : Scene _ = scene_of O C o c w (calling 0x7a315e77) in
+  runs O C o c w (calling 0x7a315e77) (num 12 ∷ []) [] limited (let_in TO_SET) Limited (λ d. Let_in G TO_SET) setDefaultMarketFee-right kn
+    (λ fair p v k s h. with_last-is G fair _ k s.epoch s.stored (num 12) _ h (λ v e q. or-is _ _ (λ z. inl (e ∙ ap (eval G) (is-is v (held s.epoch (num 12)) z)))
+      (λ z. inr (subst (λ t. t ≤ MOST) (sym e) (subst (λ t. eval G v ≤ t) (mod-eq_of_lt {n = MOST} {m = W} omega) (more-not _ _ (denied-is G fair _ k (duo 17 v (num MOST)) z))))) q))
+    (λ fair p v k s h. let_in-is G fair _ k p v s TO_SET h)

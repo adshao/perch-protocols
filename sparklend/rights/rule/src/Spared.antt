@@ -1,0 +1,134 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the rule means for one person. Some requests are made at somebody's expense: to burn or to seize their deposit, to take their
+-- money, and to mint a debt for them that they ask for themselves. Each of these names that person as its first word. Whoever isn't
+-- named so by a call is no worse off after it, if the tokens don't make them so without being asked to.
+from Prim.Native.Nat use ℕ, suc, ◌*◌, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Terms use Words
+from lifter.World use Call, Chain, Outside, Request
+from native.Bool use eqb
+from native.Nat use pow-add
+from rights.Asking use All_small, Asks, laid, many
+from rights.Inside use one-way
+from rights.Rights use All_given, Given, Kept_by, Request_as, Rightful_request, Rights, anything, held_at, named, points_to, says
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What is asked at the expense of whom the first word names: `burn` and `transferOnLiquidation` of a deposit's token, `mint` of any
+-- token, for a debt may be minted for whoever asks for it themselves, and `transferFrom`.
+abbrev pub AT_EXPENSE : List ℕ
+AT_EXPENSE = 0xD7020D0A ∷ 0xF866C319 ∷ 0xB3F1C93D ∷ 0x23B872DD ∷ []
+
+abbrev pub one_of : List ℕ → ℕ → Bool
+one_of [] f = false
+one_of (g ∷ gs) f = cond (eqb g f) true (one_of gs f)
+
+-- That a request is made at this person's expense.
+abbrev pub Takes_from : ℕ → Request → Type 0
+Takes_from u r = (f : ℕ) × ((one_of AT_EXPENSE f ≡ true) × ((xs : List ℕ) × Asks r 241 f (u ∷ xs)))
+
+-- That none of the listed requests names this person so. One of them that doesn't say whom it names isn't good enough.
+abbrev first_other : Call → ℕ → List Given → Type 0
+first_other C u (says n ∷ gs) = named C n ≡ u → ⊥
+first_other C u _ = ⊥
+abbrev pub Not_named : Call → ℕ → List Request_as → Type 0
+Not_named C u [] = Unit
+Not_named C u (a ∷ rs) = (a.kind ≡ 241) × (cond (one_of AT_EXPENSE a.function) (first_other C u a.words) Unit × Not_named C u rs)
+
+-- The same request can't be read in two ways: the function and the first word are what they are.
+laid-is : (xs : List ℕ) → All_small xs → (n : ℕ) → (s : ℕ) × ((s < 256 ^ (32 * many xs)) × (laid n xs ≡ n * 256 ^ (32 * many xs) + s))
+laid-is [] h n = (0, (omega, omega))
+laid-is (x ∷ xs) h n = let u : _ = laid-is xs (h.1) (n * 256 ^ 32 + x) in join (u.0) (u.1.0) (u.1.1) (256 ^ (32 * many xs)) refl
+  where
+    p : 256 ^ (32 * suc (many xs)) ≡ 256 ^ 32 * 256 ^ (32 * many xs)
+    p = ap (λ t. 256 ^ t) {x = 32 * suc (many xs)} {y = 32 + 32 * many xs} omega ∙ pow-add 256 32 (32 * many xs)
+    join : (s : ℕ) → s < 256 ^ (32 * many xs) → laid (n * 256 ^ 32 + x) xs ≡ (n * 256 ^ 32 + x) * 256 ^ (32 * many xs) + s → (Q : ℕ) → 256 ^ (32 * many xs) ≡ Q →
+      (s : ℕ) × ((s < 256 ^ (32 * suc (many xs))) × (laid (n * 256 ^ 32 + x) xs ≡ n * 256 ^ (32 * suc (many xs)) + s))
+    join s l e Q q = (x * Q + s, (subst (λ t. x * Q + s < t) (sym (p ∙ ap (λ t. 256 ^ 32 * t) q)) below, e ∙ ap (λ t. (n * 256 ^ 32 + x) * t + s) q ∙ parted ∙ ap (λ t. n * t + (x * Q + s)) (sym (p ∙ ap (λ t. 256 ^ 32 * t) q))))
+      where
+        below : x * Q + s < 256 ^ 32 * Q
+        below = grind (h.0, l, q)
+        parted : (n * 256 ^ 32 + x) * Q + s ≡ n * (256 ^ 32 * Q) + (x * Q + s)
+        parted = grind
+
+function-first : (r : Request) → (o f : ℕ) → (xs : List ℕ) → Asks r o f xs → (e : ℕ) → r.size ≡ 4 + e → (t : ℕ) × ((t < 256 ^ e) × (r.input ≡ f * 256 ^ e + t))
+function-first r o f xs a e q = let u : _ = laid-is xs a.words f in go (u.0) (u.1.0) (u.1.1) (256 ^ (32 * many xs)) refl (256 ^ a.after) refl
+  where
+    p : 256 ^ e ≡ 256 ^ (32 * many xs) * 256 ^ a.after
+    p = ap (λ t. 256 ^ t) {x = e} {y = 32 * many xs + a.after} (omega (q, a.size)) ∙ pow-add 256 (32 * many xs) a.after
+    go : (s : ℕ) → s < 256 ^ (32 * many xs) → laid f xs ≡ f * 256 ^ (32 * many xs) + s → (M : ℕ) → 256 ^ (32 * many xs) ≡ M → (A : ℕ) → 256 ^ a.after ≡ A → (t : ℕ) × ((t < 256 ^ e) × (r.input ≡ f * 256 ^ e + t))
+    go s l h M m A n = (s * A + a.others, (subst (λ t. s * A + a.others < t) (sym whole) below, a.input ∙ (λ i. h i * n i + a.others) ∙ ap (λ t. (f * t + s) * A + a.others) m ∙ parted ∙ ap (λ t. f * t + (s * A + a.others)) (sym whole)))
+      where
+        whole : 256 ^ e ≡ M * A
+        whole = p ∙ (λ i. m i * n i)
+        few : a.others < A
+        few = subst (λ t. a.others < t) n a.few
+        below : s * A + a.others < M * A
+        below = grind (subst (λ t. s < t) m l, few)
+        parted : (f * M + s) * A + a.others ≡ f * (M * A) + (s * A + a.others)
+        parted = grind
+
+same-function : (r : Request) → (o p f g : ℕ) → (xs ys : List ℕ) → Asks r o f xs → Asks r p g ys → f ≡ g
+same-function r o p f g xs ys a b = let e : ℕ = 32 * many xs + a.after in
+  let u : _ = function-first r o f xs a e (omega a.size) in let v : _ = function-first r p g ys b e (omega a.size) in
+  (one-way (256 ^ e) f g (u.0) (v.0) (u.1.0) (v.1.0) (sym (u.1.1) ∙ v.1.1)).0
+
+-- The function and the first word, as one number, are in front too.
+shifted : (r : Request) → (o f x : ℕ) → (xs : List ℕ) → Asks r o f (x ∷ xs) → (e : ℕ) → r.size ≡ 36 + e → (t : ℕ) × ((t < 256 ^ e) × (r.input ≡ (f * 256 ^ 32 + x) * 256 ^ e + t))
+shifted r o f x xs a e q = function-first (record r { size = 4 + e }) o (f * 256 ^ 32 + x) xs
+  (record { kind = a.kind; after = a.after; others = a.others; size = omega (q, a.size); input = a.input; few = a.few; words = a.words.1 }) e refl
+same-first : (r : Request) → (o p f g x y : ℕ) → (xs ys : List ℕ) → Asks r o f (x ∷ xs) → Asks r p g (y ∷ ys) → x ≡ y
+same-first r o p f g x y xs ys a b = let e : ℕ = 32 * many xs + a.after in
+  let u : _ = shifted r o f x xs a e (omega a.size) in let v : _ = shifted r p g y ys b e (omega a.size) in
+  (one-way (256 ^ 32) f g x y (a.words.0) (b.words.0) ((one-way (256 ^ e) _ _ (u.0) (v.0) (u.1.0) (v.1.0) (sym (u.1.1) ∙ v.1.1)).0)).1
+
+-- What somebody has: a deposit and a debt in each token, and how much debt someone else may still make for them. Where the tokens keep
+-- this isn't said, only that it isn't in the pool's own storage.
+pub record Accounts (Rest : Type 0) : Type 0 where
+  pub deposit : ℕ → ℕ → Rest → ℕ
+  pub debt : ℕ → ℕ → Rest → ℕ
+  pub allowed : ℕ → ℕ → ℕ → Rest → ℕ
+
+-- That `u` is no worse off: no deposit is smaller, and no debt has grown by more than `by` used up of what `u` allowed them.
+abbrev pub No_worse : {Rest : Type 0} → Accounts Rest → ℕ → ℕ → Chain Rest → Chain Rest → Type 0
+No_worse A u by d e = (t : ℕ) → (A.deposit t u d.rest ≤ A.deposit t u e.rest) × (A.debt t u e.rest + A.allowed t u by e.rest ≤ A.debt t u d.rest + A.allowed t u by d.rest)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (A : Accounts Rest) (u : ℕ) where
+  -- What is asked of the tokens, and of whoever else such a call asks for something, in a call that began at `c`: that `u` is no worse
+  -- off when they have answered, if nothing was asked at the expense of `u`. It is asked only for requests that the list allows, in a
+  -- state in which `u` still was no worse off. It says too that nobody uses being asked to do something to `u` by another way.
+  abbrev pub Nobody_else : Chain Rest → Rights → Type 0
+  Nobody_else c S = (d : Chain Rest) → Words d → No_worse A u C.caller c d → (r : Request) → Rightful_request O C (No_worse A u C.caller c) S.requests r → (Takes_from u r → ⊥) →
+    No_worse A u C.caller d (O.calls r d).chain
+
+  not-taken : (Come : Chain Rest → Type 0) → (rs : List Request_as) → Not_named C u rs → (r : Request) → Rightful_request O C Come rs r → (r.kind ≡ 241) × (Takes_from u r → ⊥)
+  not-taken Come [] free r w = absurd w
+  not-taken Come (a ∷ rs) free r (inr w) = not-taken Come rs (free.1.1) r w
+  not-taken Come (a ∷ rs) free r (inl (to, (xs, (asked, all)))) = (asked.kind ∙ free.0, λ t. go a.words (free.1.0) xs asked all t)
+    where
+      go : (ws : List Given) → cond (one_of AT_EXPENSE a.function) (first_other C u ws) Unit → (xs : List ℕ) → Asks r a.kind a.function xs → All_given O C Come ws xs → Takes_from u r → ⊥
+      go ws other xs asked all (f, (listed, (zs, theirs))) = named_so ws (subst (λ b. cond b (first_other C u ws) Unit)
+          (ap (one_of AT_EXPENSE) (same-function r a.kind 241 a.function f xs (u ∷ zs) asked theirs) ∙ listed) other) xs asked all
+        where
+          named_so : (ws : List Given) → first_other C u ws → (xs : List ℕ) → Asks r a.kind a.function xs → All_given O C Come ws xs → ⊥
+          named_so (says n ∷ gs) other (x ∷ xs) asked all = other (sym (all.0) ∙ same-first r a.kind 241 a.function f x u xs zs asked theirs)
+          named_so (says n ∷ gs) other [] asked all = all
+          named_so [] other xs asked all = other
+          named_so (points_to _ ∷ gs) other xs asked all = other
+          named_so (held_at _ _ ∷ gs) other xs asked all = other
+          named_so (anything ∷ gs) other xs asked all = other
+
+  -- Whom no request of a list names at their expense, is spared by all that the list allows.
+  pub spared : (S : Rights) → Not_named C u S.requests → (c : Chain Rest) → Nobody_else c S → Kept_by O C S (No_worse A u C.caller) c
+  spared S free c others = record {
+    both = λ d e f p q t. (omega (p t, q t), omega (p t, q t));
+    beside = λ d e s q t. subst (λ x. (A.deposit t u d.rest ≤ A.deposit t u x) × (A.debt t u x + A.allowed t u C.caller x ≤ A.debt t u d.rest + A.allowed t u C.caller d.rest)) q (omega, omega);
+    wrote = λ d now key new w t. (omega, omega);
+    asked = λ d wd now r w. let n : _ = not-taken (No_worse A u C.caller c) S.requests free r w in others d wd now r w (n.1) }
+
+-- The list for the function that a call names, in a table with all of them.
+abbrev pub listed_for : List (ℕ × Rights) → ℕ → Option Rights
+listed_for [] f = none
+listed_for (t ∷ ts) f = cond (eqb t.0 f) (some t.1) (listed_for ts f)

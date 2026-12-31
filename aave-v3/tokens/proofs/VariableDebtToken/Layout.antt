@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Where the token for debts keeps what: a mapping has each user's shares, and one word has the total. The controller
+-- of rewards stands in a word above another byte. Another mapping says how much who may borrow for whom.
+from Prim.Native.Nat use ℕ
+
+abbrev pub USERS : ℕ
+USERS = 56
+abbrev pub TOTAL : ℕ
+TOTAL = 58
+abbrev pub CONTROLLER : ℕ
+CONTROLLER = 61
+abbrev pub ASSET : ℕ
+ASSET = 55
+abbrev pub ALLOWED : ℕ
+ALLOWED = 54

@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What a contract is given that another one runs by a DELEGATECALL. The request has its input as one number. Here the words that
+-- the request was made of are read again from the bytes that the other code finds.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌<◌
+from lifter.Kept use Among, calls_to
+from lifter.Machine use nth
+from lifter.Memory use fetch-split
+from lifter.Terms use Ordinary, fetch-small
+from lifter.World use Bytes, Call, Outside, Request, binary, fetch
+from native.Bool use ltb-eq-false_iff
+from native.Nat use add-mul-div_right, div-eq_of_lt, mod-eq_of_lt
+from rights.Asking use All_small, Asks, laid, many
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- The call in which the other code runs: its input is the request's, and it has the caller and the storage of who asked.
+pub record Runs_as {Rest : Type 0} (O : Outside Rest) (C : Call) (r : Request) (D : Call) : Type 0 where
+  pub ordinary : Ordinary O D
+  pub size : D.size ≡ r.size
+  pub input : fetch D.size D.input 0 ≡ r.input
+  pub caller : D.caller ≡ C.caller
+  pub self : D.self ≡ C.self
+
+-- A number has one quotient and one rest.
+quotient : (p a r : ℕ) → 0 < p → r < p → (r + a * p) / p ≡ a
+quotient p a r z l = add-mul-div_right r a z ∙ ap (λ t. t + a) (div-eq_of_lt l) ∙ omega
+pub one-way : (p a b r s : ℕ) → r < p → s < p → a * p + r ≡ b * p + s → (a ≡ b) × (r ≡ s)
+one-way p a b r s l k e =
+  let q : a ≡ b = sym (quotient p a r omega l) ∙ ap (λ t. t / p) {x = r + a * p} {y = s + b * p} omega ∙ quotient p b s omega k in
+  (q, omega (e, ap (λ t. t * p) q))
+
+from-front : (p q : ℕ) → (m : Bytes) → fetch (p + q) m 0 ≡ fetch p m 0 * 256 ^ q + fetch q m p
+from-front p q m = fetch-split p q m 0 ∙ ap (λ t. fetch p m 0 * 256 ^ q + fetch q m t) {x = 0 + p} {y = p} omega
+
+mod _ (m : Bytes) (bytes : (i : ℕ) → m i < 256) where
+  words-are : (xs : List ℕ) → (s n : ℕ) → All_small xs → fetch (s + 32 * many xs) m 0 ≡ laid n xs →
+    (fetch s m 0 ≡ n) × ((k x : ℕ) → nth k xs ≡ some x → fetch 32 m (s + 32 * k) ≡ x)
+  words-are [] s n h e = (ap (λ t. fetch t m 0) {x = s} {y = s + 32 * 0} omega ∙ e, λ k x q. absurd (grind_qf q))
+  words-are (y ∷ xs) s n h e =
+    let u : _ = words-are xs (s + 32) (n * 256 ^ 32 + y) (h.1) (ap (λ t. fetch t m 0) {x = s + 32 + 32 * many xs} {y = s + 32 * suc (many xs)} omega ∙ e) in
+    let v : _ = one-way (256 ^ 32) (fetch s m 0) n (fetch 32 m s) y (fetch-small 32 m s bytes) (h.0) (sym (from-front s 32 m) ∙ u.0) in
+    (v.0, there (v.1) (u.1))
+    where
+      there : fetch 32 m s ≡ y → ((k x : ℕ) → nth k xs ≡ some x → fetch 32 m (s + 32 + 32 * k) ≡ x) → (k x : ℕ) → nth k (y ∷ xs) ≡ some x → fetch 32 m (s + 32 * k) ≡ x
+      there a b zero x q = ap (fetch 32 m) {x = s + 32 * 0} {y = s} omega ∙ a ∙ grind_qf q
+      there a b (suc k) x q = ap (fetch 32 m) {x = s + 32 * suc k} {y = s + 32 + 32 * k} omega ∙ b k x q
+
+pub inside : {Rest : Type 0} → (O : Outside Rest) → (C D : Call) → (r : Request) → Runs_as O C r D → (o f : ℕ) → (xs : List ℕ) → f < 2 ^ 32 → Asks r o f xs →
+  Among (calls_to f) D × ((k y : ℕ) → nth k xs ≡ some y → fetch 32 D.input (4 + 32 * k) ≡ y)
+unfolding binary
+inside O C D r ran o f xs small a =
+    (((ltb-eq-false_iff D.size 4).1 (omega long),
+      ap (λ t. t / 2 ^ 224) {x = fetch 32 D.input 0} {y = fetch 28 D.input 4 + f * 2 ^ 224} (from-front 4 28 D.input ∙ omega (v.0)) ∙ quotient (2 ^ 224) f (fetch 28 D.input 4) omega (omega (fetch-small 28 D.input 4 ran.ordinary.inputs)) ∙ sym (mod-eq_of_lt (omega small))), v.1)
+  where
+    n : ℕ
+    n = 4 + 32 * many xs
+    long : D.size ≡ n + a.after
+    long = ran.size ∙ a.size
+    parted : fetch n D.input 0 ≡ laid f xs
+    parted = (one-way (256 ^ a.after) (fetch n D.input 0) (laid f xs) (fetch a.after D.input n) a.others (fetch-small a.after D.input n ran.ordinary.inputs) a.few
+      (sym (from-front n a.after D.input) ∙ ap (λ t. fetch t D.input 0) (sym long) ∙ ran.input ∙ a.input)).0
+    v : (fetch 4 D.input 0 ≡ f) × ((k y : ℕ) → nth k xs ≡ some y → fetch 32 D.input (4 + 32 * k) ≡ y)
+    v = words-are D.input ran.ordinary.inputs xs 4 f a.words parted

@@ -1,0 +1,13 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- That `mint` keeps to the lock, for each way through its tree.
+from Prim.Native.Nat use ◌-◌, ◌^◌
+from package.proofs.Lock use address_at, balance, Entry, facts_of, Right
+from lifter.Terms use duo, num, reply
+from std.List use [], ◌∷◌
+from std.Path use refl
+
+abbrev pub mint : Entry
+mint = record { selector = 0x6a627842; keys = balance (num 0) ∷ balance (address_at 4) ∷ balance (duo 22 (num (2 ^ 160 - 1)) (reply 2 0)) ∷ []; leaves = [] }
+pub mint-right : Right (facts_of mint) mint.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+mint-right = (refl, refl)

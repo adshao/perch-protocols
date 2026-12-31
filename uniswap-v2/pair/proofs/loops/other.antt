@@ -1,0 +1,160 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- The square root as Solidity's compiler wrote it. It looks whether it divides by zero, so the proof also says that
+-- no guess is zero.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from contract use loops, table
+from lifter.Flow use Part, Shorts, block-is, flow_over
+from lifter.Machine use Instructions, len
+from lifter.Places use by_case
+from lifter.Program use Block, Result, dest, halted, nothing, op
+from lifter.Walk use Cuts
+from lifter.World use Call, Ending, Outside, W, World, binary, bit, evm, reverts, unary
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use le_refl, mod-add-div, mul-le-mul
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.loops.Root use guesses, named-root, root
+pub from package.loops.Root use names, names-small
+
+pub mod Root
+
+-- Of the loops, the one whose first block after its test begins with a division.
+abbrev divides : Option Block → Bool
+divides none = false
+divides (some b) = first b.code
+  where
+    first : List lifter.Program.Instr → Bool
+    first (dest ∷ op o ∷ _) = eqb o 4
+    first _ = false
+abbrev root_of : List (List ℕ) → List ℕ
+root_of [] = []
+root_of ((a ∷ b ∷ c ∷ ls) ∷ more) = cond (divides (table c)) (a ∷ b ∷ c ∷ ls) (root_of more)
+root_of (_ ∷ more) = root_of more
+
+abbrev block_at : ℕ → List ℕ → ℕ
+block_at k [] = 0
+block_at zero (l ∷ ls) = l
+block_at (suc k) (l ∷ ls) = block_at k ls
+
+-- Where the function starts, its loop, its two divisions, where the loop is done, what it does with numbers up to 3,
+-- and how it returns.
+abbrev START : ℕ
+START = block_at 0 (root_of loops)
+abbrev LOOP : ℕ
+LOOP = block_at 1 (root_of loops)
+abbrev FIRST : ℕ
+FIRST = block_at 2 (root_of loops)
+abbrev SECOND : ℕ
+SECOND = block_at 3 (root_of loops)
+abbrev DONE : ℕ
+DONE = block_at 4 (root_of loops)
+abbrev SMALL : ℕ
+SMALL = block_at 5 (root_of loops)
+abbrev OUT : ℕ
+OUT = block_at 6 (root_of loops)
+
+abbrev pub cuts : Cuts
+cuts = (START, 0) ∷ []
+
+-- The next guess is again neither too small nor too big.
+abbrev next : ℕ → ℕ → ℕ
+next x y = (y / x + x) % W / 2
+
+quotient-half : (x y : ℕ) → 2 ≤ x → y / x ≤ y / 2
+quotient-half x y h =
+  let a : y / x * 2 ≤ y / x * x = mul-le-mul (le_refl (y / x)) h in
+  let b : y % x + x * (y / x) ≡ y = mod-add-div y x in
+  let c : x * (y / x) ≡ y / x * x = grind in
+  omega (a, b, c)
+
+enough : (x y : ℕ) → 4 ≤ y → 2 ≤ x → 4 ≤ y / x + x
+enough x y l h = by_case _ (eqb x 2)
+  (λ q. let e : x ≡ 2 = (eqb-eq-true_iff x 2).0 q in subst (λ t. 4 ≤ y / t + t) (sym e) (omega l))
+  (λ q. by_case _ (eqb x 3)
+    (λ r. let e : x ≡ 3 = (eqb-eq-true_iff x 3).0 r in subst (λ t. 4 ≤ y / t + t) (sym e) (omega l))
+    (λ r. omega (h, (eqb-eq-false_iff x 2).0 q, (eqb-eq-false_iff x 3).0 r)))
+
+next-is : (x y : ℕ) → 4 ≤ y → y < W → 2 ≤ x → x ≤ y / 2 + 1 → (2 ≤ next x y) × (next x y ≤ y / 2 + 1)
+next-is x y l s h k = let a : 4 ≤ y / x + x = enough x y l h in let b : y / x ≤ y / 2 = quotient-half x y h in (omega (a, b, k, s, l), omega (a, b, k, s, l))
+
+-- The same call, as one that may write.
+abbrev writing : Call → Call
+writing C = record { size = C.size; input = C.input; caller = C.caller; value = C.value; self = C.self; code_size = C.code_size; code = C.code; reads = false }
+
+asked_not : {A : Type 0} → (t : Bool) → (a b : A) → cond (eqb (unary 21 (bit t)) 0) a b ≡ cond t a b
+unfolding unary
+asked_not true a b = refl
+asked_not false a b = refl
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (E : ℕ → List ℕ → World Rest → Result (World Rest) (Ending Rest)) (r : ℕ) (st : List ℕ) (v : World Rest) (back : 2 < r) (room : len st ≤ 900) where
+  abbrev M : Instructions (World Rest) (Ending Rest)
+  M = evm O (writing C)
+  abbrev Fate : Type 0
+  Fate = Result (World Rest) (Ending Rest)
+  abbrev F : ℕ → ℕ → List ℕ → World Rest → Fate
+  F n = flow_over M E table n
+
+  -- The loop's test, and its two ways.
+  asks : (n x z y : ℕ) → F (suc n) LOOP (x ∷ z ∷ y ∷ r ∷ st) v ≡
+    cond (ltb x z) (cond (eqb x 0) (halted (reverts 0 0)) (F n FIRST (y ∷ x ∷ x ∷ 2 ∷ x ∷ x ∷ y ∷ r ∷ st) v)) (F n DONE (x ∷ z ∷ y ∷ r ∷ st) v)
+  unfolding binary unary
+  asks n x z y = block-is M E table n LOOP _ refl (x ∷ z ∷ y ∷ r ∷ st) v (omega room)
+    ∙ asked_not (ltb x z) (cond (eqb x 0) (halted (reverts 0 0)) (F n FIRST (y ∷ x ∷ x ∷ 2 ∷ x ∷ x ∷ y ∷ r ∷ st) v)) (F n DONE (x ∷ z ∷ y ∷ r ∷ st) v)
+
+  divide : (n x y : ℕ) → F (suc (suc n)) FIRST (y ∷ x ∷ x ∷ 2 ∷ x ∷ x ∷ y ∷ r ∷ st) v ≡ F n LOOP (next x y ∷ x ∷ y ∷ r ∷ st) v
+  unfolding binary
+  divide n x y = block-is M E table (suc n) FIRST _ refl (y ∷ x ∷ x ∷ 2 ∷ x ∷ x ∷ y ∷ r ∷ st) v (omega room)
+    ∙ block-is M E table n SECOND _ refl ((y / x + x) % W ∷ 2 ∷ x ∷ x ∷ y ∷ r ∷ st) v (omega room)
+
+  leaves : (n g y : ℕ) → F (suc n) OUT (g ∷ y ∷ r ∷ st) v ≡ F n r (g ∷ st) v
+  leaves n g y = block-is M E table n OUT _ refl (g ∷ y ∷ r ∷ st) v (omega room) ∙ ap (λ t. cond t (F n r (g ∷ st) v) nothing) ((ltb-eq-true_iff 2 r).1 back)
+
+  ready : (n x z y : ℕ) → F (suc (suc n)) DONE (x ∷ z ∷ y ∷ r ∷ st) v ≡ F n r (z ∷ st) v
+  ready n x z y = block-is M E table (suc n) DONE _ refl (x ∷ z ∷ y ∷ r ∷ st) v (omega room) ∙ leaves n z y
+
+  -- It comes back after some steps, with what the guesses end in.
+  loop : (n x z y : ℕ) → 4 ≤ y → y < W → 2 ≤ x → x ≤ y / 2 + 1 → z ≤ n → (m : ℕ) × (F (suc m) LOOP (x ∷ z ∷ y ∷ r ∷ st) v ≡ E r (guesses n x z y ∷ st) v)
+  loop zero x z y l s h k g = (2, asks 2 x z y ∙ ap (λ t. cond t (cond (eqb x 0) (halted (reverts 0 0)) (F 2 FIRST (y ∷ x ∷ x ∷ 2 ∷ x ∷ x ∷ y ∷ r ∷ st) v)) (F 2 DONE (x ∷ z ∷ y ∷ r ∷ st) v))
+    ((ltb-eq-false_iff x z).1 (omega g)) ∙ ready 0 x z y)
+  loop (suc n) x z y l s h k g = by_case _ (ltb x z)
+    (λ q. let i : _ = next-is x y l s h k in let rest : (m : ℕ) × (F (suc m) LOOP (next x y ∷ x ∷ y ∷ r ∷ st) v ≡ E r (guesses n (next x y) x y ∷ st) v) = loop n (next x y) x y l s (i.0) (i.1) (omega (g, (ltb-eq-true_iff x z).0 q)) in
+      let m : ℕ = suc (suc (suc (rest.0))) in
+      (m, asks m x z y ∙ (λ i. cond (q i) (cond ((eqb-eq-false_iff x 0).1 (λ e. absurd (omega (e, h))) i) (halted (reverts 0 0)) (F m FIRST (y ∷ x ∷ x ∷ 2 ∷ x ∷ x ∷ y ∷ r ∷ st) v)) (F m DONE (x ∷ z ∷ y ∷ r ∷ st) v))
+        ∙ divide (suc (rest.0)) x y ∙ rest.1 ∙ ap (λ t. E r (cond t (guesses n (next x y) x y) z ∷ st) v) (sym q)))
+    (λ q. (2, asks 2 x z y ∙ ap (λ t. cond t (cond (eqb x 0) (halted (reverts 0 0)) (F 2 FIRST (y ∷ x ∷ x ∷ 2 ∷ x ∷ x ∷ y ∷ r ∷ st) v)) (F 2 DONE (x ∷ z ∷ y ∷ r ∷ st) v)) q
+      ∙ ready 0 x z y ∙ ap (λ t. E r (cond t (guesses n (next x y) x y) z ∷ st) v) (sym q)))
+
+  begins : (n y : ℕ) → F (suc n) START (y ∷ r ∷ st) v ≡ cond (ltb 3 y) (F n LOOP ((y / 2 + 1) % W ∷ y ∷ y ∷ r ∷ st) v) (F n SMALL (0 ∷ y ∷ r ∷ st) v)
+  unfolding binary unary
+  begins n y = block-is M E table n START _ refl (y ∷ r ∷ st) v (omega room) ∙ asked_not (ltb 3 y) (F n LOOP ((y / 2 + 1) % W ∷ y ∷ y ∷ r ∷ st) v) (F n SMALL (0 ∷ y ∷ r ∷ st) v)
+
+  zero_not : (y : ℕ) → (f : ℕ → Fate) → cond (eqb (unary 21 y) 0) (f 1) (f 0) ≡ f (cond (ltb 0 y) 1 0)
+  unfolding unary
+  zero_not zero f = refl
+  zero_not (suc y) f = ap (λ t. cond (eqb (bit t) 0) (f 1) (f 0)) ((eqb-eq-false_iff (suc y) 0).1 (λ e. absurd (omega e))) ∙ sym (ap (λ t. f (cond t 1 0)) ((ltb-eq-true_iff 0 (suc y)).1 omega))
+
+  short : (y : ℕ) → F 2 SMALL (0 ∷ y ∷ r ∷ st) v ≡ E r (cond (ltb 0 y) 1 0 ∷ st) v
+  short y = block-is M E table 1 SMALL _ refl (0 ∷ y ∷ r ∷ st) v (omega room) ∙ zero_not y (λ t. F 1 OUT (t ∷ y ∷ r ∷ st) v) ∙ leaves 0 (cond (ltb 0 y) 1 0) y
+
+  pub whole : (y : ℕ) → y < W → (m : ℕ) × (F (suc m) START (y ∷ r ∷ st) v ≡ E r (root y ∷ st) v)
+  unfolding root
+  whole y s = by_case _ (ltb 3 y)
+    (λ q. let l : 3 < y = (ltb-eq-true_iff 3 y).0 q in let e : (y / 2 + 1) % W ≡ (1 + y / 2) % W = omega in let e' : (1 + y / 2) % W ≡ y / 2 + 1 = omega s in
+      let g : (m : ℕ) × (F (suc m) LOOP ((1 + y / 2) % W ∷ y ∷ y ∷ r ∷ st) v ≡ E r (guesses y ((1 + y / 2) % W) y y ∷ st) v) = loop y ((1 + y / 2) % W) y y (omega l) s (omega (e', l)) (omega e') (le_refl y) in
+      (suc (g.0), begins (suc (g.0)) y ∙ (λ i. cond (q i) (F (suc (g.0)) LOOP (e i ∷ y ∷ y ∷ r ∷ st) v) (F (suc (g.0)) SMALL (0 ∷ y ∷ r ∷ st) v)) ∙ g.1
+        ∙ ap (λ t. E r (cond t (guesses y ((1 + y / 2) % W) y y) (cond (ltb 0 y) 1 0) ∷ st) v) (sym q)))
+    (λ q. (2, begins 2 y ∙ ap (λ t. cond t (F 2 LOOP ((y / 2 + 1) % W ∷ y ∷ y ∷ r ∷ st) v) (F 2 SMALL (0 ∷ y ∷ r ∷ st) v)) q ∙ short y
+      ∙ ap (λ t. E r (cond t (guesses y ((1 + y / 2) % W) y y) (cond (ltb 0 y) 1 0) ∷ st) v) (sym q)))
+
+-- What the reading of the bytecode asks of a cut.
+pub cut-right : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → C.reads ≡ false → Shorts (evm O C) table names cuts
+cut-right {Rest} O C h = ((λ E x r st v back room s. subst (λ (t : Bool). (n : ℕ) × (flow_over (evm O (record { size = C.size; input = C.input; caller = C.caller; value = C.value; self = C.self; code_size = C.code_size; code = C.code; reads = t })) E table (suc n) START (x ∷ r ∷ st) v ≡ E r (names 0 x ∷ st) v)) (sym h)
+  (let g : _ = whole O C E r st v back room x s in (g.0, g.1 ∙ ap (λ t. E r (t ∷ st) v) (sym (named-root x s))))), tt)
+
+-- And no part of it has a proof of its own.
+abbrev pub parts : List Part
+parts = []
+pub parts-fit : {Rest : Type 0} → Outside Rest → (C : Call) → C.reads ≡ false → Unit {0}
+parts-fit O C h = tt

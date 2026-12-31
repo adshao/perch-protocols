@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What more than one rule needs: what the pool's slot 0 has, whether the storage is as it was, and that the pool calls
+-- somebody.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went
+from lifter.Course use only, only-is, value-is, value_at
+from lifter.Facts use written
+from lifter.Fields use field, field-is
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is
+from lifter.Rule use seen, seen-is
+from lifter.Sums use is, is-is, or, or-is
+from lifter.Terms use Exp, Fair, Scene, atom, chain_at, duo, eval, eval-small, held, num
+from lifter.Walk use SChain
+from lifter.World use Chain, Outside, Request, W, binary, bit
+from loops use SELF
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from package.proofs.Pool use open_byte
+from package.proofs.Sent use with_open
+
+-- From u to v by a call of this account, which gets nothing with it.
+abbrev pub Tells : {Rest : Type 0} → Outside Rest → ℕ → (ℕ → ℕ) → Chain Rest → Chain Rest → Type 0
+Tells O who then u v = (r : Request) × ((d : Chain _) ×
+  (((d.rest ≡ u.rest) × ((x : ℕ) → d.storage x ≡ then x)) × (((r.kind ≡ 241) × (r.target ≡ who)) × ((r.value ≡ 0) × (((O.calls r d).result ≡ 0 → ⊥) × (v ≡ (O.calls r d).chain))))))
+
+abbrev pub SLOT : ℕ → Exp
+SLOT n = held n (num 0)
+-- Whether the pool's slot 0 is as it was after n calls, but for this in the byte that says whether it is open.
+abbrev pub slot_with : Facts → ℕ → ℕ → Exp → Bool
+slot_with f b n z = is (field f z 240 8) (num b) && (is (field f z 0 240) (field f (SLOT n) 0 240) && is (field f z 248 8) (field f (SLOT n) 248 8))
+abbrev pub is_some : {A : Type 0} → (A → Bool) → Option A → Bool
+is_some good none = false
+is_some good (some v) = good v
+-- Whether these writes only put this in that byte.
+abbrev pub only_open : Facts → ℕ → ℕ → List (Exp × Exp) → Bool
+only_open f b n ws = only (num 0 ∷ []) ws && is_some (slot_with f b n) (value_at f n (num 0) ws)
+-- Whether the storage is what it was at first, but shut. `b` says whether it was so after the last call.
+abbrev pub rests_in : Facts → Bool → ℕ → List (Exp × Exp) → Bool
+rests_in f b n [] = b
+rests_in f b n (w ∷ ws) = only (num 0 ∷ []) (w ∷ ws) && is_some (slot_with f 0 n) (value_at f n (num 0) (w ∷ ws))
+abbrev pub rests : Facts → Bool → SChain → Bool
+rests f b s = rests_in f b s.epoch s.stored
+
+abbrev pub known_self : List Step → Bool
+known_self p = or (is SELF (atom 2)) (seen (duo 20 SELF (atom 2)) true p)
+
+abbrev pub nought : Facts → Exp → Bool
+nought f e = or (is e (num 0)) (or (denied f e) (denied f (duo 17 e (num 0))))
+
+-- Nothing is more than a word that is 0.
+pub none_more : (x : ℕ) → binary 17 x 0 ≡ 0 → x ≡ 0
+unfolding binary
+none_more x h = by_case _ (ltb 0 x) (λ t. absurd (grind_qf (sym (ap bit t) ∙ h))) (λ t. omega ((ltb-eq-false_iff 0 x).0 t))
+
+pub slot_word : (z b o : ℕ) → b < 256 → z < W → o < W → z / 2 ^ 240 % 2 ^ 8 ≡ b % W → z / 2 ^ 0 % 2 ^ 240 ≡ o / 2 ^ 0 % 2 ^ 240 → z / 2 ^ 248 % 2 ^ 8 ≡ o / 2 ^ 248 % 2 ^ 8 → z ≡ o % 2 ^ 240 + (b * 2 ^ 240 + o / 2 ^ 248 * 2 ^ 248)
+slot_word z b o l h k p q r = omega (l, h, k, p, ap (λ t. t % 2 ^ 240) (sym (native.Nat.div-one z)) ∙ q ∙ ap (λ t. t % 2 ^ 240) (native.Nat.div-one o), r)
+pub not_above : (h r n : ℕ) → h < W → r < W → binary 16 (binary 1 h r) h ≡ 0 → binary 17 (binary 1 h r) n ≡ 0 → h + r ≤ n
+unfolding binary
+not_above h r n lh lr p q = omega (lh, lr, no _ _ p, no _ _ q)
+  where
+    no : (x y : ℕ) → bit (ltb x y) ≡ 0 → y ≤ x
+    no x y h = by_case _ (ltb x y) (λ t. absurd (grind_qf (sym (ap bit t) ∙ h))) (λ t. (ltb-eq-false_iff x y).0 t)
+
+pub is_some-is : {A : Type 0} → (good : A → Bool) → (o : Option A) → is_some good o ≡ true → (v : A) × ((o ≡ some v) × (good v ≡ true))
+is_some-is good none h = absurd (grind_qf h)
+is_some-is good (some v) h = (v, (refl, h))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev small : (e : Exp) → va e < W
+  small = eval-small G fair
+  abbrev base : ℕ → ℕ → ℕ
+  base n = (chain_at G n).storage
+
+  abbrev pub bits : (e : Exp) → (i j : ℕ) → i + j ≤ 256 → va (field f e i j) ≡ va e / 2 ^ i % 2 ^ j
+  bits e i j q = field-is G fair f kn e i j q
+  pub alike_bits : (a b : Exp) → (i k j : ℕ) → i + j ≤ 256 → k + j ≤ 256 → is (field f a i j) (field f b k j) ≡ true → va a / 2 ^ i % 2 ^ j ≡ va b / 2 ^ k % 2 ^ j
+  alike_bits a b i k j p q h = sym (bits a i j p) ∙ ap va (is-is (field f a i j) (field f b k j) h) ∙ bits b k j q
+
+  pub nought-is : (e : Exp) → nought f e ≡ true → va e ≡ 0
+  nought-is e h = or-is (is e (num 0)) (or (denied f e) (denied f (duo 17 e (num 0)))) (λ q. ap va (is-is e (num 0) q))
+    (λ q. or-is (denied f e) (denied f (duo 17 e (num 0))) (λ r. denied-is G fair f kn e r) (λ r. none_more (va e) (denied-is G fair f kn (duo 17 e (num 0)) r)) q) h
+
+  pub slot-is : (b n : ℕ) → b < 256 → (z : Exp) → slot_with f b n z ≡ true → va z ≡ base n 0 % 2 ^ 240 + (b * 2 ^ 240 + base n 0 / 2 ^ 248 * 2 ^ 248)
+  slot-is b n l z h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+    slot_word (va z) b (base n 0) l (small z) (fair.storage n 0) (sym (bits z 240 8 omega) ∙ ap va (is-is (field f z 240 8) (num b) (u.0)))
+      (alike_bits z (SLOT n) 0 0 240 omega omega (v.0)) (alike_bits z (SLOT n) 248 248 8 omega omega (v.1))
+
+  pub self-is : (all : List Step) → Went G all → known_self all ≡ true → va SELF ≡ G.call.self
+  unfolding binary
+  self-is all whole h = or-is (is SELF (atom 2)) _ (λ q. ap va (is-is SELF (atom 2) q)) (λ q. same (eqb (va SELF) G.call.self) (seen-is G (duo 20 SELF (atom 2)) true all q whole) refl) h
+    where
+      same : (t : Bool) → (bit t ≡ 0 → ⊥) → eqb (va SELF) G.call.self ≡ t → va SELF ≡ G.call.self
+      same true k e = (eqb-eq-true_iff _ _).0 e
+      same false k e = absurd (k refl)
+
+  pub was_open : (all : List Step) → Went G all → seen (duo 22 (num 255) (duo 28 (num 240) (SLOT 0))) true all ≡ true → open_byte (base 0) ≡ 0 → ⊥
+  unfolding binary
+  was_open all whole h z = seen-is G (duo 22 (num 255) (duo 28 (num 240) (SLOT 0))) true all h whole (bit_and_comm 255 (base 0 0 / 2 ^ 240) ∙ bit_and-two-pow-sub-one 8 (base 0 0 / 2 ^ 240) ∙ z)
+
+  pub only_open-is : (b n : ℕ) → b < 256 → (ws : List (Exp × Exp)) → only_open f b n ws ≡ true → (x : ℕ) → written G (base n) ws x ≡ with_open b (base n) x
+  only_open-is b n l ws h x = let u : _ = both_true _ _ h in let z : _ = is_some-is (slot_with f b n) (value_at f n (num 0) ws) (u.1) in by_case _ (eqb x 0)
+    (λ q. ap (written G (base n) ws) ((eqb-eq-true_iff x 0).0 q) ∙ value-is G fair f kn n (num 0) ws z.0 (z.1.0) ∙ slot-is b n l z.0 (z.1.1) ∙ ap (with_open b (base n)) (sym ((eqb-eq-true_iff x 0).0 q)))
+    (λ q. only-is G (num 0 ∷ []) (base n) ws (u.0) x ((eqb-eq-false_iff x 0).0 q, tt) ∙ sym (ap (λ c. cond c (base n 0 % 2 ^ 240 + (b * 2 ^ 240 + base n 0 / 2 ^ 248 * 2 ^ 248)) (base n x)) q))

@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Sums over time of the tick and of the inverse of the liquidity, as they were at earlier times. After `Oracle`.
+
+use crate::abi::reasons;
+use crate::slot0::Slot0;
+use evm::{I256, Outcome, Row, Slot, U256};
+
+pub type Observations = Row<Slot, 65535>;
+
+#[derive(Clone, Copy)]
+pub struct Observation {
+    pub time: u32,
+    /// The sum of the tick over the seconds. It wraps around at 56 bits.
+    pub ticks: i64,
+    /// The sum of one part of the liquidity over the seconds, with 128 bits after the point. It wraps around at 160.
+    pub shares: U256,
+    pub is_written: bool,
+}
+
+/// The low 56 bits, as a signed number.
+pub fn short(x: i64) -> i64 {
+    (x << 8) >> 8
+}
+
+pub fn index(i: u32) -> U256 {
+    U256::from(i as u128)
+}
+
+impl Observation {
+    pub fn of(word: U256) -> Observation {
+        Observation {
+            time: word.part(0, 32).low() as u32,
+            ticks: I256::part(word, 32, 56).low() as i64,
+            shares: word.part(88, 160),
+            is_written: word >> 248 != U256::ZERO,
+        }
+    }
+
+    pub fn word(self) -> U256 {
+        let word = U256::from(self.time as u128) | (self.shares << 88) | (U256::from(self.is_written as u128) << 248);
+        word.with_part(32, 56, I256::from(self.ticks as i128).bits())
+    }
+
+    /// The sums at another time, if nothing changed since this one.
+    fn at(self, now: u32, tick: i32, liquidity: u128) -> Observation {
+        let elapsed = now.wrapping_sub(self.time);
+        let by = U256::from(if liquidity > 0 { liquidity } else { 1 });
+        Observation {
+            time: now,
+            ticks: short(self.ticks + tick as i64 * elapsed as i64),
+            shares: self.shares.wrapping_add((U256::from(elapsed as u128) << 128).over(by)).part(0, 160),
+            is_written: true,
+        }
+    }
+}
+
+fn read(all: &Observations, i: u32) -> Observation {
+    Observation::of(all.at(index(i)).get())
+}
+
+/// Keep the sums until now, unless this block has already. Gives the newest observation's place and how many there are.
+pub fn write(all: &mut Observations, start: Slot0, now: u32, liquidity: u128) -> (u32, u32) {
+    let (i, count) = (start.index(), start.count());
+    let last = read(all, i);
+    if last.time == now {
+        return (i, count);
+    }
+    let count = if start.next_count() > count && i + 1 == count { start.next_count() } else { count };
+    let i = (i + 1) % count;
+    all.at_mut(index(i)).set(last.at(now, start.tick(), liquidity).word());
+    (i, count)
+}
+
+/// Whether a time isn't after another. Both are up to 2^32 seconds before `now`, and may have wrapped around.
+fn is_before(now: u32, a: u32, b: u32) -> bool {
+    if a <= now && b <= now {
+        return a <= b;
+    }
+    let far = 1 << 32;
+    let a = if a > now { a as u64 } else { a as u64 + far };
+    let b = if b > now { b as u64 } else { b as u64 + far };
+    a <= b
+}
+
+/// The two neighbours in time of `target`, which isn't before the oldest nor after the newest one.
+fn search(all: &Observations, now: u32, target: u32, i: u32, count: u32) -> (Observation, Observation) {
+    let mut low = (i + 1) % count;
+    let mut high = low + count - 1;
+    loop {
+        let middle = (low + high) / 2;
+        let before = read(all, middle % count);
+        if !before.is_written {
+            low = middle + 1;
+            continue;
+        }
+        let after = read(all, (middle + 1) % count);
+        if !is_before(now, before.time, target) {
+            high = middle - 1;
+        } else if is_before(now, target, after.time) {
+            return (before, after);
+        } else {
+            low = middle + 1;
+        }
+    }
+}
+
+fn around(all: &Observations, start: Slot0, now: u32, target: u32, liquidity: u128) -> Outcome<(Observation, Observation)> {
+    let (i, count) = (start.index(), start.count());
+    let newest = read(all, i);
+    if is_before(now, newest.time, target) {
+        return Ok((newest, newest.at(target, start.tick(), liquidity)));
+    }
+    let oldest = read(all, (i + 1) % count);
+    let oldest = if oldest.is_written { oldest } else { read(all, 0) };
+    if !is_before(now, oldest.time, target) {
+        return Err(reasons::too_old());
+    }
+    Ok(search(all, now, target, i, count))
+}
+
+/// The sums of the ticks and of the shares, so many seconds ago.
+pub fn observe(all: &Observations, start: Slot0, now: u32, ago: u32, liquidity: u128) -> Outcome<(i64, U256)> {
+    if ago == 0 {
+        let last = read(all, start.index());
+        let last = if last.time == now { last } else { last.at(now, start.tick(), liquidity) };
+        return Ok((last.ticks, last.shares));
+    }
+    let target = now.wrapping_sub(ago);
+    let (before, after) = around(all, start, now, target, liquidity)?;
+    if target == before.time {
+        return Ok((before.ticks, before.shares));
+    }
+    if target == after.time {
+        return Ok((after.ticks, after.shares));
+    }
+    let (whole, part) = (after.time.wrapping_sub(before.time), target.wrapping_sub(before.time));
+    let each = short(after.ticks - before.ticks) / whole as i64;
+    let ticks = short(before.ticks.wrapping_add(each.wrapping_mul(part as i64)));
+    let more = after.shares.wrapping_sub(before.shares).part(0, 160);
+    let more = more.wrapping_mul(index(part)).over(index(whole));
+    Ok((ticks, before.shares.wrapping_add(more).part(0, 160)))
+}

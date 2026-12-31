@@ -1,0 +1,378 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Changed from morpho/proofs/src/Debts.antt.
+-- What borrowers owe: a share of the debt gets dearer only by the interest, and that is what the rate and the
+-- time make it. And what suppliers lose by a liquidation is what the borrower still owed, no more.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went, call, test, staged, worked
+from lifter.Course use Rule
+from lifter.Facts use chain_of, request_of, written
+from lifter.Places use Facts, Known, both_true, by_case, denied, left, none-not, numbered, right, some-is
+from lifter.Sums use adds, adds-is, is, is-is, or, or-is, takes, takes-is, times, times-is
+from lifter.Terms use Data, Exp, Fair, Scene, asked, atom, code_at, got, hashed, kept, long, named, trio, uno, chain_at, duo, empty, eval, fill, held, input, num, part, recalled, reply, slice, total, width
+from lifter.Walk use SChain, SRequest
+from lifter.World use Chain, Outside, Request, W, binary, fetch
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Nat use le_refl, mod-add-div, mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Books use ahead, no_more, no_more-is, tame
+from package.proofs.Calls use MARKET
+from package.proofs.Checks use coming, coming-is, going, going-is, high, low, nought, nought-is, priced, priced-is, wide
+from package.proofs.Duties use exact, OWED, owed-is, owing
+from package.proofs.Market use MOST, No_loss, VIRTUAL, borrow_shares, borrowed, fee, low_half, supplied, supply_shares
+from package.proofs.Prices use lending, paying
+from package.proofs.Stretch use Pairs, after, high-is, low-is, with_last, with_last-is
+
+abbrev WAD : ℕ
+WAD = 1000000000000000000
+abbrev WAD2 : ℕ
+WAD2 = 2000000000000000000
+abbrev WAD3 : ℕ
+WAD3 = 3000000000000000000
+
+-- The first three terms of e^z - 1, in units of 10^-18.
+abbrev pub taylor : ℕ → ℕ
+taylor z = z + z * z / WAD2 + z * z / WAD2 * z / WAD3
+
+-- That the rate model answered this when the market asked it for the rate.
+abbrev pub Rated : {Rest : Type 0} → Outside Rest → ℕ → ℕ → Type 0
+Rated O irm rate = (r : Request) × ((d : Chain _) × (((r.target ≡ irm % 2 ^ 160) × (r.input / 256 ^ (r.size - 4) ≡ 0xdc18bb6e)) × (rate ≡ fetch 32 (O.calls r d).bytes 0)))
+-- That this was the time.
+abbrev pub Clock : {Rest : Type 0} → Outside Rest → ℕ → Type 0
+Clock {Rest = Rest} O now = (k : ℕ) × ((rest : Rest) × (now ≡ O.asks 66 0 k rest))
+
+-- What `owed` earns from the time `last` until now, if anything.
+abbrev pub Charged : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → ℕ → Type 0
+Charged O irm last owed x = (rate : ℕ) × ((now : ℕ) × ((Rated O irm rate × Clock O now) × ((last ≤ now) × (x ≡ owed * taylor (rate * (now - last)) / WAD))))
+abbrev pub Earned : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → ℕ → Type 0
+Earned O irm last owed x = (x ≡ 0) ⊎ Charged O irm last owed x
+
+-- No share of the debt gets dearer but by the interest x, unless nothing is owed any more.
+abbrev pub Fair_debts : ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Fair_debts m x s t = (borrowed m t ≡ 0) ⊎ ((1 + borrowed m t) * (VIRTUAL + borrow_shares m s) ≤ (1 + (borrowed m s + x)) * (VIRTUAL + borrow_shares m t))
+
+-- What a liquidation may do besides, to a borrower with nothing left: the slot d with the debt and the collateral
+-- is then zero. `q` shares of the debt were left, no more than the borrower had, and `b` is what they come to,
+-- with `A` owed for `S` shares. That much is taken off what is lent and off what is supplied. With it put back,
+-- no share of the supply would have lost, and none of the debt got dearer but by the interest, unless A is zero.
+abbrev pub Written_off : ℕ → ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Written_off m d x s t = (t d ≡ 0) × ((b : ℕ) × ((q : ℕ) × (let A : ℕ = borrowed m t + b in let S : ℕ = borrow_shares m t + q in
+  (((supplied m t + b ≡ supplied m s + x) × (q ≤ low_half s d)) × (b ≤ owing q A S)) ×
+    (((1 + supplied m s) * (VIRTUAL + supply_shares m t) ≤ (1 + (supplied m t + b)) * (VIRTUAL + supply_shares m s)) × ((A ≡ 0) ⊎ ((1 + A) * (VIRTUAL + borrow_shares m s) ≤ (1 + (borrowed m s + x)) * (VIRTUAL + S)))))))
+
+abbrev pub is_clock : Exp → Bool
+is_clock (asked o a k i) = eqb o 66 && is a (num 0)
+is_clock _ = false
+
+abbrev leads : Data → Bool
+leads (part n e d) = (eqb n 4 && is e (num 0xdc18bb6e)) && tame d
+leads _ = false
+abbrev pub asks_rate : SRequest → Bool
+asks_rate q = is q.target (input (num 100)) && leads q.input
+abbrev rate_at : List Step → Option ℕ
+rate_at [] = none
+rate_at (worked i n xs ∷ p) = rate_at p
+rate_at (staged i k xs t l g zs ∷ p) = rate_at p
+rate_at (test e b ∷ p) = rate_at p
+rate_at (call i q t ∷ p) = cond (asks_rate q) (some i) (rate_at p)
+
+abbrev TWO : Exp → Exp
+TWO z = duo 4 (duo 2 z z) (num WAD2)
+abbrev THREE : Exp → Exp
+THREE z = duo 4 (duo 2 (TWO z) z) (num WAD3)
+abbrev TAYLOR : Exp → Exp
+TAYLOR z = duo 1 (duo 1 z (TWO z)) (THREE z)
+abbrev pub LAST : Facts → Exp
+LAST f = low f (held 0 (after 2 MARKET))
+
+-- The first value that is written under a key.
+abbrev first_to : Exp → Pairs → Exp → Exp
+first_to key [] d = d
+first_to key (p ∷ ws) d = first_to key ws (cond (is p.0 key) p.1 d)
+
+mod _ (f : Facts) (p : List Step) where
+  -- Whether x is the interest on B for the rate r until the time n.
+  abbrev interest_for : Exp → Exp → Exp → Exp → Bool
+  interest_for B x r n = let t : Exp = duo 3 n (LAST f) in let z : Exp = duo 2 r t in
+    ((is x (duo 4 (duo 2 B (TAYLOR z)) (num WAD)) && is_clock n) && (takes f n (LAST f) && times f p r t)) &&
+      ((times f p B (TAYLOR z) && (times f p z z && times f p (TWO z) z)) && (adds f z (TWO z) && adds f (duo 1 z (TWO z)) (THREE z)))
+  abbrev is_interest : Exp → Exp → Bool
+  is_interest B x = elim (rate_at p) [ none ↦ false | some i ↦ interest_for B x (reply i 0) (left (right (left (left (right (left x)))))) ]
+
+  -- Whether A and S came from A0 and S0 by one loan or one payment, or none.
+  abbrev pub one_step : Exp → Exp → Exp → Exp → Bool
+  one_step A0 S0 A S = or (is A A0 && is S S0)
+    (or ((is A (duo 1 A0 (right A)) && adds f A0 (right A)) && or ((is S (duo 1 S0 (right S)) && adds f S0 (right S)) && (going f p (right A) (right S) A0 S0 && wide f p A0 S0))
+          ((is S (duo 1 (left S) S0) && adds f (left S) S0) && (going f p (right A) (left S) A0 S0 && wide f p A0 S0)))
+      (((is A (duo 3 A0 (right A)) && takes f A0 (right A)) && (is S (duo 3 S0 (right S)) && takes f S0 (right S))) && (coming f p (right A) (right S) A0 S0 && wide f p A0 S0)))
+
+  mod _ (n : ℕ) (ws : Pairs) where
+    abbrev pub LENT0 : Exp
+    LENT0 = low f (held n (after 1 MARKET))
+    abbrev pub SHARES0 : Exp
+    SHARES0 = high f (held n (after 1 MARKET))
+    -- With the interest on top, if there is some.
+    abbrev pub GROWN : Exp
+    GROWN = low f (first_to (after 1 MARKET) ws (num 0))
+    abbrev pub grown : Bool
+    grown = is GROWN (duo 1 LENT0 (right GROWN)) && (adds f LENT0 (right GROWN) && is_interest LENT0 (right GROWN))
+
+    abbrev fair_from : Exp → Bool
+    fair_from A0 = with_last f n (after 1 MARKET) ws (λ b. or (nought f (low f b)) (one_step A0 SHARES0 (low f b) (high f b)))
+    abbrev pub fair_debts : Bool
+    fair_debts = or (fair_from LENT0) (grown && fair_from GROWN)
+
+    -- Whether no share of the supply loses.
+    abbrev no_loss : Bool
+    no_loss = with_last f n MARKET ws (λ v. priced f p (low f (held n MARKET)) (high f (held n MARKET)) (high f (held n (after 2 MARKET))) 6 (low f v) (high f v))
+
+    -- The same for a debt that is written off: A is owed for S shares before, and b and q are taken off.
+    abbrev written_off_from : Exp → (Exp → Bool) → Exp → Exp → Exp → Exp → Bool
+    written_off_from D grows A0 v w d =
+      let B : Exp = low f v in let L : Exp = low f w in let T : Exp = high f w in let H : Exp = low f (held n D) in
+      let b : Exp = right L in let A : Exp = left L in let q : Exp = right T in let S : Exp = left T in
+      (((nought f (low f d) && nought f (high f d)) && ((is B (duo 3 (left B) b) && takes f (left B) b) && ((is L (duo 3 A b) && takes f A b) && (is T (duo 3 S q) && takes f S q)))) &&
+        ((grows (left B) && or (is q H) (is q (duo 3 H (right q)) && takes f H (right q))) && or (nought f A) (or (is b (OWED q A S)) (no_more f b (OWED q A S)) && exact f p q A S d))) &&
+          (priced f p (low f (held n MARKET)) (high f (held n MARKET)) (high f (held n (after 2 MARKET))) 6 (left B) (high f v) && or (nought f A) (one_step A0 SHARES0 A S))
+
+    abbrev with_words : Exp → (Exp → Exp → Exp → Bool) → Bool
+    with_words D go = with_last f n MARKET ws (λ v. with_last f n (after 1 MARKET) ws (λ w. with_last f n D ws (λ d. go v w d)))
+    abbrev pub SUPPLIED0 : Exp
+    SUPPLIED0 = low f (held n MARKET)
+    abbrev written_off : Exp → Bool
+    written_off D = or (with_words D (written_off_from D (λ e. is e SUPPLIED0) LENT0))
+      (grown && with_words D (written_off_from D (λ e. is e (duo 1 SUPPLIED0 (right GROWN)) && adds f SUPPLIED0 (right GROWN)) GROWN))
+
+-- A stretch of writes to the market m, whose interest was last added at the time `last`.
+abbrev pub Debt_rule : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → Rule
+Debt_rule O irm last m s t = (x : ℕ) × (Earned O irm last (borrowed m s) x × Fair_debts m x s t)
+-- The same for a liquidation of the borrower with the slot d: either nobody loses, or the debt is written off.
+abbrev pub Loss_rule : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → ℕ → Rule
+Loss_rule O irm last m d s t = (x : ℕ) × (Earned O irm last (borrowed m s) x × ((No_loss m s t × Fair_debts m x s t) ⊎ Written_off m d x s t))
+
+abbrev pub keeps_debts : Facts → List Step → SChain → Bool
+keeps_debts f p s = fair_debts f p s.epoch s.stored
+abbrev pub fair_or_written_off : Exp → Facts → List Step → SChain → Bool
+fair_or_written_off D f p s = or (no_loss f p s.epoch s.stored && fair_debts f p s.epoch s.stored) (written_off f p s.epoch s.stored D)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (p : List Step) (w : Went G p) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  literal : (n : ℕ) → n < W → va (num n) ≡ n
+  literal n l = mod-eq_of_lt {n = n} {m = W} l
+  quotient : (x d : Exp) → va (duo 4 x d) ≡ va x / va d
+  unfolding binary
+  quotient x d = refl
+
+  pub clock-is : (e : Exp) → is_clock e ≡ true → Clock G.outside (va e)
+  clock-is (asked o a k i) h = let u : _ = both_true _ _ h in
+    (k + G.since, ((chain_at G i).rest, λ j. G.outside.asks ((eqb-eq-true_iff o 66).0 (u.0) j) (va (is-is a (num 0) (u.1) j)) (k + G.since) (chain_at G i).rest))
+  clock-is (num a) h = absurd (grind_qf h)
+  clock-is (atom a) h = absurd (grind_qf h)
+  clock-is (input a) h = absurd (grind_qf h)
+  clock-is (held k a) h = absurd (grind_qf h)
+  clock-is (kept k a) h = absurd (grind_qf h)
+  clock-is (got i) h = absurd (grind_qf h)
+  clock-is (long i) h = absurd (grind_qf h)
+  clock-is (reply i a) h = absurd (grind_qf h)
+  clock-is (recalled e) h = absurd (grind_qf h)
+  clock-is (uno o a) h = absurd (grind_qf h)
+  clock-is (duo o a b) h = absurd (grind_qf h)
+  clock-is (trio o a b c) h = absurd (grind_qf h)
+  clock-is (code_at e) h = absurd (grind_qf h)
+  clock-is (hashed d) h = absurd (grind_qf h)
+  clock-is (named k a) h = absurd (grind_qf h)
+
+  zeros : (k : ℕ) → 0 * 256 ^ 4 + k ≡ k
+  zeros k = omega
+  four : (k : ℕ) → 4 + k - 4 ≡ k
+  four k = omega
+  pub leads-is : (d : Data) → leads d ≡ true → total G d 0 / 256 ^ (width G d - 4) ≡ 0xdc18bb6e
+  leads-is (part n e d) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+    ap (λ k. total G (part k e d) 0 / 256 ^ (width G (part k e d) - 4)) ((eqb-eq-true_iff n 4).0 (v.0))
+      ∙ (λ i. total G d (zeros (va e) i) / 256 ^ four (width G d) i) ∙ ahead G fair d (u.1) (va e) ∙ ap va (is-is e (num 0xdc18bb6e) (v.1))
+  leads-is empty h = absurd (grind_qf h)
+  leads-is (slice r a n d) h = absurd (grind_qf h)
+  leads-is (fill n d) h = absurd (grind_qf h)
+
+  pub rated-is : (q : List Step) → Went G q → (i : ℕ) → rate_at q ≡ some i → Rated G.outside (va (input (num 100))) (va (reply i 0))
+  rated-is [] v i h = absurd (none-not i h)
+  rated-is (worked j n xs ∷ q) v i h = rated-is q (v.1) i h
+  rated-is (staged j k xs t l g zs ∷ q) v i h = rated-is q (v.1) i h
+  rated-is (test e b ∷ q) v i h = rated-is q (v.1) i h
+  rated-is (call j r t ∷ q) v i h = by_case _ (asks_rate r)
+    (λ y. let e : j ≡ i = some-is j i (subst (λ z. cond z (some j) (rate_at q) ≡ some i) y h) in let u : _ = both_true _ _ y in
+      (request_of G r, (chain_of G t, ((ap (λ z. va z % 2 ^ 160) (is-is r.target (input (num 100)) (u.0)), leads-is r.input (u.1)),
+        ap (λ k. fetch 32 (G.answers k).bytes 0) (sym e) ∙ ap (λ a. fetch 32 a.bytes 0) (v.0)))))
+    (λ y. rated-is q (v.1) i (subst (λ z. cond z (some j) (rate_at q) ≡ some i) y h))
+
+  -- The parts of the interest.
+  taylor-is : (z : Exp) → ((times f p z z && times f p (TWO z) z) && (adds f z (TWO z) && adds f (duo 1 z (TWO z)) (THREE z))) ≡ true → va (TAYLOR z) ≡ taylor (va z)
+  taylor-is z h = let u : _ = both_true _ _ h in let a : _ = both_true _ _ (u.0) in let b : _ = both_true _ _ (u.1) in
+    let two : va (TWO z) ≡ va z * va z / WAD2 = quotient (duo 2 z z) (num WAD2) ∙ (λ i. times-is G fair f kn p w z z (a.0) i / literal WAD2 omega i) in
+    let three : va (THREE z) ≡ va z * va z / WAD2 * va z / WAD3 = quotient (duo 2 (TWO z) z) (num WAD3) ∙ (λ i. times-is G fair f kn p w (TWO z) z (a.1) i / literal WAD3 omega i) ∙ ap (λ k. k * va z / WAD3) two in
+    adds-is G fair f kn (duo 1 z (TWO z)) (THREE z) (b.1) ∙ (λ i. (adds-is G fair f kn z (TWO z) (b.0) ∙ ap (λ k. va z + k) two) i + three i)
+
+  abbrev IRM : ℕ
+  IRM = va (input (num 100))
+  abbrev SINCE : ℕ
+  SINCE = va (LAST f)
+
+  pub charged-is : (B x : Exp) → is_interest f p B x ≡ true → Charged G.outside IRM SINCE (va B) (va x)
+  charged-is B x h = found (rate_at p) refl h
+    where
+      n : Exp
+      n = left (right (left (left (right (left x)))))
+      found : (o : Option ℕ) → rate_at p ≡ o → elim o [ none ↦ false | some i ↦ interest_for f p B x (reply i 0) n ] ≡ true → Charged G.outside IRM SINCE (va B) (va x)
+      found none e q = absurd (grind_qf q)
+      found (some i) e q =
+        let t : Exp = duo 3 n (LAST f) in let z : Exp = duo 2 (reply i 0) t in
+        let u : _ = both_true _ _ q in let a : _ = both_true _ _ (u.0) in let a0 : _ = both_true _ _ (a.0) in let a1 : _ = both_true _ _ (a.1) in
+        let b : _ = both_true _ _ (u.1) in let c : _ = both_true _ _ (b.0) in
+        let d : _ = takes-is G fair f kn n (LAST f) (a1.0) in
+        let ez : va z ≡ va (reply i 0) * (va n - SINCE) = times-is G fair f kn p w (reply i 0) t (a1.1) ∙ ap (λ k. va (reply i 0) * k) (d.1) in
+        let et : va (TAYLOR z) ≡ taylor (va (reply i 0) * (va n - SINCE)) = taylor-is z (λ j. (c.1 j) && (b.1 j)) ∙ ap taylor ez in
+        let ex : va x ≡ va B * taylor (va (reply i 0) * (va n - SINCE)) / WAD = ap va (is-is x (duo 4 (duo 2 B (TAYLOR z)) (num WAD)) (a0.0)) ∙ quotient (duo 2 B (TAYLOR z)) (num WAD)
+          ∙ (λ j. times-is G fair f kn p w B (TAYLOR z) (c.0) j / literal WAD omega j) ∙ ap (λ k. va B * k / WAD) et in
+        (va (reply i 0), (va n, ((rated-is p w i e, clock-is n (a0.1)), (d.0, ex))))
+  pub interest-is : (B x : Exp) → is_interest f p B x ≡ true → Earned G.outside IRM SINCE (va B) (va x)
+  interest-is B x h = inr (charged-is B x h)
+
+  -- One loan or one payment makes no share of the debt dearer.
+  abbrev Dearer_not : ℕ → ℕ → ℕ → ℕ → Type 0
+  Dearer_not a s A S = (1 + A) * (VIRTUAL + s) ≤ (1 + a) * (VIRTUAL + S)
+  step-is : (A0 S0 A S : Exp) → one_step f p A0 S0 A S ≡ true → Dearer_not (va A0) (va S0) (va A) (va S)
+  step-is A0 S0 A S h = or-is (is A A0 && is S S0) _ (λ q. let u : _ = both_true _ _ q in same_ones (ap va (is-is A A0 (u.0))) (ap va (is-is S S0 (u.1))))
+    (or-is _ _ (λ q. let u : _ = both_true _ _ q in let a : _ = both_true _ _ (u.0) in
+        let ea : va A ≡ va A0 + va (right A) = ap va (is-is A (duo 1 A0 (right A)) (a.0)) ∙ adds-is G fair f kn A0 (right A) (a.1) in
+        or-is _ _ (λ r. let v : _ = both_true _ _ r in let b : _ = both_true _ _ (v.0) in
+            lent (right S) ea (ap va (is-is S (duo 1 S0 (right S)) (b.0)) ∙ adds-is G fair f kn S0 (right S) (b.1)) (v.1))
+          (λ r. let v : _ = both_true _ _ r in let b : _ = both_true _ _ (v.0) in
+            let es : va S ≡ va (left S) + va S0 = ap va (is-is S (duo 1 (left S) S0) (b.0)) ∙ adds-is G fair f kn (left S) S0 (b.1) in
+            lent (left S) ea (omega es) (v.1)) (u.1))
+      (λ q. let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.0) in let a : _ = both_true _ _ (v.0) in let b : _ = both_true _ _ (v.1) in
+        let ta : _ = takes-is G fair f kn A0 (right A) (a.1) in let tb : _ = takes-is G fair f kn S0 (right S) (b.1) in
+        moved (ap va (is-is A (duo 3 A0 (right A)) (a.0)) ∙ ta.1) (ap va (is-is S (duo 3 S0 (right S)) (b.0)) ∙ tb.1)
+          (paying (va A0) (va S0) VIRTUAL (va (right A)) (va (right S)) (ta.0) (tb.0) (coming-is G fair f kn p w (right A) (right S) A0 S0 (u.1))))) h
+    where
+      moved : {a s : ℕ} → va A ≡ a → va S ≡ s → (1 + a) * (VIRTUAL + va S0) ≤ (1 + va A0) * (VIRTUAL + s) → Dearer_not (va A0) (va S0) (va A) (va S)
+      moved ea es k = subst (λ z. (1 + z) * (VIRTUAL + va S0) ≤ (1 + va A0) * (VIRTUAL + va S)) (sym ea) (subst (λ z. (1 + _) * (VIRTUAL + va S0) ≤ (1 + va A0) * (VIRTUAL + z)) (sym es) k)
+      same_ones : va A ≡ va A0 → va S ≡ va S0 → Dearer_not (va A0) (va S0) (va A) (va S)
+      same_ones ea es = moved ea es (le_refl ((1 + va A0) * (VIRTUAL + va S0)))
+      lent : (q : Exp) → va A ≡ va A0 + va (right A) → va S ≡ va S0 + va q → (going f p (right A) q A0 S0 && wide f p A0 S0) ≡ true → Dearer_not (va A0) (va S0) (va A) (va S)
+      lent q ea es k = moved ea es (lending (va A0) (va S0) VIRTUAL (va (right A)) (va q) (going-is G fair f kn p w (right A) q A0 S0 k))
+
+  mod _ (n : ℕ) (ws : Pairs) where
+    abbrev g : ℕ → ℕ
+    g = (chain_at G n).storage
+    abbrev h : ℕ → ℕ
+    h = written G g ws
+    abbrev m : ℕ
+    m = va MARKET
+
+    pub lent-was : va (LENT0 f p n ws) ≡ borrowed m g
+    unfolding binary
+    lent-was = low-is G fair f kn (held n (after 1 MARKET))
+    pub shares-were : va (SHARES0 f p n ws) ≡ borrow_shares m g
+    unfolding binary
+    shares-were = high-is G fair f kn (held n (after 1 MARKET))
+    pub supplied-was : va (SUPPLIED0 f p n ws) ≡ supplied m g
+    unfolding binary
+    supplied-was = low-is G fair f kn (held n MARKET)
+
+    low-now : (b : Exp) → (k : ℕ) → h k ≡ va b → va (low f b) ≡ h k % 2 ^ 128
+    low-now b k e = low-is G fair f kn b ∙ ap (λ t. t % 2 ^ 128) (sym e)
+    high-now : (b : Exp) → (k : ℕ) → h k ≡ va b → va (high f b) ≡ h k / 2 ^ 128
+    high-now b k e = high-is G fair f kn b ∙ ap (λ t. t / 2 ^ 128) (sym e)
+
+    -- With the interest x on what was lent.
+    dearer-not : (A0 A S : Exp) → (x : ℕ) → va A0 ≡ borrowed m g + x → one_step f p A0 (SHARES0 f p n ws) A S ≡ true →
+      (1 + va A) * (VIRTUAL + borrow_shares m g) ≤ (1 + (borrowed m g + x)) * (VIRTUAL + va S)
+    dearer-not A0 A S x ea q = subst (λ z. (1 + va A) * (VIRTUAL + borrow_shares m g) ≤ (1 + z) * (VIRTUAL + va S)) ea
+      (subst (λ z. (1 + va A) * (VIRTUAL + z) ≤ (1 + va A0) * (VIRTUAL + va S)) shares-were (step-is A0 (SHARES0 f p n ws) A S q))
+
+    fair_from-is : (A0 : Exp) → (x : ℕ) → va A0 ≡ borrowed m g + x → fair_from f p n ws A0 ≡ true → Fair_debts m x g h
+    unfolding binary
+    fair_from-is A0 x ea q = with_last-is G fair f kn n ws (after 1 MARKET) _ q (λ b e r.
+      let a : va (low f b) ≡ borrowed m h = low-now b (va (after 1 MARKET)) e in let s : va (high f b) ≡ borrow_shares m h = high-now b (va (after 1 MARKET)) e in
+      or-is (nought f (low f b)) _ (λ t. inl (sym a ∙ nought-is G fair f kn p w (low f b) t))
+        (λ t. inr (subst (λ z. (1 + z) * (VIRTUAL + borrow_shares m g) ≤ (1 + (borrowed m g + x)) * (VIRTUAL + borrow_shares m h)) a
+          (subst (λ z. (1 + va (low f b)) * (VIRTUAL + borrow_shares m g) ≤ (1 + (borrowed m g + x)) * (VIRTUAL + z)) s (dearer-not A0 (low f b) (high f b) x ea t)))) r)
+
+    abbrev X : ℕ
+    X = va (right (GROWN f p n ws))
+    pub grown-charged : grown f p n ws ≡ true → Charged G.outside IRM SINCE (borrowed m g) X
+    grown-charged q = let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.1) in subst (λ z. Charged G.outside IRM SINCE z X) lent-was (charged-is (LENT0 f p n ws) (right (GROWN f p n ws)) (v.1))
+    pub grown-is : grown f p n ws ≡ true → (va (GROWN f p n ws) ≡ borrowed m g + X) × Earned G.outside IRM SINCE (borrowed m g) X
+    grown-is q = let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.1) in let N : Exp = GROWN f p n ws in let L : Exp = LENT0 f p n ws in
+      (ap va (is-is N (duo 1 L (right N)) (u.0)) ∙ adds-is G fair f kn L (right N) (v.0) ∙ ap (λ z. z + X) lent-was,
+        subst (λ z. Earned G.outside IRM SINCE z X) lent-was (interest-is L (right N) (v.1)))
+
+    none-yet : va (LENT0 f p n ws) ≡ borrowed m g + 0
+    none-yet = omega lent-was
+
+    pub fair-is : fair_debts f p n ws ≡ true → Debt_rule G.outside IRM SINCE m g h
+    fair-is = or-is _ _ (λ q. (0, (inl (λ i. 0), fair_from-is (LENT0 f p n ws) 0 none-yet q)))
+      (λ q. let u : _ = both_true _ _ q in let v : _ = grown-is (u.0) in (X, (v.1, fair_from-is (GROWN f p n ws) X (v.0) (u.1))))
+
+    pub no_loss-is : fee m g ≤ MOST → (v : Exp) → h m ≡ va v → (B : Exp) →
+      priced f p (low f (held n MARKET)) (high f (held n MARKET)) (high f (held n (after 2 MARKET))) 6 B (high f v) ≡ true →
+      (1 + supplied m g) * (VIRTUAL + supply_shares m h) ≤ (1 + va B) * (VIRTUAL + supply_shares m g)
+    unfolding binary
+    no_loss-is l v e B r =
+      let o : va (high f (held n (after 2 MARKET))) ≤ MOST = subst (λ t. t ≤ MOST) (sym (high-is G fair f kn (held n (after 2 MARKET)))) l in
+      let k : _ = priced-is G fair f kn p w (low f (held n MARKET)) (high f (held n MARKET)) (high f (held n (after 2 MARKET))) o 6 B (high f v) r in
+      subst (λ t. (1 + t) * (VIRTUAL + supply_shares m h) ≤ (1 + va B) * (VIRTUAL + supply_shares m g)) supplied-was
+        (subst (λ t. (1 + va (low f (held n MARKET))) * (VIRTUAL + supply_shares m h) ≤ (1 + va B) * (VIRTUAL + t)) (high-is G fair f kn (held n MARKET))
+          (subst (λ t. (1 + va (low f (held n MARKET))) * (VIRTUAL + t) ≤ (1 + va B) * (VIRTUAL + va (high f (held n MARKET)))) (high-now v m e) k))
+
+    all-zero : (k : ℕ) → k % 2 ^ 128 ≡ 0 → k / 2 ^ 128 ≡ 0 → k ≡ 0
+    all-zero k a b = sym (mod-add-div k (2 ^ 128)) ∙ (λ i. a i + 2 ^ 128 * b i)
+
+    written-is : fee m g ≤ MOST → (D : Exp) → (grows : Exp → Bool) → (A0 : Exp) → (x : ℕ) → va A0 ≡ borrowed m g + x → ((B : Exp) → grows B ≡ true → va B ≡ supplied m g + x) →
+      with_words f p n ws D (written_off_from f p n ws D grows A0) ≡ true → Written_off m (va D) x g h
+    unfolding binary
+    written-is l D grows A0 x ea eb q =
+      with_last-is G fair f kn n ws MARKET _ q (λ v ev q. with_last-is G fair f kn n ws (after 1 MARKET) _ q (λ w' ew q. with_last-is G fair f kn n ws D _ q (λ d ed q.
+        let B : Exp = low f v in let L : Exp = low f w' in let T : Exp = high f w' in let H : Exp = low f (held n D) in
+        let b : Exp = right L in let A : Exp = left L in let r : Exp = right T in let S : Exp = left T in
+        let u : _ = both_true _ _ q in let u0 : _ = both_true _ _ (u.0) in let u1 : _ = both_true _ _ (u.1) in
+        let a : _ = both_true _ _ (u0.0) in let z : _ = both_true _ _ (a.0) in let c : _ = both_true _ _ (a.1) in let c0 : _ = both_true _ _ (c.0) in let c1 : _ = both_true _ _ (c.1) in
+        let i0 : _ = both_true _ _ (c1.0) in let i1 : _ = both_true _ _ (c1.1) in let j : _ = both_true _ _ (u0.1) in let j0 : _ = both_true _ _ (j.0) in
+        let tb : _ = takes-is G fair f kn (left B) b (c0.1) in let ta : _ = takes-is G fair f kn A b (i0.1) in let ts : _ = takes-is G fair f kn S r (i1.1) in
+        let gone : h (va D) ≡ 0 = all-zero (h (va D)) (sym (low-now d (va D) ed) ∙ nought-is G fair f kn p w (low f d) (z.0)) (sym (high-now d (va D) ed) ∙ nought-is G fair f kn p w (high f d) (z.1)) in
+        let sb : va B ≡ supplied m h = low-now v m ev in
+        let eB : supplied m h ≡ va (left B) - va b = sym sb ∙ ap va (is-is B (duo 3 (left B) b) (c0.0)) ∙ tb.1 in
+        let eA : borrowed m h ≡ va A - va b = sym (low-now w' (va (after 1 MARKET)) ew) ∙ ap va (is-is L (duo 3 A b) (i0.0)) ∙ ta.1 in
+        let eS : borrow_shares m h ≡ va S - va r = sym (high-now w' (va (after 1 MARKET)) ew) ∙ ap va (is-is T (duo 3 S r) (i1.0)) ∙ ts.1 in
+        let sA : va A ≡ borrowed m h + va b = omega (eA, ta.0) in let sS : va S ≡ borrow_shares m h + va r = omega (eS, ts.0) in let sB : va (left B) ≡ supplied m h + va b = omega (eB, tb.0) in
+        let had : va H ≡ low_half g (va D) = low-is G fair f kn (held n D) in
+        let few : va r ≤ low_half g (va D) = or-is (is r H) _ (λ y. let k : va r ≡ va H = ap va (is-is r H y) in omega (k, had))
+          (λ y. let k : _ = both_true _ _ y in let t : _ = takes-is G fair f kn H (right r) (k.1) in let k' : va r ≡ va H - va (right r) = ap va (is-is r (duo 3 H (right r)) (k.0)) ∙ t.1 in omega (k', had)) (j0.1) in
+        let most : va b ≤ owing (va r) (va A) (va S) = or-is (nought f A) _ (λ y. let k : va A ≡ 0 = nought-is G fair f kn p w A y in omega (k, ta.0))
+          (λ y. let k : _ = both_true _ _ y in subst (λ t. va b ≤ t) (owed-is G fair f kn p w r A S d (k.1))
+            (or-is (is b (OWED r A S)) _ (λ t. subst (λ e. va b ≤ va e) (is-is b (OWED r A S) t) (le_refl (va b))) (no_more-is G fair f kn b (OWED r A S)) (k.0))) (j.1) in
+        let price : (1 + supplied m g) * (VIRTUAL + supply_shares m h) ≤ (1 + (supplied m h + va b)) * (VIRTUAL + supply_shares m g) = subst (λ t. (1 + supplied m g) * (VIRTUAL + supply_shares m h) ≤ (1 + t) * (VIRTUAL + supply_shares m g)) sB (no_loss-is l v ev (left B) (u1.0)) in
+        let debts : (va A ≡ 0) ⊎ ((1 + va A) * (VIRTUAL + borrow_shares m g) ≤ (1 + (borrowed m g + x)) * (VIRTUAL + va S)) = or-is (nought f A) _ (λ y. inl (nought-is G fair f kn p w A y)) (λ y. inr (dearer-not A0 A S x ea y)) (u1.1) in
+        (gone, (va b, (va r, (((sym sB ∙ eb (left B) (j0.0), few), subst (λ t. va b ≤ owing (va r) (borrowed m h + va b) t) sS (subst (λ t. va b ≤ owing (va r) t (va S)) sA most)),
+          (price, subst (λ t. (borrowed m h + va b ≡ 0) ⊎ ((1 + (borrowed m h + va b)) * (VIRTUAL + borrow_shares m g) ≤ (1 + (borrowed m g + x)) * (VIRTUAL + t))) sS
+            (subst (λ t. (t ≡ 0) ⊎ ((1 + t) * (VIRTUAL + borrow_shares m g) ≤ (1 + (borrowed m g + x)) * (VIRTUAL + va S))) sA debts)))))))))
+
+    pub loss-is : fee m g ≤ MOST → (D : Exp) → or (no_loss f p n ws && fair_debts f p n ws) (written_off f p n ws D) ≡ true → Loss_rule G.outside IRM SINCE m (va D) g h
+    unfolding binary
+    loss-is l D = or-is _ _
+      (λ q. let u : _ = both_true _ _ q in let v : _ = fair-is (u.1) in
+        (v.0, (v.1.0, inl (with_last-is G fair f kn n ws MARKET _ (u.0) (λ b e r. subst (λ t. (1 + supplied m g) * (VIRTUAL + supply_shares m h) ≤ (1 + t) * (VIRTUAL + supply_shares m g)) (low-now b m e) (no_loss-is l b e (low f b) r)), v.1.1))))
+      (or-is _ _ (λ q. (0, (inl (λ i. 0), inr (written-is l D _ (LENT0 f p n ws) 0 none-yet (λ B r. let e : va B ≡ supplied m g = ap va (is-is B (SUPPLIED0 f p n ws) r) ∙ supplied-was in omega e) q))))
+        (λ q. let u : _ = both_true _ _ q in let v : _ = grown-is (u.0) in let N : Exp = right (GROWN f p n ws) in
+          (X, (v.1, inr (written-is l D _ (GROWN f p n ws) X (v.0) (λ B r. let k : _ = both_true _ _ r in
+            ap va (is-is B (duo 1 (SUPPLIED0 f p n ws) N) (k.0)) ∙ adds-is G fair f kn (SUPPLIED0 f p n ws) N (k.1) ∙ ap (λ z. z + X) supplied-was) (u.1))))))
+
+    -- The time is the one that the market has when the call starts.
+    pub since-is : SINCE ≡ low_half (chain_at G 0).storage ((2 + m) % W)
+    unfolding binary
+    since-is = low-is G fair f kn (held 0 (after 2 MARKET))

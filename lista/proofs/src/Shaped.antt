@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Which slots a function writes, if these have no name of their own: the entries of a mapping, or the rows of a list.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌
+from lifter.Cases use End, Step, Went, ending, gave, judge, meets-fair, ordered, refused
+from lifter.Course use Course, Rule, along, along-is
+from lifter.Facts use written
+from lifter.Places use Facts, Known, both_true, by_case, right
+from lifter.Sums use affirmed, affirmed-is, is, is-is, or, or-is, takes, takes-is, told, told-is
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, chain_at, duo, empty, eval, hashed, held, num, part
+from lifter.World use Call, Chain, Outside, W, binary, bit, write
+from native.Bool use eqb-eq-false_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from reading use Ran, every, names, names-small, tree
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Calls use under
+from package.proofs.Rules use Let_in, Who, let_in, let_in-is
+from package.proofs.Runs use If_done, Runs, scene_of
+
+pub data Family : Type 0 where
+  one : Exp → Family
+  -- What the mapping at this slot has for any key, or the mapping of mappings for any two.
+  any_of : Exp → Family
+  any_two : Exp → Family
+  -- The rows of the list whose length is in this slot.
+  row_of : Exp → Family
+
+abbrev outer : Exp → Exp
+outer (hashed (part n a d)) = a
+outer _ = num 0
+abbrev within : Exp → Exp
+within (hashed (part n a (part m b d))) = b
+within _ = num 0
+abbrev pub first_row : Exp → Exp
+first_row e = hashed (part 32 e empty)
+
+abbrev fits_in : Facts → Family → Exp → Bool
+fits_in f (one e) x = is x e
+fits_in f (any_of e) x = is x (under (outer x) e)
+fits_in f (any_two e) x = is x (under (outer x) (under (outer (within x)) e))
+fits_in f (row_of e) x = is x (duo 1 (first_row e) (right x)) && or (affirmed f (duo 16 (right x) (num (2 ^ 64))))
+  (or (affirmed f (duo 16 (right x) (held 0 e))) (is (right x) (duo 3 (held 0 e) (num 1)) && takes f (held 0 e) (num 1)))
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  -- The slot is one of these. A list has the rows that it had at the start, and one may come after them; no list gets
+  -- longer than 2^64.
+  abbrev pub In_family : Family → ℕ → Type 0
+  In_family (one e) x = x ≡ va e
+  In_family (any_of e) x = (a : ℕ) × (x ≡ G.outside.hash 64 (a * W + va e))
+  In_family (any_two e) x = (a : ℕ) × ((b : ℕ) × (x ≡ G.outside.hash 64 (a * W + G.outside.hash 64 (b * W + va e))))
+  In_family (row_of e) x = (n : ℕ) × ((x ≡ (G.outside.hash 32 (va e) + n) % W) × ((n < 2 ^ 64) ⊎ (n < G.first.storage (va e))))
+  abbrev pub Among_them : List Family → ℕ → Type 0
+  Among_them [] x = ⊥
+  Among_them (a ∷ fs) x = In_family a x ⊎ Among_them fs x
+  abbrev pub Only_them : List Family → Rule
+  Only_them fs s t = (x : ℕ) → (Among_them fs x → ⊥) → t x ≡ s x
+
+abbrev some_fits : Facts → List Family → Exp → Bool
+some_fits f [] x = false
+some_fits f (a ∷ fs) x = or (fits_in f a x) (some_fits f fs x)
+abbrev all_fit : Facts → List Family → List (Exp × Exp) → Bool
+all_fit f fs [] = true
+all_fit f fs (p ∷ ws) = some_fits f fs p.0 && all_fit f fs ws
+
+abbrev shaped : Facts → List Family → Who → List Step → End → Bool
+shaped f fs who p (gave d s) = let t : Facts = told f p in along (λ s. all_fit t fs s.stored) p s && let_in who t p s
+shaped f fs who p (refused d) = true
+abbrev pub Right_shape : Facts → List Family → Who → Type 0
+Right_shape f fs who = (ordered 0 (tree f) ≡ true) × (judge (shaped f fs who) [] (tree f) ≡ true)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  two : (a b : Exp) → va G (under a b) ≡ G.outside.hash 64 (va G a * W + va G b)
+  two a b = ap (G.outside.hash 64) {x = (0 + va G a) * W + va G b} {y = va G a * W + va G b} omega
+  alone : (a : Exp) → va G (first_row a) ≡ G.outside.hash 32 (va G a)
+  alone a = ap (G.outside.hash 32) {x = 0 + va G a} {y = va G a} omega
+
+  smaller : (x y : ℕ) → binary 16 x y ≡ 1 → x < y
+  unfolding binary
+  smaller x y h = by_case (x < y) (ltb x y) (λ q. (ltb-eq-true_iff x y).0 q) (λ q. absurd (zero-not (sym (ap bit q) ∙ h)))
+    where
+      zero-not : bit false ≡ 1 → ⊥
+      zero-not h = grind_qf h
+
+  fits_in-is : (a : Family) → (x : Exp) → fits_in f a x ≡ true → In_family G a (va G x)
+  unfolding binary
+  fits_in-is (one e) x h = ap (va G) (is-is x e h)
+  fits_in-is (any_of e) x h = (va G (outer x), ap (va G) (is-is x _ h) ∙ two (outer x) e)
+  fits_in-is (any_two e) x h = (va G (outer x), (va G (outer (within x)), ap (va G) (is-is x _ h) ∙ two (outer x) (under (outer (within x)) e) ∙ ap (λ z. G.outside.hash 64 (va G (outer x) * W + z)) (two (outer (within x)) e)))
+  fits_in-is (row_of e) x h = let u : _ = both_true _ _ h in
+    (va G (right x), (ap (va G) (is-is x _ (u.0)) ∙ ap (λ z. (z + va G (right x)) % W) (alone e),
+      or-is _ _ (λ q. inl (subst (λ z. va G (right x) < z) (mod-eq_of_lt {n = 2 ^ 64} {m = W} omega) (smaller _ _ (affirmed-is G fair f kn (duo 16 (right x) (num (2 ^ 64))) q))))
+        (or-is _ _ (λ q. inr (smaller _ _ (affirmed-is G fair f kn (duo 16 (right x) (held 0 e)) q)))
+          (λ q. let v : _ = both_true _ _ q in let t : _ = takes-is G fair f kn (held 0 e) (num 1) (v.1) in
+            let o : va G (num 1) ≡ 1 = mod-eq_of_lt {n = 1} {m = W} omega in
+            let r : va G (right x) ≡ G.first.storage (va G e) - va G (num 1) = ap (va G) (is-is (right x) (duo 3 (held 0 e) (num 1)) (v.0)) ∙ t.1 in inr (omega (o, r, t.0)))) (u.1)))
+
+  some_fits-is : (fs : List Family) → (x : Exp) → some_fits f fs x ≡ true → Among_them G fs (va G x)
+  some_fits-is [] x h = absurd (grind_qf h)
+  some_fits-is (a ∷ fs) x h = or-is _ _ (λ q. inl (fits_in-is a x q)) (λ q. inr (some_fits-is fs x q)) h
+
+  all_fit-is : (fs : List Family) → (ws : List (Exp × Exp)) → all_fit f fs ws ≡ true → (g : ℕ → ℕ) → Only_them G fs g (written G g ws)
+  unfolding write
+  all_fit-is fs [] h g x n = refl
+  all_fit-is fs (p ∷ ws) h g x n = let u : _ = both_true _ _ h in
+    ap (λ t. cond t (eval G p.1) (written G g ws x)) ((eqb-eq-false_iff _ _).1 (λ q. n (subst (Among_them G fs) (sym q) (some_fits-is fs p.0 (u.0))))) ∙ all_fit-is fs ws (u.1) g x n
+
+pub shape-holds : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → (f : Facts) → (fs : List Family) → (who : Who) → Right_shape f fs who →
+  let G : Scene Rest = scene_of O C o c w f in Known G f → Runs O C c (λ d. ((n : ℕ) × Course O (Only_them G fs) n c d) × Let_in G who)
+shape-holds {Rest} O C o c w f fs who right kn = let G : Scene Rest = scene_of O C o c w f in let fair : Fair G = meets-fair O C c names o w names-small (tree f) in
+  let r : Ran O C o c w f (shaped f fs who) = every O C o c w f (shaped f fs who) (right.0) (right.1) kn in (ending G r.end, (r.comes, holds G fair kn r.steps r.went r.end r.found))
+  where
+    holds : (G : Scene Rest) → Fair G → Known G f → (p : List Step) → Went G p → (x : End) → shaped f fs who p x ≡ true → If_done (λ d. ((n : ℕ) × Course G.outside (Only_them G fs) n G.first d) × Let_in G who) (ending G x)
+    holds G fair kn p v (refused d) h = tt
+    holds G fair kn p v (gave d s) h = let u : _ = both_true _ _ h in let k : Known G (told f p) = told-is G fair f kn p v in
+      (along-is G (Only_them G fs) (λ s. all_fit (told f p) fs s.stored) (λ s q. all_fit-is G fair (told f p) k fs s.stored q (chain_at G s.epoch).storage) p s (u.0) v, let_in-is G fair (told f p) k p v s who (u.1))

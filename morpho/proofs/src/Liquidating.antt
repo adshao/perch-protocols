@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The one function by which suppliers may lose: what a borrower cannot pay any more.
+from package.proofs.Calls use liquidate
+from package.proofs.Rules use Right_if_unhealthy
+from std.Path use refl
+
+pub liquidate-right : Right_if_unhealthy 164 liquidate
+unfolding lifter.World.binary lifter.World.unary
+liquidate-right = (refl, refl)

@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- SparkLend's two kinds of tokens as those whom the pool asks. What the pool's rule asks of all others, that nobody else makes `u` worse
+-- off, is proved here for the token that is asked, from its deployed code. What is left is said of all but that token.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌%◌, ◌^◌, ◌≤◌
+from atoken_code use code as deposit_code
+from atoken_right use Given as Given_deposits
+from tokens.Debt use Calm_debt, debt-kept
+from tokens.Deposit use Calm_deposit, deposit-kept
+from tokens.Leave use Calm_leave, leave-kept
+from tokens.Lent use Lent_calmly, Owes_no_more, lent
+from lifter.Kept use Among, To_none, calls_to, left_out, selector_of
+from lifter.Places use both_true, by_case
+from lifter.Terms use Ordinary
+from lifter.World use Call, Chain, Outside, W
+from native.Bool use eqb, eqb-eq-true_iff
+from rights.Asked use Around_run, Elsewhere, Keeps_debts, Keeps_deposits, MINT, Token_at, Tokens, accounts, asks-for-self, harms, long-enough, nobody-else, not-never, tidy
+from rights.Held use entry, under
+from rights.Rights use Rights, address, named
+from rights.Spared use Nobody_else
+from std.Bool use false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+from variabledebttoken_code use code as debt_code
+from variabledebttoken_right use Given as Given_debts, functions as debt_functions
+
+-- What is asked of the world of such a run, for the deposit of `u`: `Given` is about signatures and about two places that `transferFrom`
+-- names, and `Calm_deposit` that places are apart and that those whom the token asks for something leave the entry of `u` no worse.
+abbrev pub Calm_deposits : (R2 : Type 0) → ℕ → Around_run R2
+Calm_deposits R2 u I D c ord w = Given_deposits I D c × Calm_deposit I D c u
+-- The same for their debt and for what `b` may still borrow for them, and `Lent_calmly` for a new debt of theirs.
+abbrev pub Calm_debts : (R2 : Type 0) → ℕ → ℕ → Around_run R2
+Calm_debts R2 u b I D c ord w = Given_debts I D c × (Calm_debt I D c u × (Calm_leave I D c u b × (Among (calls_to MINT) D → named D (address 36) ≡ u → Lent_calmly I D ord c w u b)))
+
+mod _ {Rest R2 : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (T : Tokens Rest) (u : ℕ) (not_pool : C.self ≡ u → ⊥) where
+  deposits-kept : Keeps_deposits {R2 = R2} O C ord T u deposit_code (Calm_deposits R2 u)
+  deposits-kept before after r t x calm = moved (deposit-kept x.I x.D x.ordinary x.start x.words (calm.0) u
+      (harms u t x 0xD7020D0A omega refl, ((λ to e. not_pool (sym x.caller ∙ e)), (harms u t x 0x23B872DD omega refl, (harms u t x 0xF866C319 omega refl, tt))))
+      (calm.1) ((λ s. not-never u t x 0x183FB413 omega refl (long-enough u t x, s)), tt) (x.ends.0) _ (x.ends.3))
+    where
+      moved : x.start.storage (entry x.I 52 u) % 2 ^ 128 ≤ x.end.storage (entry x.I 52 u) % 2 ^ 128 → before (entry O 52 u) % 2 ^ 128 ≤ after (entry O 52 u) % 2 ^ 128
+      moved h = subst (λ (g : ℕ → ℕ → ℕ). before (g 64 (u * 256 ^ 32 + 52)) % 2 ^ 128 ≤ after (g 64 (u * 256 ^ 32 + 52)) % 2 ^ 128) x.hash
+        (subst (λ (s : ℕ → ℕ). s (entry x.I 52 u) % 2 ^ 128 ≤ after (entry x.I 52 u) % 2 ^ 128) x.before_is (subst (λ (s : ℕ → ℕ). x.start.storage (entry x.I 52 u) % 2 ^ 128 ≤ s (entry x.I 52 u) % 2 ^ 128) x.after_is h))
+
+  debts-kept : Keeps_debts {R2 = R2} O C ord T u debt_code (Calm_debts R2 u C.caller)
+  debts-kept before after r t x calm = moved (by_case _ (eqb (selector_of x.D) (MINT % W) && eqb (named x.D (address 36)) u) for_u for_others)
+    where
+      b : ℕ
+      b = C.caller
+      never : To_none (left_out debt_functions) x.D
+      never = ((λ s. not-never u t x 0xC222EC8A omega refl (long-enough u t x, s)), tt)
+      borrows : Among (calls_to MINT) x.D → named x.D (address 36) ≡ u → named x.D (address 4) ≡ b
+      borrows to owes = go (asks-for-self u t x to)
+        where
+          go : (named x.D (address 4) ≡ b) ⊎ (named x.D (address 36) ≡ named x.D (address 4)) → named x.D (address 4) ≡ b
+          go (inl h) = h
+          go (inr h) = absurd (harms u t x MINT omega refl to (sym h ∙ owes))
+      for_u : eqb (selector_of x.D) (MINT % W) && eqb (named x.D (address 36)) u ≡ true → Owes_no_more x.I u b x.start.storage x.end.storage
+      for_u q = let v : _ = both_true _ _ q in let to : Among (calls_to MINT) x.D = (long-enough u t x, (eqb-eq-true_iff _ _).0 (v.0)) in let owes : named x.D (address 36) ≡ u = (eqb-eq-true_iff _ _).0 (v.1) in
+        lent x.I x.D x.ordinary x.start x.words u b to owes (borrows to owes) (λ e. harms u t x MINT omega refl to (borrows to owes ∙ e)) (calm.1.1.1 to owes) (x.ends.0) (x.ends.1) (x.ends.2) x.end (x.ends.3)
+      for_others : eqb (selector_of x.D) (MINT % W) && eqb (named x.D (address 36)) u ≡ false → Owes_no_more x.I u b x.start.storage x.end.storage
+      for_others q = omega (debt, leave)
+        where
+          not_u : Among (calls_to MINT) x.D → named x.D (address 36) ≡ u → ⊥
+          not_u to e = let h : eqb (selector_of x.D) (MINT % W) ≡ true = (eqb-eq-true_iff _ _).1 (to.1) in let k : eqb (named x.D (address 36)) u ≡ true = (eqb-eq-true_iff _ _).1 e in grind_qf (q, h, k)
+          debt : x.end.storage (entry x.I 56 u) % 2 ^ 128 ≤ x.start.storage (entry x.I 56 u) % 2 ^ 128
+          debt = debt-kept x.I x.D x.ordinary x.start x.words (calm.0) u (not_u, tt) (calm.1.0) never (x.ends.0) _ (x.ends.3)
+          leave : x.end.storage (under x.I 54 u b) ≤ x.start.storage (under x.I 54 u b)
+          leave = leave-kept x.I x.D x.ordinary x.start x.words (calm.0) u b ((λ to e. not_pool (sym x.caller ∙ e)), ((λ to. absurd (not-never u t x 0x0B52D558 omega refl to)), tt)) (calm.1.1.0) never (x.ends.0) _ (x.ends.3)
+      moved : Owes_no_more x.I u b x.start.storage x.end.storage → Owes_no_more O u b before after
+      moved h = subst (λ (g : ℕ → ℕ → ℕ). after (g 64 (u * 256 ^ 32 + 56)) % 2 ^ 128 + after (g 64 (b * 256 ^ 32 + g 64 (u * 256 ^ 32 + 54))) ≤ before (g 64 (u * 256 ^ 32 + 56)) % 2 ^ 128 + before (g 64 (b * 256 ^ 32 + g 64 (u * 256 ^ 32 + 54)))) x.hash
+        (subst (λ s. Owes_no_more x.I u b s after) x.before_is (subst (λ s. Owes_no_more x.I u b x.start.storage s) x.after_is h))
+
+  -- That each asset's two tokens are such contracts, as they are when the pool asks them.
+  abbrev pub Tokens_run : Type 0
+  Tokens_run = (t : ℕ) → Token_at R2 O C (T.store (T.deposits t)) (T.deposits t) deposit_code (Calm_deposits R2 u) × Token_at R2 O C (T.store (T.debts t)) (T.debts t) debt_code (Calm_debts R2 u C.caller)
+
+  -- The result: `Nobody_else` for shares, if what is asked of one contract isn't a way to change what `u` has in another.
+  pub nobody : (S : Rights) → tidy S.requests ≡ true → (c : Chain Rest) → Tokens_run → Elsewhere {R2 = R2} O C ord T u c S → Nobody_else O C (accounts O T) u c S
+  nobody S neat c run others = nobody-else O C ord T u S neat c deposit_code debt_code (Calm_deposits R2 u) (Calm_debts R2 u C.caller) deposits-kept debts-kept run others

@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What is supplied to a market, and taken back.
+from package.proofs.Calls use supply, withdraw
+from package.proofs.Rules use Right_for_all, Right_for_holder
+from std.Path use refl
+
+pub supply-right : Right_for_all supply
+unfolding lifter.World.binary lifter.World.unary
+supply-right = (refl, refl)
+pub withdraw-right : Right_for_holder 228 withdraw
+unfolding lifter.World.binary lifter.World.unary
+withdraw-right = (refl, refl)

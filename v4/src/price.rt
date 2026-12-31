@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT
+//! Amounts between two prices, and the price after an amount. After `SqrtPriceMath`.
+//! Prices have 160 bits, 96 of them after the point.
+
+use crate::fail::{Outcome, overflow, plain};
+use crate::full::{div_up, mul_div, mul_div_up};
+use evm::{I256, U256};
+
+
+fn one() -> U256 {
+    U256::ONE << 96
+}
+
+pub fn to_price(x: U256) -> Outcome<U256> {
+    if x >> 160 == U256::ZERO { Ok(x) } else { Err(overflow()) }
+}
+
+pub fn to_signed(x: U256) -> Outcome<I256> {
+    let same = I256::of(x);
+    if same.is_negative() { Err(overflow()) } else { Ok(same) }
+}
+
+/// The price after some of currency 0 is added or removed, rounded up.
+pub fn after_amount0(price: U256, liquidity: u128, amount: U256, adds: bool) -> Outcome<U256> {
+    if amount == U256::ZERO {
+        return Ok(price);
+    }
+    let worth = U256::from(liquidity) << 96;
+    let product = amount.wrapping_mul(price);
+    let fits = product.over(amount) == price;
+    if adds {
+        if fits {
+            let by = worth.wrapping_add(product);
+            if by >= worth {
+                return Ok(mul_div_up(worth, price, by)?);
+            }
+        }
+        // `worth / price` has at most 224 bits.
+        return Ok(div_up(worth, worth.over(price) + amount));
+    }
+    if !fits || worth <= product {
+        return Err(plain(0xf5c787f1));
+    }
+    to_price(mul_div_up(worth, price, worth.wrapping_sub(product))?)
+}
+
+/// The price after some of currency 1 is added or removed, rounded down.
+pub fn after_amount1(price: U256, liquidity: u128, amount: U256, adds: bool) -> Outcome<U256> {
+    let by = U256::from(liquidity);
+    let short = amount >> 160 == U256::ZERO;
+    if adds {
+        let change = if short { (amount << 96) / by } else { mul_div(amount, one(), by)? };
+        return to_price(price + change);
+    }
+    let change = if short { div_up(amount << 96, by) } else { mul_div_up(amount, one(), by)? };
+    if price <= change {
+        return Err(plain(0x4323a555));
+    }
+    Ok(price.wrapping_sub(change))
+}
+
+fn check(price: U256, liquidity: u128) -> Outcome<()> {
+    if price == U256::ZERO || liquidity == 0 { Err(plain(0x4f2461b8)) } else { Ok(()) }
+}
+
+pub fn after_input(price: U256, liquidity: u128, amount: U256, zero_for_one: bool) -> Outcome<U256> {
+    check(price, liquidity)?;
+    if zero_for_one {
+        after_amount0(price, liquidity, amount, true)
+    } else {
+        after_amount1(price, liquidity, amount, true)
+    }
+}
+
+pub fn after_output(price: U256, liquidity: u128, amount: U256, zero_for_one: bool) -> Outcome<U256> {
+    check(price, liquidity)?;
+    if zero_for_one {
+        after_amount1(price, liquidity, amount, false)
+    } else {
+        after_amount0(price, liquidity, amount, false)
+    }
+}
+
+/// How much of currency 0 this liquidity holds between two prices, in either order.
+pub fn amount0(a: U256, b: U256, liquidity: u128, up: bool) -> Outcome<U256> {
+    let (low, high) = if a > b { (b, a) } else { (a, b) };
+    if low == U256::ZERO {
+        return Err(plain(0x00bfc921));
+    }
+    let worth = U256::from(liquidity) << 96;
+    let width = high.wrapping_sub(low);
+    if up {
+        Ok(div_up(mul_div_up(worth, width, high)?, low))
+    } else {
+        Ok(mul_div(worth, width, high)?.over(low))
+    }
+}
+
+/// The same for currency 1.
+pub fn amount1(a: U256, b: U256, liquidity: u128, up: bool) -> Outcome<U256> {
+    let width = if a > b { a.wrapping_sub(b) } else { b.wrapping_sub(a) };
+    let worth = U256::from(liquidity);
+    let down = mul_div(worth, width, one())?;
+    if up && worth.mul_mod(width, one()) != U256::ZERO {
+        Ok(down.wrapping_add(U256::ONE))
+    } else {
+        Ok(down)
+    }
+}
+
+/// What a change of liquidity costs the caller: negative if it pays, rounded against it.
+pub fn change0(a: U256, b: U256, liquidity: i128) -> Outcome<I256> {
+    if liquidity < 0 {
+        to_signed(amount0(a, b, liquidity.unsigned_abs(), false)?)
+    } else {
+        Ok(to_signed(amount0(a, b, liquidity as u128, true)?)?.wrapping_neg())
+    }
+}
+
+pub fn change1(a: U256, b: U256, liquidity: i128) -> Outcome<I256> {
+    if liquidity < 0 {
+        to_signed(amount1(a, b, liquidity.unsigned_abs(), false)?)
+    } else {
+        Ok(to_signed(amount1(a, b, liquidity as u128, true)?)?.wrapping_neg())
+    }
+}

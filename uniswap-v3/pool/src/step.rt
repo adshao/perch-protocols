@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! One step of a swap, at constant liquidity. After `SwapMath`.
+
+use crate::full::{mul_div, mul_div_up};
+use crate::price::{after, amount0, amount1};
+use evm::{I256, Outcome, U256};
+
+#[derive(Clone, Copy)]
+pub struct Step {
+    pub price: U256,
+    pub paid: U256,
+    pub received: U256,
+    pub fee: U256,
+}
+
+/// What is paid to go from one price to another.
+fn paid(from: U256, to: U256, liquidity: u128, zero_for_one: bool) -> Outcome<U256> {
+    if zero_for_one { amount0(to, from, liquidity, true) } else { amount1(from, to, liquidity, true) }
+}
+
+fn received(from: U256, to: U256, liquidity: u128, zero_for_one: bool) -> Outcome<U256> {
+    if zero_for_one { amount1(to, from, liquidity, false) } else { amount0(from, to, liquidity, false) }
+}
+
+/// `remaining` is what is left to pay, or if it is negative, to receive. `fee` is in millionths.
+pub fn step(price: U256, target: U256, liquidity: u128, remaining: I256, fee: u32) -> Outcome<Step> {
+    let zero_for_one = price >= target;
+    let whole = U256::from(1_000_000);
+    let rate = U256::from(fee as u128);
+    let left = whole.wrapping_sub(rate);
+    if remaining.is_negative() {
+        let wanted = remaining.wrapping_neg().bits();
+        let most = received(price, target, liquidity, zero_for_one)?;
+        let (next, gives) = if wanted >= most {
+            (target, most)
+        } else {
+            let next = after(price, liquidity, wanted, zero_for_one, false)?;
+            let gives = if next == target { most } else { received(price, next, liquidity, zero_for_one)? };
+            (next, if gives > wanted { wanted } else { gives })
+        };
+        let takes = paid(price, next, liquidity, zero_for_one)?;
+        return Ok(Step { price: next, paid: takes, received: gives, fee: mul_div_up(takes, rate, left)? });
+    }
+    let given = remaining.bits();
+    let less = mul_div(given, left, whole)?;
+    let most = paid(price, target, liquidity, zero_for_one)?;
+    let next = if less >= most { target } else { after(price, liquidity, less, zero_for_one, true)? };
+    let takes = if next == target { most } else { paid(price, next, liquidity, zero_for_one)? };
+    let gives = received(price, next, liquidity, zero_for_one)?;
+    // Whatever doesn't reach the target is left as a fee.
+    let fee = if next == target { mul_div_up(takes, rate, left)? } else { given.wrapping_sub(takes) };
+    Ok(Step { price: next, paid: takes, received: gives, fee })
+}

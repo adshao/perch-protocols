@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Where these tokens keep what, and what is assumed of a call: its function, and that no two hashes come close.
+from Prim.Native.Nat use ℕ
+from lifter.Places use Facts, near
+from lifter.Terms use Exp, atom, duo, empty, hashed, input, num, part
+from reading use shown
+from std.List use [], ◌∷◌
+from package.proofs.Layout use USERS
+
+-- The word of a mapping that starts at `slot`, for the address in this word.
+abbrev pub under : ℕ → Exp → Exp
+under slot a = hashed (part 32 (shown a) (part 32 (num slot) empty))
+-- The same where that place is a hash itself.
+abbrev pub under_word : Exp → Exp → Exp
+under_word slot a = hashed (part 32 (shown a) (part 32 slot empty))
+-- The word with a user's shares.
+abbrev pub user_of : Exp → Exp
+user_of a = under USERS a
+
+-- That none of two words comes within 65536 of the other. One of them is a hash.
+abbrev pub away : Exp → Exp → Facts
+away x y = (duo 20 x y, 0) ∷ (near x y, 0) ∷ (near y x, 0) ∷ []
+-- That this hash is none of the first words, where the contract keeps all that isn't in a mapping.
+abbrev pub apart : Exp → Facts
+apart x = away x (num 0)
+
+abbrev pub calling : ℕ → Facts
+calling s = (duo 28 (num 224) (input (num 0)), s) ∷ (duo 16 (atom 3) (num 4), 0) ∷ []

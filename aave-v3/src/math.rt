@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT
+//! Numbers with 18 decimals (wads), with 27 (rays), and in hundredths of a percent.
+//! After `WadRayMath`, `PercentageMath` and `MathUtils`. Everything here rounds to the nearest.
+
+use crate::abi::reasons;
+use evm::abi::silent;
+use evm::refuse::overflow;
+use evm::{Outcome, U256};
+
+pub const WAD: U256 = U256::from(1_000_000_000_000_000_000);
+pub const RAY: U256 = U256::from(1_000_000_000_000_000_000_000_000_000);
+const HALF_RAY: U256 = U256::from(500_000_000_000_000_000_000_000_000);
+const RAYS_IN_WAD: U256 = U256::from(1_000_000_000);
+const PERCENT: U256 = U256::from(10_000);
+const HALF_PERCENT: U256 = U256::from(5_000);
+const YEAR: U256 = U256::from(31_536_000);
+
+/// `a * b / one`, refused if the product and `half` have no room.
+fn times(a: U256, b: U256, half: U256, one: U256) -> Outcome<U256> {
+    if b != U256::ZERO && a > (U256::MAX - half).over(b) {
+        return Err(silent());
+    }
+    Ok(a.wrapping_mul(b).wrapping_add(half).over(one))
+}
+
+/// `a * one / b`
+fn divided(a: U256, b: U256, one: U256) -> Outcome<U256> {
+    let half = b >> 1;
+    if b == U256::ZERO || a > (U256::MAX - half).over(one) {
+        return Err(silent());
+    }
+    Ok(a.wrapping_mul(one).wrapping_add(half).over(b))
+}
+
+pub fn ray_mul(a: U256, b: U256) -> Outcome<U256> {
+    times(a, b, HALF_RAY, RAY)
+}
+
+pub fn ray_div(a: U256, b: U256) -> Outcome<U256> {
+    divided(a, b, RAY)
+}
+
+pub fn wad_div(a: U256, b: U256) -> Outcome<U256> {
+    divided(a, b, WAD)
+}
+
+pub fn percent_mul(value: U256, percentage: U256) -> Outcome<U256> {
+    times(value, percentage, HALF_PERCENT, PERCENT)
+}
+
+pub fn percent_div(value: U256, percentage: U256) -> Outcome<U256> {
+    divided(value, percentage, PERCENT)
+}
+
+pub fn wad_to_ray(a: U256) -> Outcome<U256> {
+    let b = a.wrapping_mul(RAYS_IN_WAD);
+    if b.over(RAYS_IN_WAD) == a { Ok(b) } else { Err(silent()) }
+}
+
+pub fn narrow(x: U256) -> Outcome<u128> {
+    if x.high() == 0 { Ok(x.low()) } else { Err(reasons::too_wide()) }
+}
+
+/// A power of ten, without the bits that don't fit. No exponent below 256 gives zero.
+pub fn unit(exponent: u32) -> U256 {
+    // The decimals that most tokens have.
+    if exponent == 18 {
+        return WAD;
+    }
+    let (mut out, mut power, mut rest) = (U256::ONE, U256::from(10), exponent);
+    while rest != 0 {
+        if rest & 1 == 1 {
+            out = out.wrapping_mul(power);
+        }
+        power = power.wrapping_mul(power);
+        rest >>= 1;
+    }
+    out
+}
+
+/// A power of ten that has to fit.
+pub fn whole_unit(exponent: u32) -> U256 {
+    if exponent > 77 {
+        overflow();
+    }
+    unit(exponent)
+}
+
+/// How much one ray grows in some seconds at this rate per year, without interest on the interest.
+pub fn linear_interest(rate: U256, seconds: U256) -> U256 {
+    RAY + (rate * seconds).over(YEAR)
+}
+
+/// The same with interest on the interest every second, by the first three terms of the binomial series.
+pub fn compound_interest(rate: U256, seconds: U256) -> Outcome<U256> {
+    if seconds == U256::ZERO {
+        return Ok(RAY);
+    }
+    let less_one = seconds.wrapping_sub(U256::ONE);
+    let less_two = if seconds > U256::from(2) { seconds.wrapping_sub(U256::from(2)) } else { U256::ZERO };
+    let squared = ray_mul(rate, rate)?.over(YEAR.wrapping_mul(YEAR));
+    let cubed = ray_mul(squared, rate)?.over(YEAR);
+    let pairs = seconds * less_one;
+    let second = (pairs * squared) >> 1;
+    let third = (pairs * less_two * cubed).over(U256::from(6));
+    Ok(RAY + (rate * seconds).over(YEAR) + second + third)
+}

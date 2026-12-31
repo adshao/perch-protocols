@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What the pool does with any call, from its bytecode.
+pub mod Pool
+pub mod Shut
+pub mod Slots
+pub mod Sent
+pub mod Pay
+pub mod Owner
+pub mod Owed
+pub mod Collect
+pub mod Flash
+pub mod Position
+pub mod Burn
+pub mod Comes
+pub mod Mint
+pub mod Steps
+pub mod Laps
+pub mod Swap

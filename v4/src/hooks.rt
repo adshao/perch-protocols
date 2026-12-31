@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MIT
+//! Calls to a pool's own contract around each action. The low bits of its address say which. After `Hooks`.
+
+use crate::delta::{Delta, NOTHING, short};
+use crate::fail::{Outcome, padded, plain, wrapped};
+use crate::fees::DYNAMIC;
+use crate::input::{Key, Span};
+use crate::pool::checked;
+use crate::state::State;
+use crate::tick::word_of;
+use evm::{Address, Bytes, Env, I256, U256};
+
+const BEFORE_INITIALIZE: u32 = 0x2000;
+const AFTER_INITIALIZE: u32 = 0x1000;
+const BEFORE_ADD: u32 = 0x800;
+const AFTER_ADD: u32 = 0x400;
+const BEFORE_REMOVE: u32 = 0x200;
+const AFTER_REMOVE: u32 = 0x100;
+const BEFORE_SWAP: u32 = 0x80;
+const AFTER_SWAP: u32 = 0x40;
+const BEFORE_DONATE: u32 = 0x20;
+const AFTER_DONATE: u32 = 0x10;
+const BEFORE_SWAP_GIVES: u32 = 8;
+const AFTER_SWAP_GIVES: u32 = 4;
+const AFTER_ADD_GIVES: u32 = 2;
+const AFTER_REMOVE_GIVES: u32 = 1;
+
+/// A change of liquidity, as the caller asks for it.
+#[derive(Clone, Copy)]
+pub struct Change {
+    pub lower: i32,
+    pub upper: i32,
+    pub liquidity: I256,
+    pub salt: U256,
+}
+
+#[derive(Clone, Copy)]
+pub struct Trade {
+    pub zero_for_one: bool,
+    pub amount: I256,
+    pub limit: U256,
+}
+
+fn has(hooks: Address, flag: u32) -> bool {
+    (hooks.bits().low() & 0x3fff) as u32 & flag != 0
+}
+
+pub fn is_valid(hooks: Address, fee: u32) -> bool {
+    if !has(hooks, BEFORE_SWAP) && has(hooks, BEFORE_SWAP_GIVES)
+        || !has(hooks, AFTER_SWAP) && has(hooks, AFTER_SWAP_GIVES)
+        || !has(hooks, AFTER_ADD) && has(hooks, AFTER_ADD_GIVES)
+        || !has(hooks, AFTER_REMOVE) && has(hooks, AFTER_REMOVE_GIVES)
+    {
+        return false;
+    }
+    if hooks.bits() == U256::ZERO { fee != DYNAMIC } else { has(hooks, 0x3fff) || fee == DYNAMIC }
+}
+
+/// Whether to call the hooks, which aren't told about their own actions.
+fn asks(env: &Env, key: &Key, flag: u32) -> bool {
+    has(key.hooks, flag) && env.caller() != key.hooks
+}
+
+/// The sender and the pool's key, with room for the arguments after them.
+fn message(env: &Env, key: &Key, selector: u32, len: u32) -> Bytes {
+    let mut out = Bytes::new(196 + len);
+    out.set_start(selector);
+    out.set_word(4, env.caller().bits());
+    key.write(&mut out, 36);
+    out
+}
+
+/// The same with this many words, and then the caller's data for the hooks.
+fn message_with(env: &Env, key: &Key, selector: u32, words: u32, data: &Span) -> Bytes {
+    let head = 224 + 32 * words;
+    let mut out = message(env, key, selector, 32 * words + 64 + padded(data.len));
+    out.set_word(head - 28, U256::from(head as u128));
+    out.set_word(head + 4, U256::from(data.len as u128));
+    env.copy_input(data.at, data.len, &mut out, head + 36);
+    out
+}
+
+fn ask(env: &mut Env, state: &mut State, hooks: Address, selector: u32, message: &Bytes) -> Outcome<Bytes> {
+    if !env.call(state, hooks, U256::ZERO, message) {
+        return Err(wrapped(env, hooks, selector, 0xa9e35b2f));
+    }
+    let answer = env.answer();
+    if answer.len() < 32 || (answer.word(0) >> 224).low() as u32 != selector {
+        return Err(plain(0x1e048e1d));
+    }
+    Ok(answer)
+}
+
+/// The same for a hook that may give a delta, which is zero without the flag.
+fn ask_delta(env: &mut Env, state: &mut State, key: &Key, selector: u32, message: &Bytes, flag: u32) -> Outcome<U256> {
+    let answer = ask(env, state, key.hooks, selector, message)?;
+    if !has(key.hooks, flag) {
+        return Ok(U256::ZERO);
+    }
+    if answer.len() != 64 {
+        return Err(plain(0x1e048e1d));
+    }
+    Ok(answer.word(32))
+}
+
+pub fn before_initialize(env: &mut Env, state: &mut State, key: &Key, price: U256) -> Outcome<()> {
+    if asks(env, key, BEFORE_INITIALIZE) {
+        let mut out = message(env, key, 0xdc98354e, 32);
+        out.set_word(196, price);
+        ask(env, state, key.hooks, 0xdc98354e, &out)?;
+    }
+    Ok(())
+}
+
+pub fn after_initialize(env: &mut Env, state: &mut State, key: &Key, price: U256, tick: i32) -> Outcome<()> {
+    if asks(env, key, AFTER_INITIALIZE) {
+        let mut out = message(env, key, 0x6fe7e6eb, 64);
+        out.set_word(196, price);
+        out.set_word(228, word_of(tick));
+        ask(env, state, key.hooks, 0x6fe7e6eb, &out)?;
+    }
+    Ok(())
+}
+
+fn write_change(out: &mut Bytes, change: &Change) {
+    out.set_word(196, word_of(change.lower));
+    out.set_word(228, word_of(change.upper));
+    out.set_word(260, change.liquidity.bits());
+    out.set_word(292, change.salt);
+}
+
+pub fn before_modify(env: &mut Env, state: &mut State, key: &Key, change: &Change, data: &Span) -> Outcome<()> {
+    let adds = change.liquidity > I256::ZERO;
+    let (flag, selector) = if adds { (BEFORE_ADD, 0x259982e5) } else { (BEFORE_REMOVE, 0x21d0ee70) };
+    if asks(env, key, flag) {
+        let mut out = message_with(env, key, selector, 4, data);
+        write_change(&mut out, change);
+        ask(env, state, key.hooks, selector, &out)?;
+    }
+    Ok(())
+}
+
+/// What the caller gets after the hooks took their part, and that part.
+pub fn after_modify(
+    env: &mut Env,
+    state: &mut State,
+    key: &Key,
+    change: &Change,
+    delta: Delta,
+    fees: Delta,
+    data: &Span,
+) -> Outcome<(Delta, Delta)> {
+    let adds = change.liquidity > I256::ZERO;
+    let (flag, selector, gives) =
+        if adds { (AFTER_ADD, 0x9f063efc, AFTER_ADD_GIVES) } else { (AFTER_REMOVE, 0x6c2bbe7e, AFTER_REMOVE_GIVES) };
+    if !asks(env, key, flag) {
+        return Ok((delta, NOTHING));
+    }
+    let mut out = message_with(env, key, selector, 6, data);
+    write_change(&mut out, change);
+    out.set_word(324, delta.word());
+    out.set_word(356, fees.word());
+    let part = Delta::of(ask_delta(env, state, key, selector, &out, gives)?);
+    Ok((delta.minus(part)?, part))
+}
+
+fn write_trade(out: &mut Bytes, trade: &Trade) {
+    out.set_word(196, if trade.zero_for_one { U256::ONE } else { U256::ZERO });
+    out.set_word(228, trade.amount.bits());
+    out.set_word(260, trade.limit);
+}
+
+/// How much to swap, the hooks' part of the specified currency and then of the other, and a fee.
+pub fn before_swap(
+    env: &mut Env,
+    state: &mut State,
+    key: &Key,
+    trade: &Trade,
+    data: &Span,
+) -> Outcome<(I256, Delta, u32)> {
+    let amount = trade.amount;
+    if !asks(env, key, BEFORE_SWAP) {
+        return Ok((amount, NOTHING, 0));
+    }
+    let mut out = message_with(env, key, 0x575e24b4, 3, data);
+    write_trade(&mut out, trade);
+    let answer = ask(env, state, key.hooks, 0x575e24b4, &out)?;
+    if answer.len() != 96 {
+        return Err(plain(0x1e048e1d));
+    }
+    let fee = if key.fee == DYNAMIC { (answer.word(64).low() & 0xffffff) as u32 } else { 0 };
+    if !has(key.hooks, BEFORE_SWAP_GIVES) {
+        return Ok((amount, NOTHING, fee));
+    }
+    let part = Delta::of(answer.word(32));
+    if part.first == 0 {
+        return Ok((amount, part, fee));
+    }
+    let left = amount + I256::from(part.first);
+    if if amount.is_negative() { left > I256::ZERO } else { left.is_negative() } {
+        return Err(plain(0xfa0b71d6));
+    }
+    Ok((left, part, fee))
+}
+
+/// What the caller gets after the hooks took their part, and that part.
+pub fn after_swap(
+    env: &mut Env,
+    state: &mut State,
+    key: &Key,
+    trade: &Trade,
+    delta: Delta,
+    data: &Span,
+    before: Delta,
+) -> Outcome<(Delta, Delta)> {
+    let mut unspecified = before.second;
+    if asks(env, key, AFTER_SWAP) {
+        let mut out = message_with(env, key, 0xb47b2fb1, 4, data);
+        write_trade(&mut out, trade);
+        out.set_word(292, delta.word());
+        let more = short(I256::of(ask_delta(env, state, key, 0xb47b2fb1, &out, AFTER_SWAP_GIVES)?))?;
+        unspecified = checked(I256::from(unspecified).wrapping_add(I256::from(more)));
+    }
+    if unspecified == 0 && before.first == 0 {
+        return Ok((delta, NOTHING));
+    }
+    let part = if trade.amount.is_negative() == trade.zero_for_one {
+        Delta { first: before.first, second: unspecified }
+    } else {
+        Delta { first: unspecified, second: before.first }
+    };
+    Ok((delta.minus(part)?, part))
+}
+
+fn around_donate(
+    env: &mut Env,
+    state: &mut State,
+    key: &Key,
+    amounts: (U256, U256),
+    data: &Span,
+    flag: u32,
+    selector: u32,
+) -> Outcome<()> {
+    if asks(env, key, flag) {
+        let mut out = message_with(env, key, selector, 2, data);
+        out.set_word(196, amounts.0);
+        out.set_word(228, amounts.1);
+        ask(env, state, key.hooks, selector, &out)?;
+    }
+    Ok(())
+}
+
+pub fn before_donate(env: &mut Env, state: &mut State, key: &Key, amounts: (U256, U256), data: &Span) -> Outcome<()> {
+    around_donate(env, state, key, amounts, data, BEFORE_DONATE, 0xb6a8b0fa)
+}
+
+pub fn after_donate(env: &mut Env, state: &mut State, key: &Key, amounts: (U256, U256), data: &Span) -> Outcome<()> {
+    around_donate(env, state, key, amounts, data, AFTER_DONATE, 0xe1b4af69)
+}

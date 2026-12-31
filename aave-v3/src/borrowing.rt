@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: MIT
+//! After `BorrowLogic` and `IsolationModeLogic`.
+
+use crate::abi::events;
+use crate::account::{Measure, account};
+use crate::checks::{check_not_frozen, check_open};
+use crate::contract::{STABLE, State, VARIABLE};
+use crate::i_deposit_token;
+use crate::i_oracle;
+use crate::i_sentinel;
+use crate::i_stable_token;
+use crate::i_strategy::{self, CalculateInterestRatesParams};
+use crate::i_token;
+use crate::i_variable_token;
+use crate::math::{WAD, narrow, percent_div, percent_mul, ray_mul, unit, whole_unit};
+use crate::refusal::*;
+use crate::reserve::{Cache, open, set_rates};
+use crate::tokens;
+use crate::user::{borrows_any, is_collateral, isolated, set_borrowing, siloed};
+use evm::refuse::overflow;
+use evm::{Address, Env, Outcome, U256};
+
+#[derive(Drop)]
+pub struct Loan {
+    pub asset: Address,
+    pub on_behalf_of: Address,
+    pub amount: U256,
+    /// `STABLE` or `VARIABLE`
+    pub mode: u32,
+    pub referral_code: u32,
+    /// Whether the caller doesn't have the amount yet. After a flash loan, they do.
+    pub pays_out: bool,
+    pub by: Measure,
+    pub sentinel: Address,
+}
+
+/// An amount as debt in isolation mode, which has two decimals.
+fn in_cents(amount: U256, decimals: u32) -> Outcome<u128> {
+    if decimals < 2 {
+        overflow();
+    }
+    narrow(amount.over(whole_unit(decimals - 2)))
+}
+
+/// What a user owes at a stable rate, and at the variable one.
+pub fn debts(env: &mut Env, state: &State, cache: &Cache, user: Address) -> Outcome<(U256, U256)> {
+    let stable = i_token::balance_of(env, state, cache.stable_token, user)?;
+    let variable = i_token::balance_of(env, state, cache.variable_token, user)?;
+    Ok((stable, variable))
+}
+
+fn check(
+    env: &mut Env,
+    state: &State,
+    loan: &Loan,
+    cache: &Cache,
+    against: Option<(Address, U256)>,
+) -> Outcome<()> {
+    let (terms, amount) = (cache.terms, loan.amount);
+    require(amount != U256::ZERO, INVALID_AMOUNT)?;
+    check_not_frozen(terms)?;
+    require(terms.can_be_borrowed(), BORROWING_NOT_ENABLED)?;
+    let allowed = loan.sentinel.bits() == U256::ZERO || i_sentinel::is_borrow_allowed(env, state, loan.sentinel)?;
+    require(allowed, PRICE_ORACLE_SENTINEL_CHECK_FAILED)?;
+    require(loan.mode == STABLE || loan.mode == VARIABLE, INVALID_INTEREST_RATE_MODE_SELECTED)?;
+    let (one, cap) = (unit(terms.decimals()), terms.borrow_cap());
+    if cap != U256::ZERO {
+        let total = cache.stable_debt + ray_mul(cache.scaled_debt, cache.next_debt)? + amount;
+        require(total <= cap.wrapping_mul(one), BORROW_CAP_EXCEEDED)?;
+    }
+    if let Some((collateral, ceiling)) = against {
+        require(terms.is_for_isolated(), ASSET_NOT_BORROWABLE_IN_ISOLATION)?;
+        let total = state.reserve(collateral).isolated.first() + in_cents(amount, terms.decimals())?;
+        require(U256::from(total) <= ceiling, DEBT_CEILING_EXCEEDED)?;
+    }
+    let mut priced = loan.asset;
+    if loan.by.category != 0 {
+        require(terms.category() == loan.by.category, INCONSISTENT_EMODE_CATEGORY)?;
+        let source = state.category(loan.by.category).source();
+        if source.bits() != U256::ZERO {
+            priced = source;
+        }
+    }
+    check_covered(env, state, loan, priced, one)?;
+    if loan.mode == STABLE {
+        check_stable(env, state, loan, cache)?;
+    }
+    let uses = state.uses_of(loan.on_behalf_of);
+    if borrows_any(uses) {
+        let alone = match siloed(state, uses) {
+            Some(asset) => asset == loan.asset,
+            None => !terms.is_siloed(),
+        };
+        require(alone, SILOED_BORROWING_VIOLATION)?;
+    }
+    Ok(())
+}
+
+/// Whether the collateral is worth enough for this debt too.
+fn check_covered(env: &mut Env, state: &State, loan: &Loan, priced: Address, one: U256) -> Outcome<()> {
+    let user = loan.on_behalf_of;
+    let found = account(env, state, state.uses_of(user), user, &loan.by)?;
+    require(found.collateral != U256::ZERO, COLLATERAL_BALANCE_IS_ZERO)?;
+    require(found.ltv != U256::ZERO, LTV_VALIDATION_FAILED)?;
+    require(found.health > WAD, HEALTH_FACTOR_LOWER_THAN_LIQUIDATION_THRESHOLD)?;
+    let price = i_oracle::get_asset_price(env, state, loan.by.oracle, priced)?;
+    let needed = percent_div(found.debt + (price * loan.amount).over(one), found.ltv)?;
+    require(needed <= found.collateral, COLLATERAL_CANNOT_COVER_NEW_BORROW)
+}
+
+/// A stable rate isn't for those who have the asset themselves, and not for most of what there is.
+fn check_stable(env: &mut Env, state: &State, loan: &Loan, cache: &Cache) -> Outcome<()> {
+    require(cache.terms.has_stable_rate(), STABLE_BORROWING_NOT_ENABLED)?;
+    check_other(env, state, loan.asset, cache, loan.on_behalf_of, loan.amount)?;
+    let there = i_token::balance_of(env, state, loan.asset, cache.a_token)?;
+    let most = percent_mul(there, state.most_stable())?;
+    require(loan.amount <= most, AMOUNT_BIGGER_THAN_MAX_LOAN_SIZE_STABLE)
+}
+
+fn check_other(
+    env: &mut Env,
+    state: &State,
+    asset: Address,
+    cache: &Cache,
+    user: Address,
+    amount: U256,
+) -> Outcome<()> {
+    let other = !is_collateral(state.uses_of(user), state.reserve(asset).id())?
+        || cache.terms.ltv() == U256::ZERO
+        || amount > i_token::balance_of(env, state, cache.a_token, user)?;
+    require(other, COLLATERAL_SAME_AS_BORROWING_CURRENCY)
+}
+
+pub fn borrow(env: &mut Env, state: &mut State, loan: &Loan) -> Outcome<()> {
+    let (asset, user, amount) = (loan.asset, loan.on_behalf_of, loan.amount);
+    let mut cache = open(env, state.reserve_mut(asset))?;
+    let against = isolated(state, state.uses_of(user));
+    check(env, state, loan, &cache, against)?;
+    let caller = env.caller();
+    let mut rate = U256::ZERO;
+    let is_first;
+    if loan.mode == STABLE {
+        rate = state.reserve(asset).stable_rate();
+        (is_first, cache.next_stable_debt, cache.next_stable_rate) =
+            i_stable_token::mint(env, state, cache.stable_token, caller, user, amount, rate)?;
+    } else {
+        (is_first, cache.next_scaled_debt) =
+            i_variable_token::mint(env, state, cache.variable_token, caller, user, amount, cache.next_debt)?;
+    }
+    if is_first {
+        let id = state.reserve(asset).id();
+        set_borrowing(state.uses.at_mut(user.bits()), id, true)?;
+    }
+    if let Some((collateral, _)) = against {
+        let more = in_cents(amount, cache.terms.decimals())?;
+        let isolated = &mut state.reserve_mut(collateral).isolated;
+        let total = isolated.first() + more;
+        isolated.set_first(total);
+        events::isolation_mode_total_debt_updated(env, collateral, U256::from(total));
+    }
+    let taken = if loan.pays_out { amount } else { U256::ZERO };
+    set_rates(env, state.reserve_mut(asset), &cache, asset, U256::ZERO, taken)?;
+    if loan.pays_out {
+        i_deposit_token::transfer_underlying_to(env, state, cache.a_token, caller, amount)?;
+    }
+    if loan.mode != STABLE {
+        rate = U256::from(state.reserve(asset).debt.second());
+    }
+    events::borrow(env, asset, caller, user, amount, loan.mode, rate, loan.referral_code);
+    Ok(())
+}
+
+#[derive(Drop)]
+pub struct Repayment {
+    pub asset: Address,
+    pub amount: U256,
+    pub mode: u32,
+    pub on_behalf_of: Address,
+    /// Whether to pay with the caller's deposit.
+    pub burns: bool,
+}
+
+pub fn repay(env: &mut Env, state: &mut State, given: &Repayment) -> Outcome<U256> {
+    let (asset, user, caller) = (given.asset, given.on_behalf_of, env.caller());
+    let mut cache = open(env, state.reserve_mut(asset))?;
+    let (stable, variable) = debts(env, state, &cache, user)?;
+    require(given.amount != U256::ZERO, INVALID_AMOUNT)?;
+    require(given.amount != U256::MAX || caller == user, NO_EXPLICIT_AMOUNT_TO_REPAY_ON_BEHALF)?;
+    check_open(cache.terms)?;
+    let debt = match given.mode {
+        STABLE => stable,
+        VARIABLE => variable,
+        _ => U256::ZERO,
+    };
+    require(debt != U256::ZERO, NO_DEBT_OF_SELECTED_TYPE)?;
+    let most = if given.burns && given.amount == U256::MAX {
+        i_token::balance_of(env, state, cache.a_token, caller)?
+    } else {
+        given.amount
+    };
+    let paid = if most < debt { most } else { debt };
+    if given.mode == STABLE {
+        (cache.next_stable_debt, cache.next_stable_rate) =
+            i_stable_token::burn(env, state, cache.stable_token, user, paid)?;
+    } else {
+        cache.next_scaled_debt = i_variable_token::burn(env, state, cache.variable_token, user, paid, cache.next_debt)?;
+    }
+    let added = if given.burns { U256::ZERO } else { paid };
+    set_rates(env, state.reserve_mut(asset), &cache, asset, added, U256::ZERO)?;
+    if stable + variable - paid == U256::ZERO {
+        let id = state.reserve(asset).id();
+        set_borrowing(state.uses.at_mut(user.bits()), id, false)?;
+    }
+    less_isolated(env, state, user, &cache, paid)?;
+    if given.burns {
+        i_deposit_token::burn(env, state, cache.a_token, caller, cache.a_token, paid, cache.next_income)?;
+    } else {
+        tokens::take(env, state, asset, caller, cache.a_token, paid)?;
+        i_deposit_token::handle_repayment(env, state, cache.a_token, caller, user, paid)?;
+    }
+    events::repay(env, asset, user, caller, paid, given.burns);
+    Ok(paid)
+}
+
+/// Somebody owes less, which counts if they are in isolation mode.
+pub fn less_isolated(env: &mut Env, state: &mut State, user: Address, cache: &Cache, paid: U256) -> Outcome<()> {
+    if let Some((collateral, _)) = isolated(state, state.uses_of(user)) {
+        let less = in_cents(paid, cache.terms.decimals())?;
+        let isolated = &mut state.reserve_mut(collateral).isolated;
+        let before = isolated.first();
+        // Interest isn't in the sum, so more can come back than went.
+        let after = if before <= less { 0 } else { before - less };
+        isolated.set_first(after);
+        events::isolation_mode_total_debt_updated(env, collateral, U256::from(after));
+    }
+    Ok(())
+}
+
+/// Give a user's debt with a stable rate today's rate, which is allowed while lending earns too little.
+pub fn rebalance(env: &mut Env, state: &mut State, asset: Address, user: Address) -> Outcome<()> {
+    let mut cache = open(env, state.reserve_mut(asset))?;
+    check_open(cache.terms)?;
+    let stable = i_token::total_supply(env, state, cache.stable_token)?;
+    let total = stable + i_token::total_supply(env, state, cache.variable_token)?;
+    let reserve = state.reserve(asset);
+    // What lending would earn if all debt had a variable rate.
+    let given = CalculateInterestRatesParams {
+        unbacked: U256::from(reserve.claims.second()),
+        liquidity_added: U256::ZERO,
+        liquidity_taken: U256::ZERO,
+        total_stable_debt: U256::ZERO,
+        total_variable_debt: total,
+        average_stable_borrow_rate: U256::ZERO,
+        reserve_factor: cache.terms.factor(),
+        reserve: asset,
+        a_token: cache.a_token,
+    };
+    let strategy = Address::of(reserve.strategy.get());
+    let (income, _, _) = i_strategy::calculate_interest_rates(env, state, strategy, given)?;
+    let least = percent_mul(income, U256::from(9000))?;
+    require(cache.income_rate <= least, INTEREST_RATE_REBALANCE_CONDITIONS_NOT_MET)?;
+    let debt = i_token::balance_of(env, state, cache.stable_token, user)?;
+    i_stable_token::burn(env, state, cache.stable_token, user, debt)?;
+    let rate = state.reserve(asset).stable_rate();
+    let (_, total, average) = i_stable_token::mint(env, state, cache.stable_token, user, user, debt, rate)?;
+    (cache.next_stable_debt, cache.next_stable_rate) = (total, average);
+    set_rates(env, state.reserve_mut(asset), &cache, asset, U256::ZERO, U256::ZERO)?;
+    events::rebalance_stable_borrow_rate(env, asset, user);
+    Ok(())
+}
+
+/// Turn all of the caller's debt with this kind of rate into the other kind.
+pub fn swap(env: &mut Env, state: &mut State, asset: Address, mode: u32) -> Outcome<()> {
+    let caller = env.caller();
+    let mut cache = open(env, state.reserve_mut(asset))?;
+    let (stable, variable) = debts(env, state, &cache, caller)?;
+    check_not_frozen(cache.terms)?;
+    if mode == STABLE {
+        require(stable != U256::ZERO, NO_OUTSTANDING_STABLE_DEBT)?;
+        (cache.next_stable_debt, cache.next_stable_rate) =
+            i_stable_token::burn(env, state, cache.stable_token, caller, stable)?;
+        let (_, scaled) =
+            i_variable_token::mint(env, state, cache.variable_token, caller, caller, stable, cache.next_debt)?;
+        cache.next_scaled_debt = scaled;
+    } else {
+        require(mode == VARIABLE, INVALID_INTEREST_RATE_MODE_SELECTED)?;
+        require(variable != U256::ZERO, NO_OUTSTANDING_VARIABLE_DEBT)?;
+        require(cache.terms.has_stable_rate(), STABLE_BORROWING_NOT_ENABLED)?;
+        check_other(env, state, asset, &cache, caller, stable + variable)?;
+        cache.next_scaled_debt =
+            i_variable_token::burn(env, state, cache.variable_token, caller, variable, cache.next_debt)?;
+        let rate = state.reserve(asset).stable_rate();
+        let (_, debt, average) =
+            i_stable_token::mint(env, state, cache.stable_token, caller, caller, variable, rate)?;
+        (cache.next_stable_debt, cache.next_stable_rate) = (debt, average);
+    }
+    set_rates(env, state.reserve_mut(asset), &cache, asset, U256::ZERO, U256::ZERO)?;
+    events::swap_borrow_rate_mode(env, asset, caller, mode);
+    Ok(())
+}

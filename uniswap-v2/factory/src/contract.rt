@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Makes the pool for each pair of tokens, after `UniswapV2Factory`.
+
+use crate::abi::{codes, events, reasons};
+use crate::i_pair;
+use evm::abi::silent;
+use evm::{Address, Bytes, Env, List, Map, Outcome, Slot, U256};
+
+pub struct State {
+    pub fee_to: Slot,
+    pub fee_to_setter: Slot,
+    pub pairs: Map<Map<Slot>>,
+    pub all_pairs: List<Slot>,
+}
+
+pub fn create(env: &mut Env, state: &mut State, fee_to_setter: Address) -> Outcome<Bytes> {
+    state.fee_to_setter.set(fee_to_setter.bits());
+    Ok(Bytes::new(0))
+}
+
+pub fn fee_to(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(Address::of(state.fee_to.get()))
+}
+
+pub fn fee_to_setter(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(Address::of(state.fee_to_setter.get()))
+}
+
+pub fn get_pair(env: &mut Env, state: &State, a: Address, b: Address) -> Outcome<Address> {
+    Ok(Address::of(state.pairs.at(a.bits()).at(b.bits()).get()))
+}
+
+pub fn all_pairs(env: &mut Env, state: &State, i: U256) -> Outcome<Address> {
+    // Before 0.8, Solidity gave no reason for this.
+    if i >= state.all_pairs.len() {
+        return Err(silent());
+    }
+    Ok(Address::of(state.all_pairs.at(i).get()))
+}
+
+pub fn all_pairs_length(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.all_pairs.len())
+}
+
+pub fn create_pair(env: &mut Env, state: &mut State, a: Address, b: Address) -> Outcome<Address> {
+    if a == b {
+        return Err(reasons::identical_addresses());
+    }
+    let (first, second) = if a.bits() < b.bits() { (a, b) } else { (b, a) };
+    if first.bits() == U256::ZERO {
+        return Err(reasons::zero_address());
+    }
+    if state.pairs.at(first.bits()).at(second.bits()).get() != U256::ZERO {
+        return Err(reasons::pair_exists());
+    }
+    // The two addresses, with 20 bytes each.
+    let mut salt = Bytes::new(40);
+    salt.set_word(8, second.bits());
+    let start = (first.bits() << 96) | (salt.word(0) & U256::from(0xffff_ffff_ffff_ffff_ffff_ffff));
+    salt.set_word(0, start);
+    let code = codes::pair(env);
+    let pair = env.create_at(state, U256::ZERO, &code, salt.hash());
+    i_pair::initialize(env, state, pair, first, second)?;
+    state.pairs.at_mut(first.bits()).at_mut(second.bits()).set(pair.bits());
+    state.pairs.at_mut(second.bits()).at_mut(first.bits()).set(pair.bits());
+    state.all_pairs.push().set(pair.bits());
+    let count = state.all_pairs.len();
+    events::pair_created(env, first, second, pair, count);
+    Ok(pair)
+}
+
+fn only_setter(env: &Env, state: &State) -> Outcome<()> {
+    if env.caller().bits() != state.fee_to_setter.get() { Err(reasons::forbidden()) } else { Ok(()) }
+}
+
+pub fn set_fee_to(env: &mut Env, state: &mut State, to: Address) -> Outcome<()> {
+    only_setter(env, state)?;
+    state.fee_to.set(to.bits());
+    Ok(())
+}
+
+pub fn set_fee_to_setter(env: &mut Env, state: &mut State, setter: Address) -> Outcome<()> {
+    only_setter(env, state)?;
+    state.fee_to_setter.set(setter.bits());
+    Ok(())
+}

@@ -1,0 +1,211 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Whatever the tokens, the receiver and its callback do: a swap takes its fee of what came in, and what is
+-- then left of both reserves still multiplies to no less than before.
+from Prim.Native.Nat use ℕ, bit_or, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from contract use code
+from lifter.Cases use End, Step, Went, ending, gave, judge, ordered, refused
+from lifter.Facts use chain_of
+from lifter.Machine use at, ended, run
+from lifter.Places use Facts, Known, both_true, by_case, less-not, more-not
+from lifter.Rule use last-is, last_at, seen, seen-is
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, duo, eval, input, num, uno
+from lifter.World use Call, Chain, Ending, Outside, W, begun, binary, bit, evm, fetch, gives_back, reverts, unary
+from native.Bool use eqb, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt, mul-le-mul
+from reading use scene, tree
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, []
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Lock use ends
+from package.proofs.Pair use OLD0, OLD1, calling, calling-is, is, new0, new1, old0-is, old1-is, packs, packs-is, reserve0, reserve1, To
+
+abbrev pub CALLED : Facts
+CALLED = calling 0x022c0d9f
+
+abbrev OUT0 : Exp
+OUT0 = input (num 4)
+abbrev OUT1 : Exp
+OUT1 = input (num 36)
+
+-- Whether `a` is 1000 x less 3 times what came in, which is what there is more than was left after the payment.
+abbrev thousand : Exp → Exp
+thousand x = duo 2 x (num 1000)
+abbrev came_in : Exp → Exp → Exp → Exp
+came_in x old out = duo 3 x (duo 3 old out)
+abbrev more_than : Exp → Exp → Exp → Exp
+more_than x old out = duo 17 x (duo 3 old out)
+abbrev less_fee : List Step → Exp → Exp → Exp → Exp
+less_fee p x old out = cond (seen (more_than x old out) false p) (thousand x) (duo 3 (thousand x) (duo 2 (came_in x old out) (num 3)))
+abbrev asked_more : List Step → Exp → Exp → Exp → Bool
+asked_more p x old out = cond (seen (more_than x old out) false p) true (seen (more_than x old out) true p)
+
+-- Whether it was asked that the product isn't too small. Solidity's library gives 0 without multiplying, if the
+-- second number is 0.
+abbrev LEAST : Exp
+LEAST = duo 2 (duo 2 OLD0 OLD1) (num 1000000)
+abbrev product_asked : List Step → Exp → Exp → Bool
+product_asked p a b = cond (seen (duo 16 (duo 2 a b) LEAST) false p) true (seen b false p && seen (duo 16 (num 0) LEAST) false p)
+abbrev enough_asked : List Step → Exp → Exp → Bool
+enough_asked p x y = (asked_more p x OLD0 OUT0 && asked_more p y OLD1 OUT1) && product_asked p (less_fee p x OLD0 OUT0) (less_fee p y OLD1 OUT1)
+
+-- No call gets so far without the second reserve, as less than that was asked for. The trees have these ways too.
+abbrev pub enough : List Step → Exp → Exp → Bool
+enough p x y = cond (seen OLD1 false p) true (enough_asked p x y)
+
+-- That the pair holds more than it pays: one question for each token, or one for both.
+abbrev both_asked : Exp
+both_asked = duo 23 (uno 21 (duo 16 OUT0 OLD0)) (uno 21 (duo 16 OUT1 OLD1))
+abbrev outs_right : List Step → Bool
+outs_right p = cond (seen both_asked false p) true (seen (duo 16 OUT0 OLD0) true p && seen (duo 16 OUT1 OLD1) true p)
+
+abbrev pub word_right : List Step → Option Exp → Bool
+word_right p none = false
+word_right p (some w) = packs w p && (outs_right p && enough p (new0 w) (new1 w))
+
+abbrev pub product_kept : List Step → End → Bool
+product_kept p (refused d) = true
+product_kept p (gave d c) = word_right p (last_at (calling 0x022c0d9f) 8 c)
+
+in_order : ordered 0 (tree CALLED) ≡ true
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+in_order = refl
+
+checked : judge product_kept [] (tree CALLED) ≡ true
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+checked = refl
+
+-- What came in of a token, if the pair has x of it at the end: what is more than was left after the payment.
+abbrev pub in_of : ℕ → ℕ → ℕ → ℕ
+in_of x old out = x - (old - out)
+
+-- What a swap does if it isn't undone. `out0` and `out1` are what the call asks for.
+abbrev pub Swapped : ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Swapped out0 out1 s t = ((out0 < reserve0 s) × (out1 < reserve1 s)) ×
+  ((reserve0 s * reserve1 s * 1000000 ≤ (reserve0 t * 1000 - in_of (reserve0 t) (reserve0 s) out0 * 3) * (reserve1 t * 1000 - in_of (reserve1 t) (reserve1 s) out1 * 3)) ×
+    (reserve0 s * reserve1 s ≤ reserve0 t * reserve1 t))
+
+abbrev pub Swaps : {Rest : Type 0} → Call → Chain Rest → Ending Rest → Type 0
+Swaps C c (gives_back n b d) = Swapped (fetch 32 C.input 4) (fetch 32 C.input 36) c.storage d.storage
+Swaps C c (reverts n b) = Unit
+
+is-less : (a b : ℕ) → (binary 17 a b ≡ 0 → ⊥) → b < a
+unfolding binary
+is-less a b h = by_case _ (ltb b a) (λ q. (ltb-eq-true_iff b a).0 q) (λ q. absurd (h (ap bit q)))
+
+none-of : (t u : Bool) → bit_or (bit (eqb (bit t) 0)) (bit (eqb (bit u) 0)) ≡ 0 → (t ≡ true) × (u ≡ true)
+none-of true true h = (refl, refl)
+none-of true false h = absurd (grind_qf h)
+none-of false true h = absurd (grind_qf h)
+none-of false false h = absurd (grind_qf h)
+
+none_of : (m n : ℕ) → n ≡ 0 → 0 % W ≡ binary 2 m n
+unfolding binary
+none_of m n h = ap (λ t. t % W) {x = 0} {y = m * n} (grind h)
+
+one-less : (a b : ℕ) → (binary 16 a b ≡ 0 → ⊥) → a < b
+unfolding binary
+one-less a b h = by_case _ (ltb a b) (λ q. (ltb-eq-true_iff a b).0 q) (λ q. absurd (h (ap bit q)))
+
+both-less : (a b c d : ℕ) → binary 23 (unary 21 (binary 16 a b)) (unary 21 (binary 16 c d)) ≡ 0 → (a < b) × (c < d)
+unfolding binary unary
+both-less a b c d h = let r : _ = none-of (ltb a b) (ltb c d) h in ((ltb-eq-true_iff a b).0 (r.0), (ltb-eq-true_iff c d).0 (r.1))
+
+-- The bytecode's words for this, where nothing overflows.
+without : (x o u : ℕ) → x < 2 ^ 112 → o < 2 ^ 112 → u < o → binary 17 x (binary 3 o u) ≡ 0 → binary 2 x (1000 % W) ≡ x * 1000 - in_of x o u * 3
+unfolding binary
+without x o u hx ho hu h = let l : x ≤ (o + W - u) % W = more-not _ _ h in omega (l, hx, ho, hu)
+
+withal : (x o u : ℕ) → x < 2 ^ 112 → o < 2 ^ 112 → u < o → (binary 17 x (binary 3 o u) ≡ 0 → ⊥) →
+  binary 3 (binary 2 x (1000 % W)) (binary 2 (binary 3 x (binary 3 o u)) (3 % W)) ≡ x * 1000 - in_of x o u * 3
+unfolding binary
+withal x o u hx ho hu h = let l : (o + W - u) % W < x = is-less _ _ h in omega (l, hx, ho, hu)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  less_fee-is : (p : List Step) → Went G p → (x old out : Exp) → va x < 2 ^ 112 → va old < 2 ^ 112 → va out < va old → asked_more p x old out ≡ true →
+    va (less_fee p x old out) ≡ va x * 1000 - in_of (va x) (va old) (va out) * 3
+  less_fee-is p k x old out l m n h = by_case _ (seen (more_than x old out) false p)
+    (λ q. ap (λ t. va (cond t (thousand x) taken)) q ∙ without (va x) (va old) (va out) l m n (seen-is G (more_than x old out) false p q k))
+    (λ q. ap (λ t. va (cond t (thousand x) taken)) q ∙ withal (va x) (va old) (va out) l m n (seen-is G (more_than x old out) true p (subst (λ t. cond t true (seen (more_than x old out) true p) ≡ true) q h) k))
+    where
+      taken : Exp
+      taken = duo 3 (thousand x) (duo 2 (came_in x old out) (num 3))
+
+  product : (a b x y o0 o1 : ℕ) → a ≤ x * 1000 → b ≤ y * 1000 → x < 2 ^ 112 → y < 2 ^ 112 → o0 < 2 ^ 112 → o1 < 2 ^ 112 →
+    binary 16 (binary 2 a b) (binary 2 (binary 2 o0 o1) (1000000 % W)) ≡ 0 → (o0 * o1 * 1000000 ≤ a * b) × (o0 * o1 ≤ x * y)
+  unfolding binary
+  product a b x y o0 o1 ha hb hx hy h0 h1 h =
+    let top : a * b ≤ x * 1000 * (y * 1000) = mul-le-mul ha hb in
+    let xy : x * y ≤ 2 ^ 112 * 2 ^ 112 = mul-le-mul {n₂ = 2 ^ 112} {m₂ = 2 ^ 112} (omega hx) (omega hy) in
+    let oo : o0 * o1 ≤ 2 ^ 112 * 2 ^ 112 = mul-le-mul {n₂ = 2 ^ 112} {m₂ = 2 ^ 112} (omega h0) (omega h1) in
+    let ring : x * 1000 * (y * 1000) ≡ x * y * 1000000 = grind in
+    let e : a * b % W ≡ a * b = mod-eq_of_lt {n = a * b} {m = W} (omega (top, xy, ring)) in
+    let f : o0 * o1 % W ≡ o0 * o1 = mod-eq_of_lt {n = o0 * o1} {m = W} (omega oo) in
+    let g : o0 * o1 * 1000000 % W ≡ o0 * o1 * 1000000 = mod-eq_of_lt {n = o0 * o1 * 1000000} {m = W} (omega oo) in
+    let q : o0 * o1 % W * 1000000 % W ≤ a * b % W = less-not _ _ h in
+    let r : o0 * o1 * 1000000 ≤ a * b = subst (λ t. t ≤ a * b) (ap (λ t. t * 1000000 % W) f ∙ g) (subst (λ t. o0 * o1 % W * 1000000 % W ≤ t) e q) in
+    (r, omega (r, top, ring))
+
+  -- What such a question says.
+  abbrev Enough : Exp → Exp → Type 0
+  Enough x y = (va OLD0 * va OLD1 * 1000000 ≤ (va x * 1000 - in_of (va x) (va OLD0) (va OUT0) * 3) * (va y * 1000 - in_of (va y) (va OLD1) (va OUT1) * 3)) × (va OLD0 * va OLD1 ≤ va x * va y)
+
+  mod _ (p : List Step) (k : Went G p) (x y : Exp) (hx : va x < 2 ^ 112) (hy : va y < 2 ^ 112) (h0 : va OUT0 < va OLD0) (h1 : va OUT1 < va OLD1) where
+    enough-asked : enough_asked p x y ≡ true → Enough x y
+    enough-asked h =
+      let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+      let l0 : va OLD0 < 2 ^ 112 = subst (λ t. t < 2 ^ 112) (sym (old0-is G fair)) (mod-lt _ omega) in
+      let l1 : va OLD1 < 2 ^ 112 = subst (λ t. t < 2 ^ 112) (sym (old1-is G fair)) (mod-lt _ omega) in
+      let e0 : va a ≡ va x * 1000 - in_of (va x) (va OLD0) (va OUT0) * 3 = less_fee-is p k x OLD0 OUT0 hx l0 h0 (v.0) in
+      let e1 : va b ≡ va y * 1000 - in_of (va y) (va OLD1) (va OUT1) * 3 = less_fee-is p k y OLD1 OUT1 hy l1 h1 (v.1) in
+      let r : _ = product (va a) (va b) (va x) (va y) (va OLD0) (va OLD1) (omega e0) (omega e1) hx hy l0 l1 (asked (u.1)) in
+      (subst (λ t. va OLD0 * va OLD1 * 1000000 ≤ t) (λ i. e0 i * e1 i) (r.0), r.1)
+      where
+        a : Exp
+        a = less_fee p x OLD0 OUT0
+        b : Exp
+        b = less_fee p y OLD1 OUT1
+        asked : product_asked p a b ≡ true → binary 16 (binary 2 (va a) (va b)) (va LEAST) ≡ 0
+        asked h = by_case _ (seen (duo 16 (duo 2 a b) LEAST) false p)
+          (λ q. seen-is G (duo 16 (duo 2 a b) LEAST) false p q k)
+          (λ q. let u : _ = both_true _ _ (subst (λ t. cond t true (seen b false p && seen (duo 16 (num 0) LEAST) false p) ≡ true) q h) in
+            subst (λ t. binary 16 t (va LEAST) ≡ 0) (none_of (va a) (va b) (seen-is G b false p (u.0) k)) (seen-is G (duo 16 (num 0) LEAST) false p (u.1) k))
+
+    enough-is : enough p x y ≡ true → Enough x y
+    enough-is h = by_case _ (seen OLD1 false p)
+      (λ q. absurd (omega (h1, seen-is G OLD1 false p q k)))
+      (λ q. enough-asked (subst (λ t. cond t true (enough_asked p x y) ≡ true) q h))
+
+  outs-are : (p : List Step) → Went G p → outs_right p ≡ true → (va OUT0 < va OLD0) × (va OUT1 < va OLD1)
+  outs-are p k h = by_case _ (seen both_asked false p)
+    (λ q. both-less (va OUT0) (va OLD0) (va OUT1) (va OLD1) (seen-is G both_asked false p q k))
+    (λ q. let u : _ = both_true _ _ (subst (λ t. cond t true (seen (duo 16 OUT0 OLD0) true p && seen (duo 16 OUT1 OLD1) true p) ≡ true) q h) in
+      (one-less _ _ (seen-is G (duo 16 OUT0 OLD0) true p (u.0) k), one-less _ _ (seen-is G (duo 16 OUT1 OLD1) true p (u.1) k)))
+
+  kept-is : Known G (calling 0x022c0d9f) → (p : List Step) → (e : End) → product_kept p e ≡ true → Went G p → Swaps G.call G.first (ending G e)
+  kept-is kn p (refused d) h k = tt
+  kept-is kn p (gave d c) h k = go (last_at (calling 0x022c0d9f) 8 c) refl h
+    where
+      go : (o : Option Exp) → last_at (calling 0x022c0d9f) 8 c ≡ o → word_right p o ≡ true → Swaps G.call G.first (ending G (gave d c))
+      go none e h = absurd (grind_qf h)
+      go (some w) e h =
+        let u : _ = both_true _ _ h in
+        let r : _ = packs-is G fair w p (u.0) k in
+        let s : (chain_of G c).storage 8 ≡ va w = last-is G fair (calling 0x022c0d9f) kn 8 c w e in
+        let v : _ = both_true _ _ (u.1) in
+        let l : (va OUT0 < va OLD0) × (va OUT1 < va OLD1) = outs-are p k (v.0) in
+        let q : Enough (new0 w) (new1 w) = enough-is p k (new0 w) (new1 w) (r.1.0) (r.1.1) (l.0) (l.1) (v.1) in
+        let t0 : va (new0 w) ≡ reserve0 (chain_of G c).storage = sym (ap (λ t. t % 2 ^ 112) s ∙ r.0.0) in
+        let t1 : va (new1 w) ≡ reserve1 (chain_of G c).storage = sym (ap (λ t. t / 2 ^ 112 % 2 ^ 112) s ∙ r.0.1) in
+        subst {A = (ℕ × ℕ) × (ℕ × ℕ)} (λ z. ((va OUT0 < z.0.0) × (va OUT1 < z.0.1)) × ((z.0.0 * z.0.1 * 1000000 ≤ (z.1.0 * 1000 - in_of z.1.0 z.0.0 (va OUT0) * 3) * (z.1.1 * 1000 - in_of z.1.1 z.0.1 (va OUT1) * 3)) × (z.0.0 * z.0.1 ≤ z.1.0 * z.1.1)))
+          {x = ((va OLD0, va OLD1), (va (new0 w), va (new1 w)))} {y = ((reserve0 G.first.storage, reserve1 G.first.storage), (reserve0 (chain_of G c).storage, reserve1 (chain_of G c).storage))}
+          (λ i. ((old0-is G fair i, old1-is G fair i), (t0 i, t1 i))) (l, q)
+
+-- However a call to `swap` goes: if it isn't undone, enough came in for what went out, with the fee.
+pub swap-fair : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → To 0x022c0d9f C →
+  (e : Ending Rest) × (((m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e)) × Swaps C c e)
+swap-fair O C o c w to = ends O C o c w CALLED product_kept (Swaps C c) in_order checked (calling-is (scene O C o c w CALLED) 0x022c0d9f omega to)
+  (λ fair p v kn e h. kept-is (scene O C o c w CALLED) fair kn p e h v)

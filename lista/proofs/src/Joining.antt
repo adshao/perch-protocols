@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Liquidation, by which suppliers may lose what a borrower cannot pay any more: every call is in one of the 16 cases, and
+-- if each of them is right, the rules hold of every call.
+from Prim.Native.Nat use ℕ
+from lifter.Course use Rule
+from lifter.Places use Facts, Known, by_case
+from lifter.Terms use Exp, Ordinary, Scene, Words, duo, eval, held, input, num, uno
+from lifter.World use Call, Chain, Outside, unary, bit
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.List use List, ◌++◌
+from std.Path use ap, ◌≡◌
+from package.proofs.Calls use MARKET, calling, facts_of, list_at, liquidate
+from package.proofs.Cases use Case, SINCE, case_facts, liquidate_in
+from package.proofs.Debts use Nothing_left
+from package.proofs.Market use Law_but_for_losses
+from package.proofs.Rules use Let_in, Losses_fair, Right_if_unhealthy, TO_LIQUIDATE, Was_unhealthy, for_these_if_unhealthy
+from package.proofs.Runs use Both, Keeps, Runs, scene_of
+from package.proofs.Said use To, calling-is, joined
+from package.proofs.Stretch use Holders, all_slots
+
+abbrev Zero_if_not : Bool → ℕ → Type 0
+Zero_if_not b x = cond b (unary 21 x) x ≡ 0
+split : (x : ℕ) → (b : Bool) × Zero_if_not b x
+unfolding unary
+split x = by_case _ (eqb x 0) (λ q. (false, (eqb-eq-true_iff x 0).0 q)) (λ q. (true, ap bit q))
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  abbrev at_case : Case → Scene Rest
+  at_case k = scene_of O C o c w (facts_of (liquidate_in k))
+  abbrev G : Scene Rest
+  G = scene_of O C o c w (facts_of liquidate)
+
+  -- The facts of a case are only about the call and what it finds.
+  pub some-case : (k : Case) × Known (at_case k) (case_facts k)
+  some-case =
+    let l : _ = split (eval G (held 0 (list_at 8))) in let s : _ = split (eval G (input (num 196))) in
+    let d : _ = split (eval G (input (duo 1 (num 4) (input (num 260))))) in let t : _ = split (eval G SINCE) in
+    let k : Case = record { listed = l.0; seizes = s.0; calls_back = d.0; later = t.0 } in
+    (k, (same (at_case k) l.0 (held 0 (list_at 8)) (l.1), (same (at_case k) s.0 (input (num 196)) (s.1), (same (at_case k) d.0 (input (duo 1 (num 4) (input (num 260)))) (d.1), (same (at_case k) t.0 SINCE (t.1), tt)))))
+    where
+      same : (G : Scene Rest) → (b : Bool) → (e : Exp) → Zero_if_not b (eval G e) → eval G (cond b (uno 21 e) e) ≡ 0
+      same G true e h = h
+      same G false e h = h
+
+  mod _ (ks ds : List ℕ) where
+    -- With what one borrower's debt may cost the suppliers, once nothing of the collateral is left.
+    abbrev LAW_BUT : Case → Rule
+    LAW_BUT k = Both (Law_but_for_losses ks ds (eval (at_case k) MARKET)) (Losses_fair (at_case k) Nothing_left (eval (at_case k) liquidate.slots.debt))
+    -- That a call to `liquidate` is in one of the cases, wrote only the function's slots, keeps to the law but for this loss in
+    -- each stretch, sent and took tokens as the books say, let the caller do so, and that the position was unhealthy. The
+    -- hashes and holders are asked for in each case, as a run is described anew for it.
+    abbrev pub Liquidates : Type 0
+    Liquidates = To liquidate.selector C → ((k : Case) → Known (at_case k) liquidate.hashes × Holders (at_case k) liquidate.slots ks ds) →
+      (k : Case) × (Known (at_case k) (case_facts k) × Runs O C c (Keeps (at_case k) (all_slots liquidate.slots) liquidate.books (LAW_BUT k)
+        (λ d. Let_in (at_case k) TO_LIQUIDATE × Was_unhealthy (at_case k) 164 d)))
+    pub liquidates-if : ((k : Case) → Right_if_unhealthy TO_LIQUIDATE 164 (liquidate_in k)) → Liquidates
+    liquidates-if right to all = let x : (k : Case) × Known (at_case k) (case_facts k) = some-case in let k : Case = x.0 in
+      (k, (x.1, for_these_if_unhealthy O C o c w (liquidate_in k) ks ds TO_LIQUIDATE 164 (right k)
+        (joined (at_case k) (calling liquidate.selector) (facts k) (calling-is (at_case k) liquidate.selector omega to) (joined (at_case k) liquidate.hashes (case_facts k) ((all k).0) (x.1))) ((all k).1)))
+      where
+        facts : Case → Facts
+        facts k = liquidate.hashes ++ case_facts k

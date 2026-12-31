@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What each function of Morpho has to keep to, and that its check is enough for it.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌≤◌
+from lifter.Cases use Step, Went
+from lifter.Course use Course, Rule, along, along-is
+from lifter.Facts use chain_of
+from lifter.Places use Facts, Known, both_true
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, chain_at, eval, input, num
+from lifter.Walk use SChain
+from lifter.World use Call, Chain, Outside, W
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, []
+from std.Logic use ◌⊎◌
+from std.Path use subst, ◌≡◌
+from package.proofs.Books use Book
+from package.proofs.Calls use Entry, MARKET, allowed_at, facts_of, user_at
+from package.proofs.Debts use Debt_rule, Loss_rule, fair-is, fair_or_written_off, keeps_debts, loss-is, since-is
+from package.proofs.Duties use Healthy, Permitted, Unhealthy, healthy-is, only_unhealthy, permitted, permitted-is, stays_healthy, unhealthy-is
+from package.proofs.Market use Law, Law_but_for_losses, MOST, fee, low_half
+from package.proofs.Runs use Both, Keeps, Right, Runs, runs, scene_of
+from package.proofs.Stretch use Holders, after, all_slots, keeps_law, keeps_law-is, keeps_rest, keeps_rest-is
+
+abbrev Own : Type 0
+Own = List Step → SChain → Bool
+
+abbrev lawful : Entry → Facts → Own
+lawful e t p s = keeps_law t e.slots p s && keeps_debts t p s
+abbrev lawful_but_for_losses : Entry → Facts → Own
+lawful_but_for_losses e t p s = keeps_rest t e.slots p s && fair_or_written_off e.slots.debt t p s
+
+abbrev free : Facts → Own
+free t p s = true
+abbrev by_holder : ℕ → Facts → Own
+by_holder i t p s = permitted t p (input (num i)) (allowed_at i)
+abbrev by_holder_if_healthy : ℕ → Facts → Own
+by_holder_if_healthy i t p s = by_holder i t p s && along (stays_healthy t p (after 1 (user_at i))) p s
+abbrev if_unhealthy : ℕ → Facts → Own
+if_unhealthy i t p s = along (only_unhealthy t p (after 1 (user_at i))) p s
+
+abbrev Checked : Entry → (Entry → Facts → Own) → (Facts → Own) → Type 0
+Checked e own more = Right (facts_of e) (all_slots e.slots) e.books (own e) more
+-- For whom a function is free, and for whom not. The number is where the call has the user's address.
+abbrev pub Right_for_all : Entry → Type 0
+Right_for_all e = Checked e lawful free
+abbrev pub Right_for_holder : ℕ → Entry → Type 0
+Right_for_holder i e = Checked e lawful (by_holder i)
+abbrev pub Right_for_holder_if_healthy : ℕ → Entry → Type 0
+Right_for_holder_if_healthy i e = Checked e lawful (by_holder_if_healthy i)
+abbrev pub Right_if_unhealthy : ℕ → Entry → Type 0
+Right_if_unhealthy i e = Checked e lawful_but_for_losses (if_unhealthy i)
+
+-- For a function that touches no market: that it writes only these slots, and these books are even.
+abbrev any : Facts → Own
+any t p s = true
+abbrev pub Right_for_others : Facts → List Exp → List Book → Type 0
+Right_for_others f keys books = Right f keys books any free
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev ORACLE : ℕ
+  ORACLE = eval G (input (num 68))
+  abbrev LLTV : ℕ
+  LLTV = eval G (input (num 132))
+
+  -- What is owed grows only by the interest: at the rate that the market's model gave, for the time since the
+  -- market was last brought up to date before the call.
+  abbrev MARKET_AT : ℕ
+  MARKET_AT = eval G MARKET
+  abbrev LAST : ℕ
+  LAST = low_half G.first.storage ((2 + MARKET_AT) % W)
+  abbrev pub Debts_fair : Rule
+  Debts_fair = Debt_rule G.outside (eval G (input (num 100))) LAST MARKET_AT
+  -- Or it is written off, if the borrower with the slot d has nothing left.
+  abbrev pub Losses_fair : ℕ → Rule
+  Losses_fair d s t = fee MARKET_AT s ≤ MOST → Loss_rule G.outside (eval G (input (num 100))) LAST MARKET_AT d s t
+
+  -- In each stretch of a run the position stays as it was, or is healthy at the end.
+  abbrev pub Stays_healthy : ℕ → Chain Rest → Type 0
+  Stays_healthy i d = let D : ℕ = eval G (after 1 (user_at i)) in
+    (n : ℕ) × Course G.outside (λ s t. (t D ≡ s D) ⊎ Healthy G.outside ORACLE LLTV (eval G MARKET) D t) n G.first d
+  -- In each the position stays as it was, or was unhealthy at the start.
+  abbrev pub Was_unhealthy : ℕ → Chain Rest → Type 0
+  Was_unhealthy i d = let D : ℕ = eval G (after 1 (user_at i)) in
+    (n : ℕ) × Course G.outside (λ s t. (t D ≡ s D) ⊎ Unhealthy G.outside ORACLE LLTV (eval G MARKET) D s) n G.first d
+
+  abbrev pub Taken_by_right : ℕ → Type 0
+  Taken_by_right i = Permitted G (input (num i)) (allowed_at i)
+
+pub for_others : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → (f : Facts) → (keys : List Exp) → (books : List Book) →
+  Right_for_others f keys books → let G : Scene Rest = scene_of O C o c w f in Known G f → Runs O C c (Keeps G keys books (λ s t. Unit) (λ d. Unit))
+for_others O C o c w f keys books right kn = runs O C o c w f keys books any free (λ s t. Unit) (λ d. Unit) right kn (λ fair p v k s h. tt) (λ fair p v k s h. tt)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (e : Entry) (ks ds : List ℕ) where
+  abbrev G : Scene Rest
+  G = scene_of O C o c w (facts_of e)
+
+  abbrev Kept : Rule → (Chain Rest → Type 0) → Type 0
+  Kept R More = Known G (facts_of e) → Holders G e.slots ks ds → Runs O C c (Keeps G (all_slots e.slots) e.books R More)
+  abbrev LAW : Rule
+  LAW = Both (Law ks ds (eval G e.slots.market)) (Debts_fair G)
+  abbrev LAW_WITH_LOSSES : Rule
+  LAW_WITH_LOSSES = Both (Law_but_for_losses ks ds (eval G e.slots.market)) (Losses_fair G (eval G e.slots.debt))
+
+  lawful-is : Holders G e.slots ks ds → Fair G → (p : List Step) → Went G p → (t : Facts) → Known G t → (s : SChain) → lawful e t p s ≡ true → LAW (chain_at G s.epoch).storage (chain_of G s).storage
+  lawful-is own fair p v t k s h = let u : _ = both_true _ _ h in
+    (keeps_law-is G fair t k p v e.slots ks ds own s (u.0),
+      subst (λ z. Debt_rule G.outside (eval G (input (num 100))) z (eval G MARKET) (chain_at G s.epoch).storage (chain_of G s).storage) (since-is G fair t k p v s.epoch s.stored) (fair-is G fair t k p v s.epoch s.stored (u.1)))
+
+  pub for_all : Right_for_all e → Kept LAW (λ d. Unit)
+  for_all right kn own = runs O C o c w (facts_of e) (all_slots e.slots) e.books (lawful e) free LAW (λ d. Unit) right kn
+    (λ fair p v k s h. lawful-is own fair p v _ k s h) (λ fair p v k s h. tt)
+
+  pub for_holder : (i : ℕ) → Right_for_holder i e → Kept LAW (λ d. Taken_by_right G i)
+  for_holder i right kn own = runs O C o c w (facts_of e) (all_slots e.slots) e.books (lawful e) (by_holder i) LAW (λ d. Taken_by_right G i) right kn
+    (λ fair p v k s h. lawful-is own fair p v _ k s h) (λ fair p v k s h. permitted-is G fair _ k p v (input (num i)) (allowed_at i) h)
+
+  pub for_holder_if_healthy : (i : ℕ) → Right_for_holder_if_healthy i e → Kept LAW (λ d. Taken_by_right G i × Stays_healthy G i d)
+  for_holder_if_healthy i right kn own = runs O C o c w (facts_of e) (all_slots e.slots) e.books (lawful e) (by_holder_if_healthy i) LAW (λ d. Taken_by_right G i × Stays_healthy G i d) right kn
+    (λ fair p v k s h. lawful-is own fair p v _ k s h)
+    (λ fair p v k s h. let u : _ = both_true _ _ h in (permitted-is G fair _ k p v (input (num i)) (allowed_at i) (u.0),
+      along-is G _ _ (λ s q. healthy-is G fair _ k p v (after 1 (user_at i)) s q) p s (u.1) v))
+
+  pub for_all_if_unhealthy : (i : ℕ) → Right_if_unhealthy i e → Kept LAW_WITH_LOSSES (λ d. Was_unhealthy G i d)
+  for_all_if_unhealthy i right kn own = runs O C o c w (facts_of e) (all_slots e.slots) e.books (lawful_but_for_losses e) (if_unhealthy i) LAW_WITH_LOSSES (λ d. Was_unhealthy G i d) right kn
+    (λ fair p v k s h. let u : _ = both_true _ _ h in (keeps_rest-is G fair _ k p v e.slots ks ds own s (u.0),
+      λ l. subst (λ z. Loss_rule G.outside (eval G (input (num 100))) z (eval G MARKET) (eval G e.slots.debt) (chain_at G s.epoch).storage (chain_of G s).storage) (since-is G fair _ k p v s.epoch s.stored)
+        (loss-is G fair _ k p v s.epoch s.stored l e.slots.debt (u.1))))
+    (λ fair p v k s h. along-is G _ _ (λ s q. unhealthy-is G fair _ k p v (after 1 (user_at i)) s q) p s h v)

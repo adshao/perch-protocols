@@ -1,0 +1,304 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- A whole call: it changes shares once, before it asks anything of others, and says what it asks them for.
+from Prim.Native.Nat use ℕ, suc, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from contract use code
+from lifter.Cases use End, Step, Went, call, ending, gave, judge, meets-fair, ordered, refused, staged, test, worked
+from lifter.Course use None_of, Rule, only, only-is
+from lifter.Facts use binary-low, chain_of, known-is, request_of
+from lifter.Machine use at, ended, run
+from lifter.Places use Facts, Known, both_true, by_case, none-not, some-is
+from lifter.Sums use affirmed, affirmed-is, is, is-is, or, or-is, told, told-is
+from lifter.Terms use Data, Exp, Fair, Ordinary, Scene, Words, atom, chain_at, duo, empty, eval, held, num, part, same_data, total, width
+from lifter.Walk use SChain, SRequest, known
+from lifter.World use Call, Chain, Ending, Outside, Request, W, begun, binary, bit, evm, fetch, gives_back, reverts
+from native.Bool use eqb, eqb-eq-true_iff, ltb-eq-false_iff
+from native.Nat use mod-eq_of_lt
+from reading use Ran, every, names, names-small, scene, shown, tree
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Layout use ASSET, CONTROLLER, TOTAL
+from package.proofs.Shares use Same, low, low-is, shares_of, untouched, untouched-is, with_last, with_last-is
+from package.proofs.Slots use calling, user_of
+
+-- The pool, whose address the constructor wrote into the code.
+abbrev pub POOL : ℕ
+POOL = 0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2
+abbrev TRANSFER : ℕ
+TRANSFER = 0xa9059cbb
+abbrev HANDLE : ℕ
+HANDLE = 0x31873e2e
+
+-- What a call asks of others: that the asset sends an amount out, that the controller of rewards notes a change, or
+-- something else of that controller or of the pool.
+pub data Asks : Type 0 where
+  pays : Asks
+  tells : Asks
+  informs : Asks
+
+abbrev pub payments : List Asks → ℕ
+payments [] = 0
+payments (pays ∷ ms) = suc (payments ms)
+payments (tells ∷ ms) = payments ms
+payments (informs ∷ ms) = payments ms
+abbrev pub others : List Asks → ℕ
+others [] = 0
+others (pays ∷ ms) = others ms
+others (tells ∷ ms) = others ms
+others (informs ∷ ms) = suc (others ms)
+
+-- The words of an order: whose shares, where the asset goes, how much, and all words in storage that may change.
+-- An address is the last 20 bytes of its word.
+pub record Order : Type 0 where
+  pub who : Exp
+  pub to : Exp
+  pub amount : Exp
+  pub writes : List Exp
+
+abbrev pub address : ℕ → ℕ
+address x = x % 2 ^ 160
+
+-- `first` is what the call found, and `now` what there is when it asks.
+abbrev pub Means : {Rest : Type 0} → Scene Rest → Order → (ℕ → ℕ) → (ℕ → ℕ) → Asks → Request → Type 0
+Means G o first now pays r = (r.target ≡ address (now ASSET)) × ((r.value ≡ 0) × ((r.size ≡ 68) ×
+  (r.input ≡ (TRANSFER * W + address (eval G o.to)) * W + eval G o.amount)))
+Means G o first now tells r = (r.target ≡ address (first CONTROLLER / 256)) × ((r.value ≡ 0) × ((r.size ≡ 100) ×
+  (r.input ≡ ((HANDLE * W + address (eval G o.who)) * W + first TOTAL) * W + shares_of (eval G (user_of o.who)) first)))
+Means G o first now informs r = (r.value ≡ 0) × ((r.target ≡ POOL) ⊎ (r.target ≡ address (first CONTROLLER / 256)))
+
+-- No other word changes but these.
+abbrev pub Only : {Rest : Type 0} → Scene Rest → List Exp → Rule
+Only G keys s t = (x : ℕ) → None_of G x keys → t x ≡ s x
+
+abbrev pub Both : Rule → Rule → Rule
+Both R Q s t = R s t × Q s t
+
+-- From c to e the call asked for this, the last first. What it wrote before that keeps to R, and after that it wrote
+-- nothing.
+abbrev pub Trail : {Rest : Type 0} → Scene Rest → Order → Rule → List Asks → Chain Rest → Chain Rest → Type 0
+Trail G o R [] c e = R c.storage e.storage
+Trail G o R (m ∷ ms) c e = (d : Chain _) × ((r : Request) × (Trail G o R ms c d × (Means G o c.storage d.storage m r × Same (G.outside.calls r d).chain.storage e.storage)))
+
+abbrev pub is_data : Data → Data → Bool
+is_data d e = elim (same_data d e) [ some _ ↦ true | none ↦ false ]
+pub is_data-is : (d e : Data) → is_data d e ≡ true → d ≡ e
+is_data-is d e h = go (same_data d e) h
+  where
+    go : (o : Option (d ≡ e)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → d ≡ e
+    go none h = absurd (grind_qf h)
+    go (some q) h = q
+
+mod _ (f : Facts) (o : Order) where
+  abbrev paid_out : Data
+  paid_out = part 4 (num TRANSFER) (part 32 (shown o.to) (part 32 o.amount empty))
+  abbrev told_of : Data
+  told_of = part 4 (num HANDLE) (part 32 (shown o.who) (part 32 (held 0 (num TOTAL)) (part 32 (low f (held 0 (user_of o.who))) empty)))
+
+  abbrev is_payment : SRequest → SChain → Bool
+  is_payment q t = is_data q.input paid_out && (is q.value (num 0) && with_last f t.epoch (num ASSET) t.stored (λ v. is q.target (shown v)))
+  abbrev is_telling : SRequest → Bool
+  is_telling q = is_data q.input told_of && (is q.value (num 0) && is q.target (shown (duo 28 (num 8) (held 0 (num CONTROLLER)))))
+  abbrev is_informing : SRequest → Bool
+  is_informing q = is q.value (num 0) && or (is q.target (num POOL)) (is q.target (shown (duo 28 (num 8) (held 0 (num CONTROLLER)))))
+  abbrev meaning : SRequest → SChain → Option Asks
+  meaning q t = cond (is_payment q t) (some pays) (cond (is_telling q) (some tells) (cond (is_informing q) (some informs) none))
+
+  -- What the steps before this state asked for, if they did so after one such change.
+  abbrev pub asked_for : (SChain → Bool) → List Step → SChain → Option (List Asks)
+  asked_for change [] s = cond (eqb s.epoch 0 && change s) (some []) none
+  asked_for change (worked i n xs ∷ p) s = asked_for change p s
+  asked_for change (staged i k xs t l g zs ∷ p) s = none
+  asked_for change (test e b ∷ p) s = asked_for change p s
+  asked_for change (call i q t ∷ p) s = cond (eqb s.epoch (suc i))
+    (elim (meaning q t) [ none ↦ none | some m ↦ elim (asked_for change p t) [ none ↦ none | some ms ↦ cond (untouched f s) (some (m ∷ ms)) none ] ])
+    (cond (eqb q.kind 250) (asked_for change p s) none)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair-scene : Fair G) (f : Facts) (kn : Known G f) (o : Order) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  constant : (n : ℕ) → n < W → va (num n) ≡ n
+  constant n l = mod-eq_of_lt {n = n} {m = W} l
+
+  pub shown-is : (e : Exp) → va (shown e) ≡ address (va e)
+  shown-is e = ap (λ t. binary 22 t (va e)) (constant (2 ^ 160 - 1) omega) ∙ binary-low 160 (va e)
+  twice : (x : ℕ) → x % 2 ^ 160 % 2 ^ 160 ≡ x % 2 ^ 160
+  twice x = omega
+
+  payment-is : (q : SRequest) → (t : SChain) → is_payment f o q t ≡ true → Means G o G.first.storage (chain_of G t).storage pays (request_of G q)
+  payment-is q t h =
+    let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let d : q.input ≡ paid_out f o = is_data-is _ _ (u.0) in
+    (with_last-is G fair-scene f kn t (num ASSET) _ (v.1) (λ x e r. ap (λ z. va z % 2 ^ 160) (is-is q.target (shown x) r) ∙ ap (λ z. z % 2 ^ 160) (shown-is x) ∙ twice (va x)
+        ∙ ap (λ z. z % 2 ^ 160) (sym e) ∙ ap (λ z. (chain_of G t).storage z % 2 ^ 160) (constant ASSET omega)),
+      (ap va (is-is q.value (num 0) (v.0)), (ap (width G) d,
+        ap (λ z. total G z 0) d ∙ (λ i. (TRANSFER * W + shown-is o.to i) * W + va o.amount))))
+
+  controller-is : (q : SRequest) → is q.target (shown (duo 28 (num 8) (held 0 (num CONTROLLER)))) ≡ true → va q.target % 2 ^ 160 ≡ address (G.first.storage CONTROLLER / 256)
+  unfolding binary
+  controller-is q h = ap (λ z. va z % 2 ^ 160) (is-is q.target (shown (duo 28 (num 8) (held 0 (num CONTROLLER)))) h) ∙ ap (λ z. z % 2 ^ 160) (shown-is (duo 28 (num 8) (held 0 (num CONTROLLER)))) ∙ twice _
+
+  telling-is : (q : SRequest) → (t : SChain) → is_telling f o q ≡ true → Means G o G.first.storage (chain_of G t).storage tells (request_of G q)
+  unfolding binary
+  telling-is q t h =
+    let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let d : q.input ≡ told_of f o = is_data-is _ _ (u.0) in
+    (controller-is q (v.1),
+      (ap va (is-is q.value (num 0) (v.0)), (ap (width G) d,
+        ap (λ z. total G z 0) d ∙ (λ i. ((HANDLE * W + shown-is o.who i) * W + va (held 0 (num TOTAL))) * W + low-is G fair-scene f kn (held 0 (user_of o.who)) i))))
+
+  informing-is : (q : SRequest) → (t : SChain) → is_informing f o q ≡ true → Means G o G.first.storage (chain_of G t).storage informs (request_of G q)
+  informing-is q t h = let u : _ = both_true _ _ h in
+    (ap va (is-is q.value (num 0) (u.0)), or-is _ _ (λ z. inl (ap (λ z. va z % 2 ^ 160) (is-is q.target (num POOL) z) ∙ omega)) (λ z. inr (controller-is q z)) (u.1))
+
+  meaning-is : (q : SRequest) → (t : SChain) → (m : Asks) → meaning f o q t ≡ some m → Means G o G.first.storage (chain_of G t).storage m (request_of G q)
+  meaning-is q t m h = by_case _ (is_payment f o q t)
+    (λ e. subst (λ x. Means G o G.first.storage (chain_of G t).storage x (request_of G q)) (some-is pays m (subst (λ t. cond t (some pays) Other ≡ some m) e h)) (payment-is q t e))
+    (λ e. let h' : Other ≡ some m = subst (λ t. cond t (some pays) Other ≡ some m) e h in by_case _ (is_telling f o q)
+      (λ e. subst (λ x. Means G o G.first.storage (chain_of G t).storage x (request_of G q)) (some-is tells m (subst (λ t. cond t (some tells) Third ≡ some m) e h')) (telling-is q t e))
+      (λ e. let h'' : Third ≡ some m = subst (λ t. cond t (some tells) Third ≡ some m) e h' in by_case _ (is_informing f o q)
+        (λ e. subst (λ x. Means G o G.first.storage (chain_of G t).storage x (request_of G q)) (some-is informs m (subst (λ t. cond t (some informs) none ≡ some m) e h'')) (informing-is q t e))
+        (λ e. absurd (none-not m (subst (λ t. cond t (some informs) none ≡ some m) e h'')))))
+    where
+      Third : Option Asks
+      Third = cond (is_informing f o q) (some informs) none
+      Other : Option Asks
+      Other = cond (is_telling f o q) (some tells) Third
+
+  mod _ (R : Rule) (change : SChain → Bool) (sound : (s : SChain) → change s ≡ true → R (chain_at G s.epoch).storage (chain_of G s).storage) where
+    pub asked_for-is : (p : List Step) → (s : SChain) → (ms : List Asks) → asked_for f o change p s ≡ some ms → Went G p → Trail G o R ms G.first (chain_of G s)
+    asked_for-is [] s ms h w = by_case _ (eqb s.epoch 0 && change s)
+      (λ q. let u : _ = both_true _ _ q in subst (λ x. Trail G o R x G.first (chain_of G s)) (some-is [] ms (subst (λ t. cond t (some []) none ≡ some ms) q h))
+        (subst (λ k. R (chain_at G k).storage (chain_of G s).storage) ((eqb-eq-true_iff s.epoch 0).0 (u.0)) (sound s (u.1))))
+      (λ q. absurd (none-not ms (subst (λ t. cond t (some []) none ≡ some ms) q h)))
+    asked_for-is (worked i n xs ∷ p) s ms h w = asked_for-is p s ms h (w.1)
+    asked_for-is (staged i k xs t l g zs ∷ p) s ms h w = absurd (none-not ms h)
+    asked_for-is (test e b ∷ p) s ms h w = asked_for-is p s ms h (w.1)
+    asked_for-is (call i q t ∷ p) s ms h w = by_case _ (eqb s.epoch (suc i))
+        (λ z. first (meaning f o q t) refl (subst (λ y. cond y Here There ≡ some ms) z h) ((eqb-eq-true_iff s.epoch (suc i)).0 z) (λ ms' g. asked_for-is p t ms' g (w.1)))
+        (λ z. by_case _ (eqb q.kind 250)
+          (λ y. asked_for-is p s ms (subst (λ x. cond x (asked_for f o change p s) none ≡ some ms) y (subst (λ y. cond y Here There ≡ some ms) z h)) (w.1))
+          (λ y. absurd (none-not ms (subst (λ x. cond x (asked_for f o change p s) none ≡ some ms) y (subst (λ y. cond y Here There ≡ some ms) z h)))))
+      where
+        After : Option (List Asks) → Asks → Option (List Asks)
+        After r m = elim r [ none ↦ none | some ms ↦ cond (untouched f s) (some (m ∷ ms)) none ]
+        Here : Option (List Asks)
+        Here = elim (meaning f o q t) [ none ↦ none | some m ↦ elim (asked_for f o change p t) [ none ↦ none | some ms ↦ cond (untouched f s) (some (m ∷ ms)) none ] ]
+        There : Option (List Asks)
+        There = cond (eqb q.kind 250) (asked_for f o change p s) none
+        first : (x : Option Asks) → meaning f o q t ≡ x → elim x [ none ↦ none | some m ↦ elim (asked_for f o change p t) [ none ↦ none | some ms ↦ cond (untouched f s) (some (m ∷ ms)) none ] ] ≡ some ms →
+          s.epoch ≡ suc i → ((ms' : List Asks) → asked_for f o change p t ≡ some ms' → Trail G o R ms' G.first (chain_of G t)) → Trail G o R ms G.first (chain_of G s)
+        first none a h e rest = absurd (none-not ms h)
+        first (some m) a h e rest = second (asked_for f o change p t) refl h
+          where
+            second : (x : Option (List Asks)) → asked_for f o change p t ≡ x → elim x [ none ↦ none | some ms ↦ cond (untouched f s) (some (m ∷ ms)) none ] ≡ some ms → Trail G o R ms G.first (chain_of G s)
+            second none c h = absurd (none-not ms h)
+            second (some ms') c h = by_case _ (untouched f s)
+              (λ u. subst (λ x. Trail G o R x G.first (chain_of G s)) (some-is (m ∷ ms') ms (subst (λ t. cond t (some (m ∷ ms')) none ≡ some ms) u h))
+                (chain_of G t, (request_of G q, (rest ms' c, (meaning-is q t m a,
+                  subst (λ k. Same k.storage (chain_of G s).storage) (ap (chain_at G) e ∙ ap (λ x. x.chain) (w.0)) (untouched-is G fair-scene f kn s u))))))
+              (λ u. absurd (none-not ms (subst (λ t. cond t (some (m ∷ ms')) none ≡ some ms) u h)))
+
+-- What is known to compare as equal is so.
+pub same-is : {Rest : Type 0} → (G : Scene Rest) → Fair G → (f : Facts) → Known G f → (a b : Exp) → affirmed f (duo 20 a b) ≡ true → eval G a ≡ eval G b
+unfolding binary
+same-is G fair-scene f kn a b h = by_case _ (eqb (eval G a) (eval G b)) (λ q. (eqb-eq-true_iff _ _).0 q)
+  (λ q. absurd (zero-not (sym (ap bit q) ∙ affirmed-is G fair-scene f kn (duo 20 a b) h)))
+  where
+    zero-not : bit false ≡ 1 → ⊥
+    zero-not h = grind_qf h
+
+-- The run comes to an end, and this holds of what it leaves, if it isn't undone.
+abbrev pub If_done : {Rest : Type 0} → (Chain Rest → Type 0) → Ending Rest → Type 0
+If_done Q (gives_back n b d) = Q d
+If_done Q (reverts n b) = Unit
+abbrev pub Runs : {Rest : Type 0} → Outside Rest → Call → Chain Rest → (Chain Rest → Type 0) → Type 0
+Runs O C c Q = (e : Ending _) × (((m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e)) × If_done Q e)
+
+-- What a call may ask for: nothing is paid, or the asset pays once, but not when it would be to the token itself. These
+-- two are for the pool only, and then others are asked for nothing else. Where shares only move nothing is paid, and
+-- such a move is for anyone, or for the pool.
+pub data Terms_of : Type 0 where
+  free : Terms_of
+  once : Terms_of
+  unpaid : Terms_of
+  pooled : Terms_of
+abbrev pub Kept_terms : {Rest : Type 0} → Scene Rest → Order → Terms_of → List Asks → Type 0
+Kept_terms G o free ms = ((G.call.caller ≡ POOL) × (others ms ≡ 0)) × (payments ms ≡ 0)
+Kept_terms G o unpaid ms = payments ms ≡ 0
+Kept_terms G o pooled ms = (G.call.caller ≡ POOL) × (payments ms ≡ 0)
+Kept_terms G o once ms = ((G.call.caller ≡ POOL) × (others ms ≡ 0)) × ((payments ms ≡ 1) ⊎ ((payments ms ≡ 0) × (G.call.self ≡ address (eval G o.to))))
+
+abbrev by_pool : Facts → List Asks → Bool
+by_pool f ms = is (known f (atom 0)) (num POOL) && eqb (others ms) 0
+abbrev keeps_terms : Facts → Order → Terms_of → List Asks → Bool
+keeps_terms f o free ms = by_pool f ms && eqb (payments ms) 0
+keeps_terms f o unpaid ms = eqb (payments ms) 0
+keeps_terms f o pooled ms = is (known f (atom 0)) (num POOL) && eqb (payments ms) 0
+keeps_terms f o once ms = by_pool f ms && or (eqb (payments ms) 1) (eqb (payments ms) 0 && affirmed f (duo 20 (atom 2) (shown o.to)))
+
+-- It changes shares by R, once, and no words but those named, and asks others for no more than these terms.
+abbrev pub Done : {Rest : Type 0} → Scene Rest → Order → Terms_of → Rule → Chain Rest → Type 0
+Done G o k R e = (ms : List Asks) × (Trail G o (Both R (Only G o.writes)) ms G.first e × Kept_terms G o k ms)
+
+abbrev fine_end : Facts → Order → Terms_of → Option (List Asks) → Bool
+fine_end t o k none = false
+fine_end t o k (some ms) = keeps_terms t o k ms
+-- What a check says of a change, given what is known and the steps of the whole run.
+abbrev pub Change : Type 0
+Change = Facts → List Step → SChain → Bool
+abbrev pub fine : Facts → Order → Terms_of → Change → List Step → End → Bool
+fine f o k change p (gave d s) = let t : Facts = told f p in fine_end t o k (asked_for t o (λ s. change t p s && only o.writes s.stored) p s)
+fine f o k change p (refused d) = true
+
+abbrev pub Right : Facts → Order → Terms_of → Change → Type 0
+Right f o k change = (ordered 0 (tree f) ≡ true) × (judge (fine f o k change) [] (tree f) ≡ true)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ok : Ordinary O C) (c : Chain Rest) (w : Words c) (f : Facts) (o : Order) (k : Terms_of) where
+  abbrev G : Scene Rest
+  G = scene O C ok c w f
+
+  pub done : (change : Change) → (R : Rule) → Right f o k change → Known G f →
+    (Fair G → (t : Facts) → Known G t → (p : List Step) → Went G p → (s : SChain) → change t p s ≡ true → R (chain_at G s.epoch).storage (chain_of G s).storage) → Runs O C c (Done G o k R)
+  done change R right kn sound =
+    let fair-scene : Fair G = meets-fair O C c names ok w names-small (tree f) in
+    let r : Ran O C ok c w f (fine f o k change) = every O C ok c w f (fine f o k change) (right.0) (right.1) kn in
+    (ending G r.end, (r.comes, holds fair-scene r.steps r.went r.end r.found))
+    where
+      holds : Fair G → (p : List Step) → Went G p → (x : End) → fine f o k change p x ≡ true → If_done (Done G o k R) (ending G x)
+      holds fair-scene p v (refused d) h = tt
+      holds fair-scene p v (gave d s) h = listed (asked_for t o own p s) refl h
+        where
+          t : Facts
+          t = told f p
+          knt : Known G t
+          knt = told-is G fair-scene f kn p v
+          own : SChain → Bool
+          own s = change t p s && only o.writes s.stored
+          own-is : (s : SChain) → own s ≡ true → Both R (Only G o.writes) (chain_at G s.epoch).storage (chain_of G s).storage
+          own-is s h = let u : _ = both_true _ _ h in (sound fair-scene t knt p v s (u.0), λ x n. only-is G o.writes (chain_at G s.epoch).storage s.stored (u.1) x n)
+          is_pool : is (known t (atom 0)) (num POOL) ≡ true → G.call.caller ≡ POOL
+          is_pool h = sym (known-is G t knt (atom 0)) ∙ ap (eval G) (is-is (known t (atom 0)) (num POOL) h) ∙ mod-eq_of_lt {n = POOL} {m = W} omega
+          pool_ok : (ms : List Asks) → by_pool t ms ≡ true → (G.call.caller ≡ POOL) × (others ms ≡ 0)
+          pool_ok ms h = let u : _ = both_true _ _ h in (is_pool (u.0), (eqb-eq-true_iff _ _).0 (u.1))
+          terms_ok : (k : Terms_of) → (ms : List Asks) → keeps_terms t o k ms ≡ true → Kept_terms G o k ms
+          terms_ok free ms h = let u : _ = both_true _ _ h in (pool_ok ms (u.0), (eqb-eq-true_iff _ _).0 (u.1))
+          terms_ok unpaid ms h = (eqb-eq-true_iff _ _).0 h
+          terms_ok pooled ms h = let u : _ = both_true _ _ h in (is_pool (u.0), (eqb-eq-true_iff _ _).0 (u.1))
+          terms_ok once ms h = let x : _ = both_true _ _ h in (pool_ok ms (x.0), or-is _ _ (λ q. inl ((eqb-eq-true_iff _ _).0 q))
+            (λ q. let u : _ = both_true _ _ q in inr ((eqb-eq-true_iff _ _).0 (u.0), same-is G fair-scene t knt (atom 2) (shown o.to) (u.1) ∙ shown-is G fair-scene t knt o o.to)) (x.1))
+          listed : (x : Option (List Asks)) → asked_for t o own p s ≡ x → fine_end t o k x ≡ true → (ms : List Asks) × (Trail G o (Both R (Only G o.writes)) ms G.first (chain_of G s) × Kept_terms G o k ms)
+          listed none e h = absurd (grind_qf h)
+          listed (some ms) e h = (ms, (asked_for-is G fair-scene t knt o (Both R (Only G o.writes)) own own-is p s ms e v, terms_ok k ms h))
+
+-- The call is one to the function with this selector.
+abbrev pub To : ℕ → Call → Type 0
+To s C = (4 ≤ C.size) × (fetch 32 C.input 0 / 2 ^ 224 ≡ s)
+
+joined : {Rest : Type 0} → (G : Scene Rest) → (f g : Facts) → Known G f → Known G g → Known G (f ++ g)
+joined G [] g h k = k
+joined G (p ∷ f) g h k = (h.0, joined G f g (h.1) k)
+
+pub called : {Rest : Type 0} → (G : Scene Rest) → (s : ℕ) → s < 2 ^ 32 → (g : Facts) → To s G.call → Known G g → Known G (calling s ++ g)
+unfolding binary
+called G s l g to k = joined G (calling s) g (to.1 ∙ sym (mod-eq_of_lt {n = s} {m = W} (omega l)), (ap bit ((ltb-eq-false_iff G.call.size 4).1 (to.0)), tt)) k

@@ -1,0 +1,262 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What is looked for in each way through a leg, so that the contract still has its funds after it: whatever raises what is owed,
+-- or is paid out, has to be matched by the same amount in the same currency that lowers what is owed, or came in.
+--
+-- Nothing is proved here. `Booking.antt` says what it means that these find nothing wrong.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌
+from booking.Funds use Desk
+from lifter.Cases use Step, End, call, gave, refused, staged, test, worked
+from lifter.Entries use among
+from lifter.Guard use nothing_sent
+from lifter.Halves use fits
+from lifter.Kept use far_by, hash_of, start_of
+from lifter.Legs use Checks, listed
+from lifter.Places use left, numbered, right
+from lifter.Rule use seen
+from lifter.Sums use is, takes, told
+from lifter.Terms use Data, Exp, Source, answered, atom, coded, duo, empty, fill, got, hashed, held, kept, long, num, part, reply, same_data, sent, slice, theirs, uno
+from lifter.Walk use SChain, SRequest
+from lifter.World use W
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub both : {A B : Type 0} → Option A → (A → Option B) → Option B
+both o f = elim o [ none ↦ none | some x ↦ f x ]
+abbrev pub when : {A : Type 0} → Bool → Option A → Option A
+when t o = cond t o none
+abbrev pub flip : Bool → Bool
+flip t = cond t false true
+
+-- An amount in a currency, and those that raise what is owed or are paid, and that lower it or came in.
+abbrev pub Entry : Type 0
+Entry = Exp × Exp
+abbrev pub Sides : Type 0
+Sides = List Entry × List Entry
+
+-- Whether these data are among those whose hashes the desk lists. A check takes no hash of others as an example of two that clash.
+abbrev pub heard : Desk → Data → Bool
+heard D d = listed d D.hashes
+
+abbrev pub all_off : List Step → Desk → List ℕ → Exp → Bool
+all_off p D [] k = true
+all_off p D (n ∷ ns) k = far_by (heard D) n p k && all_off p D ns k
+abbrev pub one_of : List ℕ → Exp → Bool
+one_of ks k = elim (numbered k) [ none ↦ false | some j ↦ among (j.0 % W) ks ]
+abbrev pub unlike : Exp → Exp → Bool
+unlike a b = elim (numbered a) [ none ↦ false | some i ↦ elim (numbered b) [ none ↦ false | some j ↦ flip (eqb (i.0 % W) (j.0 % W)) ] ]
+-- Whether two keys are different for sure, unless a hash is one of the fixed words.
+abbrev pub apart : List Step → Desk → Exp → Exp → Bool
+apart p D a b = cond (unlike a b) true (cond (one_of D.numbers a && all_off p D D.numbers b) true (one_of D.numbers b && all_off p D D.numbers a))
+-- Whether two keys were found to be the same, or not to be.
+abbrev pub found : List Step → Exp → Exp → Bool → Bool
+found p a b t = cond (is a b && t) true (cond (seen (duo 20 a b) t p) true (seen (duo 20 b a) t p))
+-- What is at a key after these writes, if this was there before.
+abbrev pub look : List Step → Desk → Exp → List (Exp × Exp) → Exp → Option Exp
+look p D first [] k = some first
+look p D first (w ∷ ws) k = cond (found p w.0 k true) (some w.1) (cond (cond (found p w.0 k false) true (apart p D w.0 k)) (look p D first ws k) none)
+
+-- Two words of 32 bytes, and those that a key is the hash of.
+abbrev pub two_words : Exp → Exp → Data
+two_words x y = part 32 x (part 32 y empty)
+abbrev pub first_of : Data → Exp
+first_of (part n x d) = x
+first_of _ = num 0
+abbrev pub second_of : Data → Exp
+second_of (part n x (part k y d)) = y
+second_of _ = num 0
+abbrev pub pair_of : (k : Exp) → Option ((x : Exp) × ((y : Exp) × (k ≡ hashed (part 32 x (part 32 y empty)))))
+pair_of k = elim (hash_of k) [ none ↦ none | some d ↦
+  elim (same_data d.0 (part 32 (first_of d.0) (part 32 (second_of d.0) empty))) [ none ↦ none | some q ↦ some (first_of d.0, (second_of d.0, d.1 ∙ ap hashed q)) ] ]
+
+-- An address for sure.
+abbrev pub address : List Step → Exp → Bool
+address p x = fits (told [] p) 160 x
+
+-- An amount as it is added with its sign, and as it is taken away.
+abbrev pub longer : Exp → Exp
+longer x = duo 11 (num 15) x
+abbrev pub plus_form : Exp → Exp
+plus_form a = longer (longer a)
+abbrev pub minus_form : Exp → Exp
+minus_form a = longer (longer (duo 3 (num 0) (longer a)))
+abbrev pub small : List Step → Exp → Bool
+small p a = seen (duo 16 a (num (2 ^ 127))) true p
+abbrev pub edge : Exp → Exp → Exp
+edge old d = duo 23 (duo 22 (uno 21 (duo 18 old (num 0))) (duo 18 (duo 1 old d) d)) (duo 22 (duo 18 old (num 0)) (uno 21 (duo 18 (duo 1 old d) d)))
+
+-- By how much a debt changes: whether it goes up, and the amount.
+abbrev pub which : List Step → Exp → Option (Bool × Exp)
+which p d = let up : Exp = right (right d) in let down : Exp = right (right up) in
+  cond (is d (minus_form down) && small p down) (some (false, down)) (when (is d (plus_form up) && small p up) (some (true, up)))
+abbrev pub debt_step : List Step → Exp → Exp → Option (Bool × Exp)
+debt_step p old v = let d : Exp = right v in when (is v (duo 1 old d) && seen (edge old d) false p) (which p d)
+
+abbrev pub add_to : Sides → Bool → Entry → Sides
+add_to r up x = cond up (x ∷ r.0, r.1) (r.0, x ∷ r.1)
+
+-- What these writes do to what anybody gets. Each is to one of the fixed words, or to what an address gets in a currency.
+abbrev pub debts : List Step → Desk → ℕ → List (Exp × Exp) → Option Sides
+debts p D e [] = some ([], [])
+debts p D e (w ∷ ws) = both (debts p D e ws) λ r. cond (one_of D.numbers w.0) (some r)
+  (both (pair_of w.0) λ k. when (heard D (two_words k.0 k.1.0) && address p k.0) (both (look p D (kept e w.0) ws w.0) λ old. both (debt_step p old w.1) λ c. some (add_to r c.0 (k.1.0, c.1))))
+
+-- The owner and the currency of claims at a key.
+abbrev pub claim_of : (m : ℕ) → (k : Exp) → Option ((x : Exp) × ((y : Exp) × (k ≡ hashed (part 32 y (part 32 (hashed (part 32 x (part 32 (num m) empty))) empty)))))
+claim_of m k = both (pair_of k) λ u. both (pair_of (u.1.0)) λ v. both (same_data (part 32 (v.0) (part 32 (v.1.0) empty)) (part 32 (v.0) (part 32 (num m) empty))) λ q.
+  some (v.0, (u.0, u.1.1 ∙ ap (λ y. hashed (part 32 (u.0) (part 32 y empty))) (v.1.1 ∙ ap hashed q)))
+
+-- Whether the data are listed that give this owner's claims to this currency: the owner and the mapping, and the currency and the
+-- hash of these.
+abbrev pub heard_claim : Desk → Exp → Exp → Bool
+heard_claim D x y = heard D (two_words x (num D.claims)) && heard D (two_words y (hashed (two_words x (num D.claims))))
+
+-- Whether a key is nobody's claims, unless something odd is so: a number, or a hash that ends otherwise.
+abbrev pub ends_so : Desk → Exp → Bool
+ends_so D x = elim (numbered x) [ none ↦ elim (hash_of x) [ none ↦ false | some d ↦ among D.claims D.numbers && heard D d.0 ] | some j ↦ flip (eqb (j.0 % W) D.claims) ]
+abbrev pub other_end : Desk → Exp → Bool
+other_end D y = cond (one_of D.numbers y) true (elim (pair_of y) [ none ↦ false | some v ↦ heard D (two_words v.0 v.1.0) && ends_so D (v.1.0) ])
+abbrev pub no_claim : Desk → Exp → Bool
+no_claim D k = cond (one_of D.numbers k) true (elim (pair_of k) [ none ↦ false | some u ↦ heard D (two_words u.0 u.1.0) && other_end D (u.1.0) ])
+
+-- By how much claims change at most. A sum that goes over the edge only makes them less.
+abbrev pub claim_step : List Step → Exp → Exp → Option (Bool × Exp)
+claim_step p old v = let a : Exp = left v in let b : Exp = right v in
+  cond (is v (duo 1 old b)) (some (true, b)) (cond (is v (duo 1 a old)) (some (true, a)) (when (is v (duo 3 old b) && takes (told [] p) old b) (some (false, b))))
+
+-- The same for claims.
+abbrev pub claims : List Step → Desk → ℕ → List (Exp × Exp) → Option Sides
+claims p D e [] = some ([], [])
+claims p D e (w ∷ ws) = both (claims p D e ws) λ r. elim (claim_of D.claims w.0) [
+    none ↦ when (no_claim D w.0) (some r)
+  | some k ↦ when (heard_claim D k.0 k.1.0 && address p k.0) (both (look p D (held e w.0) ws w.0) λ old. both (claim_step p old w.1) λ c. some (add_to r c.0 (k.1.0, c.1))) ]
+
+-- Whether an amount is zero, and whether two currencies are the same.
+abbrev pub nil : List Step → Exp → Bool
+nil p a = cond (nothing_sent p a) true (small p a && seen (minus_form a) false p)
+abbrev pub same_money : List Step → Exp → Exp → Bool
+same_money p y z = cond (is y z) true (nothing_sent p y && nothing_sent p z)
+
+abbrev pub take_out : List Step → Entry → List Entry → Option (List Entry)
+take_out p x [] = none
+take_out p x (y ∷ ys) = cond (same_money p x.0 y.0 && is x.1 y.1) (some ys) (both (take_out p x ys) λ r. some (y ∷ r))
+-- Whether each amount is among the others, in the same currency.
+abbrev pub covered : List Step → List Entry → List Entry → Bool
+covered p [] ys = true
+covered p (x ∷ xs) ys = cond (nil p x.1) (covered p xs ys) (elim (take_out p x ys) [ none ↦ false | some r ↦ covered p xs r ])
+
+-- Without those in ether.
+abbrev pub tokens : List Step → List Entry → List Entry
+tokens p [] = []
+tokens p (x ∷ xs) = cond (nothing_sent p x.0) (tokens p xs) (x ∷ tokens p xs)
+
+-- The selectors of `balanceOf` and `transfer`.
+abbrev pub BALANCE : ℕ
+BALANCE = 0x70a08231
+abbrev pub TRANSFER : ℕ
+TRANSFER = 0xa9059cbb
+
+-- Whether the answer with this number says how much this contract has of a token, on the chain after so many answers.
+abbrev pub asks_balance : SRequest → Exp → Bool
+asks_balance q y = eqb q.kind 250 && (is q.value (num 0) && (is q.target y && elim (same_data q.input (part 4 (num BALANCE) (part 32 (atom 2) empty))) [ none ↦ false | some _ ↦ true ]))
+abbrev pub tells : List Step → ℕ → ℕ → Exp → List Step → Bool
+tells w e j y [] = false
+tells w e j y (call i q s ∷ p) = cond (eqb i j && (eqb s.epoch e && (asks_balance q y && (seen (got i) true w && seen (duo 17 (num 32) (long i)) false w)))) true (tells w e j y p)
+tells w e j y (_ ∷ p) = tells w e j y p
+
+abbrev pub answer_in : Exp → Option ((j : ℕ) × Unit {0})
+answer_in (reply j zero) = some (j, tt)
+answer_in _ = none
+
+-- What the contract noted about what is about to be paid is right after these writes too: it notes that nothing is, or what a
+-- token says that it has now, or it leaves the note alone and owes no more than before.
+abbrev pub kept_word : List Step → Desk → ℕ → List (Exp × Exp) → ℕ → Bool
+kept_word p D e ws k = elim (look p D (kept e (num k)) ws (num k)) [ none ↦ false | some v ↦ is v (kept e (num k)) ]
+abbrev pub cleared : List Step → Desk → ℕ → List (Exp × Exp) → Bool
+cleared p D e ws = elim (look p D (kept e (num D.currency)) ws (num D.currency)) [ none ↦ false | some v ↦ nothing_sent p v ]
+abbrev pub noted_now : List Step → Desk → ℕ → List (Exp × Exp) → Bool
+noted_now p D e ws = elim (look p D (kept e (num D.currency)) ws (num D.currency)) [ none ↦ false | some y ↦
+  elim (look p D (kept e (num D.noted)) ws (num D.noted)) [ none ↦ false | some v ↦ elim (answer_in v) [ none ↦ false | some j ↦ is v (reply j.0 0) && tells p e j.0 y p ] ] ]
+abbrev pub notes : List Step → Desk → ℕ → List (Exp × Exp) → Sides → Bool
+notes p D e ws r = cond (cleared p D e ws) true (cond (noted_now p D e ws) true (kept_word p D e ws D.currency && (kept_word p D e ws D.noted && covered p (tokens p r.0) (tokens p r.1))))
+
+-- Whether someone is given what the contract has now less what it noted before, in the currency that it noted, and the note is
+-- crossed out.
+abbrev pub note_of : Desk → ℕ → Exp
+note_of D e = duo 22 (num (2 ^ 160 - 1)) (kept e (num D.currency))
+abbrev pub given : List Step → Desk → ℕ → Entry → Bool
+given p D e x = let v : Exp = left x.1 in let b : Exp = kept e (num D.noted) in
+  is x.0 (note_of D e) && (seen (note_of D e) true p && (is x.1 (duo 3 v b) && (takes (told [] p) v b && elim (answer_in v) [ none ↦ false | some j ↦ is v (reply j.0 0) && tells p e j.0 (note_of D e) p ])))
+abbrev pub settles : List Step → Desk → ℕ → List (Exp × Exp) → Sides → Bool
+settles p D e ws r = cleared p D e ws && elim r.0 [ [] ↦ false | x ∷ (xs → _) ↦ elim xs [ [] ↦ given p D e x | y ∷ (ys → _) ↦ false ] ]
+
+abbrev pub moves : List Step → Desk → SChain → Option Sides
+moves p D s = both (debts p D s.epoch s.passing) λ a. both (claims p D s.epoch s.stored) λ b. some (a.0 ++ b.0, a.1 ++ b.1)
+
+abbrev pub no_entries : List Entry → Bool
+no_entries [] = true
+no_entries (x ∷ xs) = false
+
+-- Whether the contract has its funds after the writes since the last call of another contract, and what is to be paid now, if it
+-- had them before and `came` on top.
+abbrev pub stretch : List Step → Desk → SChain → List Entry → List Entry → Bool
+stretch p D s came pay = elim (moves p D s) [ none ↦ false | some r ↦
+  cond (covered p (pay ++ r.0) (came ++ r.1) && notes p D s.epoch s.passing r) true (no_entries pay && settles p D s.epoch s.passing r) ]
+
+-- What a call of another contract pays: it sends ether and nothing else, or it is `transfer` of a token, or one of the calls that
+-- may only call this contract back.
+abbrev pub tidy_bytes : Data → Bool
+tidy_bytes empty = true
+tidy_bytes (part n x d) = eqb n 32 && tidy_bytes d
+tidy_bytes (slice r a n d) = tidy_bytes d
+tidy_bytes (fill n d) = tidy_bytes d
+abbrev pub is_transfer : Data → Bool
+is_transfer (part a s (part b to (part c x d))) = elim (same_data (part a s (part b to (part c x d))) (part 4 (num TRANSFER) (part 32 to (part 32 x empty)))) [ none ↦ false | some _ ↦ true ]
+is_transfer _ = false
+abbrev pub amount_in : Data → Exp
+amount_in (part a s (part b to (part c x d))) = x
+amount_in _ = num 0
+abbrev pub calls_back : List ℕ → Data → Bool
+calls_back back (part n s d) = eqb n 4 && (one_of back s && tidy_bytes d)
+calls_back back _ = false
+abbrev pub nothing_in : Data → Bool
+nothing_in empty = true
+nothing_in _ = false
+abbrev pub pays : List Step → List ℕ → SRequest → Option (List Entry)
+pays p back q = when (eqb q.kind 241) (cond (nothing_in q.input) (some ((num 0, q.value) ∷ [])) (when (is q.value (num 0))
+  (cond (is_transfer q.input) (when (address p q.target) (some ((q.target, amount_in q.input) ∷ []))) (when (calls_back back q.input) (some [])))))
+
+-- The same for a whole way, from the start of the leg on. `w` has all its steps.
+abbrev pub funds : List Step → Desk → List ℕ → ℕ → List Entry → List Step → SChain → List Entry → Bool
+funds w D back b came [] s pay = eqb s.epoch b && stretch w D s came pay
+funds w D back b came (call i q t ∷ p) s pay = cond (eqb s.epoch (suc i)) (elim (pays w back q) [ none ↦ false | some x ↦ stretch w D s [] pay && funds w D back b came p t x ]) (funds w D back b came p s pay)
+funds w D back b came (staged i n xs t l g zs ∷ p) s pay = false
+funds w D back b came (_ ∷ p) s pay = funds w D back b came p s pay
+
+-- Whether a way needs a hash that is one of the fixed words: it found that two keys are the same which can't be.
+abbrev pub is_claim : Desk → Exp → Bool
+is_claim D k = elim (claim_of D.claims k) [ none ↦ false | some g ↦ heard_claim D g.0 g.1.0 ]
+abbrev pub odd_test : List Step → Desk → Exp → Bool
+odd_test p D (duo o a b) = eqb o 20 && cond (apart p D a b) true (cond (is_claim D a && no_claim D b) true (is_claim D b && no_claim D a))
+odd_test p D _ = false
+abbrev pub odd_way : List Step → Desk → List Step → Bool
+odd_way w D [] = false
+odd_way w D (test e true ∷ p) = cond (odd_test w D e) true (odd_way w D p)
+odd_way w D (_ ∷ p) = odd_way w D p
+
+abbrev pub fine_way : Desk → List ℕ → ℕ → List Entry → List Step → SChain → Bool
+fine_way D back b came p s = cond (odd_way p D p) true (funds p D back b came p s [])
+
+-- The ether that came with the call is there when it begins.
+abbrev pub came_to : ℕ → List Entry
+came_to zero = (num 0, atom 1) ∷ []
+came_to (suc i) = []
+
+abbrev pub fine_end : Desk → List ℕ → ℕ → List Entry → List Step → End → Bool
+fine_end D back b came p (gave d c) = fine_way D back b came p c
+fine_end D back b came p (refused d) = true
+
+abbrev pub booking_checks : Desk → List ℕ → Checks
+booking_checks D back = record { ends = λ i p x. fine_end D back (start_of i) (came_to i) p x; leaves = λ i j p xs s. fine_way D back (start_of i) (came_to i) p s.chain }

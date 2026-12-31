@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What the pool owes on a position goes only to whom its owner names, never more than is owed, and nobody can touch
+-- what it owes on another one.
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌^◌, ◌≤◌
+from lifter.Cases use ending
+from lifter.Fields use alike, field, field-is
+from lifter.Places use Facts, Known
+from lifter.Terms use Ordinary, Scene, Words, duo, eval, input, num
+from lifter.World use Call, Chain, Ending, Outside, binary, bit, fetch
+from native.Bool use ltb, ltb-eq-false_iff
+from std.Bool use true
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from loops use POSITION, TOKEN0, TOKEN1, token0, token0-is, token1, token1-is
+from package.proofs.Owed use PLAIN, owed-is, owed_at
+from package.proofs.Pay use Lesser, Order, Settled, lesser, lesser-is, settles, settles-is
+from package.proofs.Pool use Ends, Passes, To, calling, calling-is, ends, price, scene
+from package.proofs.Shut use Left_alone
+
+abbrev pub COLLECT : ℕ
+COLLECT = 0x4f1eb3d8
+abbrev KNOWN : Facts
+KNOWN = (duo 16 POSITION (num (2 ^ 16)), 0) ∷ calling COLLECT
+abbrev OWED : Order
+OWED = record { key = POSITION; token0 = TOKEN0; token1 = TOKEN1; to = field [] (input (num 4)) 0 160; most0 = input (num 100); most1 = input (num 132) }
+
+right : Passes KNOWN (settles KNOWN OWED lesser)
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+right = (refl, refl)
+
+position : alike 20 [] POSITION (PLAIN (input (num 36)) (input (num 68))) ≡ true
+position = refl
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  abbrev pub KEY : ℕ
+  KEY = owed_at O C.caller (fetch 32 C.input 36) (fetch 32 C.input 68)
+
+  -- `collect` pays the caller's own position, to whom they say. Hashes aren't among the first 65,536 slots.
+  pub collect : Left_alone O → (price c.storage ≡ 0 → ⊥) → 2 ^ 16 ≤ KEY → To COLLECT C →
+    Ends O C c (Settled O (token0 C) (token1 C) (fetch 32 C.input 4 % 2 ^ 160) KEY (Lesser (fetch 32 C.input 100 % 2 ^ 128) (c.storage KEY % 2 ^ 128)) (Lesser (fetch 32 C.input 132 % 2 ^ 128) (c.storage KEY / 2 ^ 128)) c)
+  unfolding binary
+  collect alone priced high to =
+    ends O C o c w KNOWN (settles KNOWN OWED lesser) _ right known
+      (λ fair p v e h. renamed (ending G e) (field-is G fair [] tt (input (num 4)) 0 160 omega ∙ ap (λ t. t % 2 ^ 160) (native.Nat.div-one (fetch 32 C.input 4)))
+        (settles-is G fair KNOWN known OWED lesser Lesser (lesser-is G) alone (λ q. zero-low (sym key ∙ q)) priced p v e h))
+    where
+      G : Scene Rest
+      G = scene O C o c w KNOWN
+      key : eval G POSITION ≡ KEY
+      key = owed-is G (lifter.Cases.meets-fair O C c loops.names o w loops.names-small (reading.tree KNOWN)) POSITION (input (num 36)) (input (num 68)) position
+      zero-low : KEY ≡ 0 → ⊥
+      zero-low q = omega (q, high)
+      known : Known G KNOWN
+      known = (ap (λ k. bit (ltb k (2 ^ 16))) key ∙ ap bit ((ltb-eq-false_iff KEY (2 ^ 16)).1 high), calling-is G COLLECT omega to)
+      At : Ending Rest → ℕ → ℕ → ℕ → ℕ → Type 0
+      At e k t0 t1 to = Settled O t0 t1 to k (Lesser (fetch 32 C.input 100 % 2 ^ 128) (c.storage k % 2 ^ 128)) (Lesser (fetch 32 C.input 132 % 2 ^ 128) (c.storage k / 2 ^ 128)) c e
+      renamed : (e : Ending Rest) → eval G OWED.to ≡ fetch 32 C.input 4 % 2 ^ 160 → At e (eval G POSITION) (eval G TOKEN0) (eval G TOKEN1) (eval G OWED.to) → At e KEY (token0 C) (token1 C) (fetch 32 C.input 4 % 2 ^ 160)
+      renamed e q h = subst (λ t. At e t (token0 C) (token1 C) (fetch 32 C.input 4 % 2 ^ 160)) key (subst (λ t. At e (eval G POSITION) t (token1 C) (fetch 32 C.input 4 % 2 ^ 160)) (token0-is G)
+        (subst (λ t. At e (eval G POSITION) (eval G TOKEN0) t (fetch 32 C.input 4 % 2 ^ 160)) (token1-is G) (subst (λ t. At e (eval G POSITION) (eval G TOKEN0) (eval G TOKEN1) t) q h)))

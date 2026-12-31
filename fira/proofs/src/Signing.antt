@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- setAuthorizationWithSig: which slots it may write. The answer of the precompile that recovers the signer is copied to
+-- memory in a way that the tree doesn't follow, so it isn't said here that the entry is the signer's.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from lifter.Cases use End, Step, Went, ending, gave, judge, meets-fair, ordered, refused
+from lifter.Course use Course, Rule, along, along-is
+from lifter.Facts use written
+from lifter.Places use Facts, Known, both_true
+from lifter.Sums use is, is-is, or, or-is
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, chain_at, eval, hashed, input, num, part
+from lifter.World use Call, Chain, Outside, W, write
+from native.Bool use eqb-eq-false_iff
+from reading use Ran, every, names, names-small, tree
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from package.proofs.Calls use calling, under
+from package.proofs.Runs use If_done, Runs, scene_of
+
+abbrev pub NONCE : Exp
+NONCE = under (input (num 4)) (num 9)
+
+-- The two keys and the slot of a mapping in a mapping, as this key's hash has them.
+abbrev outer : Exp → Exp
+outer (hashed (part n a d)) = a
+outer _ = num 0
+abbrev inner : Exp → Exp
+inner (hashed (part n a (part m b d))) = b
+inner _ = num 0
+abbrev is_entry : Exp → Bool
+is_entry k = is k (under (outer k) (under (outer (inner k)) (num 8)))
+
+abbrev signed : List (Exp × Exp) → Bool
+signed [] = true
+signed (p ∷ ws) = or (is p.0 NONCE) (is_entry p.0) && signed ws
+
+abbrev shaped : List Step → End → Bool
+shaped p (gave d s) = along (λ s. signed s.stored) p s
+shaped p (refused d) = true
+
+abbrev pub SIGNING : Facts
+SIGNING = calling 0x8069218f
+signing-right : (ordered 0 (tree SIGNING) ≡ true) × (judge shaped [] (tree SIGNING) ≡ true)
+unfolding lifter.World.binary lifter.World.unary
+signing-right = (refl, refl)
+
+-- The slot that says whether `b` may act for `a`, or `isAuthorized[a][b]`.
+abbrev pub allowed_slot : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ
+allowed_slot O a b = O.hash 64 (b * W + O.hash 64 (a * W + 8))
+-- The slot of the nonce of the signer that the call names.
+abbrev pub nonce_slot : {Rest : Type 0} → Scene Rest → ℕ
+nonce_slot G = G.outside.hash 64 (eval G (input (num 4)) * W + 9)
+
+-- Only that nonce and entries of isAuthorized may change.
+abbrev pub Signs : {Rest : Type 0} → Scene Rest → Rule
+Signs G s t = (x : ℕ) → (x ≡ nonce_slot G → ⊥) → ((a b : ℕ) → x ≡ allowed_slot G.outside a b → ⊥) → t x ≡ s x
+
+-- The hash of two words, however its first bytes are added up.
+two : {Rest : Type 0} → (G : Scene Rest) → (a b : Exp) → eval G (under a b) ≡ G.outside.hash 64 (eval G a * W + eval G b)
+two G a b = ap (G.outside.hash 64) {x = (0 + eval G a) * W + eval G b} {y = eval G a * W + eval G b} omega
+
+signed-is : {Rest : Type 0} → (G : Scene Rest) → (ws : List (Exp × Exp)) → signed ws ≡ true → (g : ℕ → ℕ) → (x : ℕ) → (x ≡ nonce_slot G → ⊥) → ((a b : ℕ) → x ≡ allowed_slot G.outside a b → ⊥) → written G g ws x ≡ g x
+unfolding write
+signed-is G [] h g x n m = refl
+signed-is G (p ∷ ws) h g x n m = let u : _ = both_true _ _ h in
+  ap (λ t. cond t (eval G p.1) (written G g ws x)) ((eqb-eq-false_iff _ _).1 (or-is (is p.0 NONCE) (is_entry p.0)
+    (λ r q. n (q ∙ ap (eval G) (is-is p.0 NONCE r) ∙ two G (input (num 4)) (num 9)))
+    (λ r q. m (eval G (outer (inner p.0))) (eval G (outer p.0)) (q ∙ ap (eval G) (is-is p.0 (under (outer p.0) (under (outer (inner p.0)) (num 8))) r) ∙ two G (outer p.0) (under (outer (inner p.0)) (num 8)) ∙ ap (λ z. G.outside.hash 64 (eval G (outer p.0) * W + z)) (two G (outer (inner p.0)) (num 8)))) (u.0)))
+  ∙ signed-is G ws (u.1) g x n m
+
+pub signing-holds : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → let G : Scene Rest = scene_of O C o c w SIGNING in Known G SIGNING →
+  Runs O C c (λ d. (n : ℕ) × Course O (Signs G) n c d)
+signing-holds {Rest} O C o c w kn = let G : Scene Rest = scene_of O C o c w SIGNING in let fair : Fair G = meets-fair O C c names o w names-small (tree SIGNING) in
+  let r : Ran O C o c w SIGNING shaped = every O C o c w SIGNING shaped (signing-right.0) (signing-right.1) kn in (ending G r.end, (r.comes, holds G fair r.steps r.went r.end r.found))
+  where
+    holds : (G : Scene Rest) → Fair G → (p : List Step) → Went G p → (x : End) → shaped p x ≡ true → If_done (λ d. (n : ℕ) × Course G.outside (Signs G) n G.first d) (ending G x)
+    holds G fair p v (refused d) h = tt
+    holds G fair p v (gave d s) h = along-is G (Signs G) (λ s. signed s.stored) (λ s q. signed-is G s.stored q (chain_at G s.epoch).storage) p s h v

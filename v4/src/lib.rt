@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT
+//! Uniswap v4 in Rattle, after https://github.com/Uniswap/v4-core.
+//! Copyright 2023 Universal Navigation Inc. for the original.
+#![targets("x86_64-linux")]
+
+pub mod bitmap;
+pub mod claims;
+pub mod currency;
+pub mod debts;
+pub mod delta;
+pub mod fail;
+pub mod fees;
+pub mod full;
+pub mod hooks;
+pub mod input;
+pub mod liquidity;
+pub mod manager;
+pub mod pool;
+pub mod position;
+pub mod price;
+pub mod probe;
+pub mod slot0;
+pub mod state;
+pub mod step;
+pub mod tick;

@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Sums over all addresses of the low half of the word that each has in a mapping. The other half may be of anything.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌%◌, ◌^◌, ◌<◌
+from lifter.Entries use entry
+from lifter.World use Outside, write
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The low half of a word.
+abbrev pub low : ℕ → ℕ
+low x = x % 2 ^ 128
+
+-- What the first so many addresses have in the mapping at this word.
+pub sum_of : {Rest : Type 0} → Outside Rest → ℕ → (ℕ → ℕ) → ℕ → ℕ
+sum_of O m s zero = 0
+sum_of O m s (suc n) = sum_of O m s n + low (s (entry O m n))
+
+low-write : (s : ℕ → ℕ) → (k v i : ℕ) → (t : Bool) → eqb i k ≡ t → low (write s k v i) ≡ cond t (low v) (low (s i))
+unfolding write
+low-write s k v i true e = ap (λ t. low (cond t v (s i))) e
+low-write s k v i false e = ap (λ t. low (cond t v (s i))) e
+
+mod _ {Rest : Type 0} (O : Outside Rest) (m : ℕ) where
+  pub sum-same : (s t : ℕ → ℕ) → ((i : ℕ) → s i ≡ t i) → (n : ℕ) → sum_of O m s n ≡ sum_of O m t n
+  unfolding sum_of
+  sum-same s t h zero = refl
+  sum-same s t h (suc n) = λ i. sum-same s t h n i + low (h (entry O m n) i)
+
+  mod _ (Bad : Type 0) (s : ℕ → ℕ) (k v : ℕ) where
+    -- A write elsewhere.
+    pub unmoved : (n : ℕ) → ((a : ℕ) → a < n → entry O m a ≡ k → Bad) → Bad ⊎ (sum_of O m (write s k v) n ≡ sum_of O m s n)
+    unfolding sum_of
+    unmoved zero h = inr refl
+    unmoved (suc n) h = go (unmoved n (λ a l. h a (omega l))) (eqb (entry O m n) k) refl
+      where
+        go : Bad ⊎ (sum_of O m (write s k v) n ≡ sum_of O m s n) → (t : Bool) → eqb (entry O m n) k ≡ t → Bad ⊎ (sum_of O m (write s k v) n + low (write s k v (entry O m n)) ≡ sum_of O m s n + low (s (entry O m n)))
+        go _ true e = inl (h n omega ((eqb-eq-true_iff _ _).0 e))
+        go (inl b) false e = inl b
+        go (inr q) false e = inr (λ i. q i + low-write s k v (entry O m n) false e i)
+
+    -- A write to the entry of one of them.
+    pub moved : (n x : ℕ) → x < n → k ≡ entry O m x → ((a : ℕ) → a < n → (a ≡ x → ⊥) → entry O m a ≡ k → Bad) → Bad ⊎ (sum_of O m (write s k v) n + low (s k) ≡ sum_of O m s n + low v)
+    unfolding sum_of
+    moved zero x l q h = absurd (omega l)
+    moved (suc n) x l q h = by (λ d. moved n x (omega (l, d)) q (λ a l. h a (omega l))) (eqb x n) refl
+      where
+        E : ℕ
+        E = entry O m n
+        A : ℕ
+        A = sum_of O m (write s k v) n
+        B : ℕ
+        B = sum_of O m s n
+        Goal : Type 0
+        Goal = Bad ⊎ (A + low (write s k v E) + low (s k) ≡ B + low (s E) + low v)
+        here : x ≡ n → Bad ⊎ (A ≡ B) → Goal
+        here e (inl b) = inl b
+        here e (inr r) = let u : E ≡ k = ap (entry O m) (sym e) ∙ sym q in inr (omega (r, low-write s k v E true ((eqb-eq-true_iff E k).1 u), ap (λ i. low (s i)) u))
+        below : (x ≡ n → ⊥) → Bad ⊎ (A + low (s k) ≡ B + low v) → (t : Bool) → eqb E k ≡ t → Goal
+        below d _ true e = inl (h n omega (λ z. d (sym z)) ((eqb-eq-true_iff _ _).0 e))
+        below d (inl b) false e = inl b
+        below d (inr r) false e = inr (omega (r, low-write s k v E false e))
+        by : ((x ≡ n → ⊥) → Bad ⊎ (A + low (s k) ≡ B + low v)) → (t : Bool) → eqb x n ≡ t → Goal
+        by rest true e = let r : x ≡ n = (eqb-eq-true_iff _ _).0 e in here r (unmoved n (λ a l. h a (omega l) (λ z. omega (z, r, l))))
+        by rest false e = let d : x ≡ n → ⊥ = (eqb-eq-false_iff _ _).0 e in below d (rest d) (eqb E k) refl

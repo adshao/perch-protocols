@@ -1,0 +1,227 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The steps of a swap, leg by leg. While it goes from tick to tick the pool tells the account in `lmPool`. So the steps are no
+-- stretch of bytecode without calls, and there may be any number of these calls. This says what the steps do to the world:
+-- that the pool is shut from before the first call to after the last, and that they call nobody else.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌%◌, ◌/◌, ◌^◌
+from lifter.Cases use Step, Went, call, staged, test, worked
+from lifter.Course use value-is, value_at
+from lifter.Entries use Rares_in
+from lifter.Facts use chain_of, request_of, written
+from lifter.Fields use field, field-is, same_bytes, same_bytes-is
+from lifter.Kept use None, Rare_in, all_far_by, far_by, far_by-all, far_by-is
+from lifter.Legs use listed
+from lifter.Places use both_true, right
+from lifter.Rule use seen, seen-is
+from lifter.Sums use is, is-is, or, or-is
+from lifter.Terms use Data, Exp, Fair, Scene, chain_at, empty, eval, got, held, duo, num, part, total, width
+from lifter.Walk use SChain, SRequest
+from lifter.World use Chain, Outside, Request, W, binary, write
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Laps use HASHES
+from package.proofs.Pool use LM_POOL, price
+from package.proofs.Shut use Left_alone, Shut
+from package.proofs.Slots use is_some, is_some-is
+
+-- That a call tells whom this storage has as `lmPool` that the time is x, or that the price crosses the tick x, and which way.
+-- It gets nothing with it.
+abbrev pub Reports : Request → (ℕ → ℕ) → Type 0
+Reports r s = ((r.kind ≡ 241) × (r.target ≡ s LM_POOL % 2 ^ 160)) × ((r.value ≡ 0) ×
+  (((x : ℕ) × ((r.size ≡ 36) × (r.input ≡ 0x214a6fe2 * W + x))) ⊎ ((x : ℕ) × ((y : ℕ) × ((r.size ≡ 68) × (r.input ≡ (0xa4984633 * W + x) * W + y))))))
+
+-- From u to v by what the pool itself writes. It is shut then, and `lmPool` is who it was.
+abbrev pub Writes_shut : {Rest : Type 0} → Chain Rest → Chain Rest → Type 0
+Writes_shut u v = (v.rest ≡ u.rest) × (Shut v.storage × (v.storage LM_POOL ≡ u.storage LM_POOL))
+
+-- From c to d with so many calls, each to `lmPool` as the storage has it then, each while the pool is shut, and none refused.
+abbrev pub Steps : {Rest : Type 0} → Outside Rest → ℕ → Chain Rest → Chain Rest → Type 0
+Steps O zero c d = Writes_shut c d
+Steps O (suc n) c d = (u : Chain _) × ((r : Request) × (Steps O n c u × (Reports r u.storage × (((O.calls r u).result ≡ 0 → ⊥) × Writes_shut (O.calls r u).chain d))))
+
+-- The slots of which no hash may be the number: the price's, the one that says whether the pool is open, and `lmPool`'s.
+abbrev pub OWN : List ℕ
+OWN = 0 ∷ 1 ∷ LM_POOL ∷ []
+
+-- What the proof may take for an input of a hash of this run: the data in `HASHES`.
+abbrev pub known : Data → Bool
+known d = listed d HASHES
+
+-- Whether these writes leave the three slots alone.
+abbrev pub beside : List Step → List (Exp × Exp) → Bool
+beside all ws = all_far_by known 0 all ws && (all_far_by known 1 all ws && all_far_by known LM_POOL all ws)
+-- Whether they leave two of them alone and shut the pool.
+abbrev pub shutting : List Step → List (Exp × Exp) → Bool
+shutting all ws = (all_far_by known 0 all ws && all_far_by known LM_POOL all ws) && is_some (λ z. is (field [] z 32 8) (num 0)) (value_at [] 0 (num 1) ws)
+
+-- Whether they leave the slot alone that says whether the pool is open. An observation goes to one of the 2^16 slots from 9 on.
+abbrev observed : Exp → Bool
+observed e = is e (duo 1 (num 9) (duo 22 (num 65535) (right (right e))))
+abbrev pub lock_kept : List Step → List (Exp × Exp) → Bool
+lock_kept all [] = true
+lock_kept all (w ∷ ws) = or (observed w.0) (far_by known 1 all w.0) && lock_kept all ws
+
+abbrev pub rest_of : Data → Data
+rest_of (part n x d) = d
+rest_of _ = empty
+abbrev pub first_of : Data → Exp
+first_of (part n x d) = x
+first_of _ = num 0
+abbrev told_time : Data → Data
+told_time d = part 4 (num 0x214a6fe2) (part 32 (first_of (rest_of d)) empty)
+abbrev told_tick : Data → Data
+told_tick d = part 4 (num 0xa4984633) (part 32 (first_of (rest_of d)) (part 32 (first_of (rest_of (rest_of d))) empty))
+
+-- Whether the call with this number, sent when the chain was so, is such a report.
+abbrev reports : List Step → ℕ → SRequest → SChain → Bool
+reports all i q t = (eqb q.kind 241 && (all_far_by known LM_POOL all t.stored && is (field [] q.target 0 160) (field [] (held t.epoch (num LM_POOL)) 0 160))) &&
+  ((is q.value (num 0) && seen (got i) true all) && or (same_bytes 20 [] q.input (told_time q.input)) (same_bytes 20 [] q.input (told_tick q.input)))
+
+-- Whether these steps are what `Steps` says. `ok` is asked of what is written before the first call of the leg.
+abbrev pub steps_so : (List Step → List (Exp × Exp) → Bool) → ℕ → List Step → List Step → SChain → Bool
+steps_so ok b all [] s = eqb s.epoch b && ok all s.stored
+steps_so ok b all (worked i n xs ∷ p) s = steps_so ok b all p s
+steps_so ok b all (staged i n xs t l g zs ∷ p) s = false
+steps_so ok b all (test e t ∷ p) s = steps_so ok b all p s
+steps_so ok b all (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (beside all s.stored && (reports all i q t && steps_so ok b all p t)) (steps_so ok b all p s)
+
+pub steps-shut : {Rest : Type 0} → (O : Outside Rest) → (n : ℕ) → (c d : Chain Rest) → Steps O n c d → Shut d.storage
+steps-shut O zero c d s = s.1.0
+steps-shut O (suc n) c d s = s.1.1.1.1.1.1.0
+
+-- More writes of the pool after the last call.
+pub steps-more : {Rest : Type 0} → (O : Outside Rest) → (n : ℕ) → (c d e : Chain Rest) → Steps O n c d → Writes_shut d e → Steps O n c e
+steps-more O zero c d e s w = (w.0 ∙ s.0, (w.1.0, w.1.1 ∙ s.1.1))
+steps-more O (suc n) c d e s w = let l : _ = s.1.1.1.1.1 in (s.0, (s.1.0, (s.1.1.0, (s.1.1.1.0, (s.1.1.1.1.0, (w.0 ∙ l.0, (w.1.0, w.1.1 ∙ l.1.1)))))))
+
+still-shut : (s t : ℕ → ℕ) → t 0 ≡ s 0 → t 1 ≡ s 1 → Shut s → Shut t
+still-shut s t p q h = (ap (λ x. x / 2 ^ 32 % 2 ^ 8) q ∙ h.0, λ z. h.1 (sym (ap (λ x. x % 2 ^ 160) p) ∙ z))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (all : List Step) (whole : Went G all)
+  (From : ℕ → ℕ → Type 0) (saw : (d : Data) → known d ≡ true → From (width G d) (total G d 0)) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev Bad : Type 0
+  Bad = Rares_in G.outside From None OWN
+  abbrev Near : ℕ → Type 0
+  Near = Rare_in G.outside From None
+  abbrev base : ℕ → ℕ → ℕ
+  base n = (chain_at G n).storage
+
+  pub beside-is : (ws : List (Exp × Exp)) → beside all ws ≡ true → (s : ℕ → ℕ) → Bad ⊎ ((written G s ws 0 ≡ s 0) × ((written G s ws 1 ≡ s 1) × (written G s ws LM_POOL ≡ s LM_POOL)))
+  beside-is ws h s = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+    join (far_by-all G fair 0 all whole From None known saw ws (u.0) s) (far_by-all G fair 1 all whole From None known saw ws (v.0) s) (far_by-all G fair LM_POOL all whole From None known saw ws (v.1) s)
+    where
+      join : {A B C : Type 0} → Near 0 ⊎ A → Near 1 ⊎ B → Near LM_POOL ⊎ C → Bad ⊎ (A × (B × C))
+      join (inl r) b c = inl (inl r)
+      join (inr a) (inl r) c = inl (inr (inl r))
+      join (inr a) (inr b) (inl r) = inl (inr (inr (inl r)))
+      join (inr a) (inr b) (inr c) = inr (a, (b, c))
+
+  observed-is : (e : Exp) → observed e ≡ true → va e ≡ 1 → ⊥
+  unfolding binary
+  observed-is e h q = let y : ℕ = va (right (right e)) in
+    omega (sym q ∙ ap va (is-is e (duo 1 (num 9) (duo 22 (num 65535) (right (right e)))) h), bit_and_comm 65535 y ∙ bit_and-two-pow-sub-one 16 y)
+
+  pub lock-kept : (ws : List (Exp × Exp)) → lock_kept all ws ≡ true → (s : ℕ → ℕ) → Bad ⊎ (written G s ws 1 ≡ s 1)
+  unfolding write
+  lock-kept [] h s = inr refl
+  lock-kept (w ∷ ws) h s = let u : _ = both_true _ _ h in go (lock-kept ws (u.1) s) (eqb 1 (va w.0)) refl
+      (λ e. or-is (observed w.0) (far_by known 1 all w.0) (λ k. absurd (observed-is w.0 k (sym e))) (λ k. inr (inl (far_by-is G fair 1 all whole From None known saw w.0 k (sym e)))) (u.0))
+    where
+      go : Bad ⊎ (written G s ws 1 ≡ s 1) → (t : Bool) → eqb 1 (va w.0) ≡ t → (1 ≡ va w.0 → Bad) → Bad ⊎ (written G s (w ∷ ws) 1 ≡ s 1)
+      go rest true e f = inl (f ((eqb-eq-true_iff _ _).0 e))
+      go (inl r) false e f = inl r
+      go (inr r) false e f = inr (ap (λ t. cond t (va w.1) (written G s ws 1)) e ∙ r)
+
+  -- What the pool writes when it is shut, if that leaves the three slots alone.
+  pub writes-shut : (s : SChain) → beside all s.stored ≡ true → Shut (base s.epoch) → Bad ⊎ Writes_shut (chain_at G s.epoch) (chain_of G s)
+  writes-shut s h shut = go (beside-is s.stored h (base s.epoch))
+    where
+      go : Bad ⊎ ((written G (base s.epoch) s.stored 0 ≡ base s.epoch 0) × ((written G (base s.epoch) s.stored 1 ≡ base s.epoch 1) × (written G (base s.epoch) s.stored LM_POOL ≡ base s.epoch LM_POOL))) →
+        Bad ⊎ Writes_shut (chain_at G s.epoch) (chain_of G s)
+      go (inl r) = inl r
+      go (inr k) = inr (refl, (still-shut (base s.epoch) (chain_of G s).storage (k.0) (k.1.0) shut, k.1.1))
+
+  -- What it writes first of all shuts it.
+  pub shutting-is : (s : SChain) → s.epoch ≡ 0 → shutting all s.stored ≡ true → (price G.first.storage ≡ 0 → ⊥) → Bad ⊎ Writes_shut G.first (chain_of G s)
+  shutting-is s e h priced = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+    subst (λ n. Bad ⊎ Writes_shut (chain_at G n) (chain_of G s)) e (go (is_some-is (λ z. is (field [] z 32 8) (num 0)) (value_at [] 0 (num 1) s.stored) (u.1)) (far_by-all G fair 0 all whole From None known saw s.stored (v.0) (base s.epoch)) (far_by-all G fair LM_POOL all whole From None known saw s.stored (v.1) (base s.epoch)))
+    where
+      go : (z : Exp) × ((value_at [] 0 (num 1) s.stored ≡ some z) × (is (field [] z 32 8) (num 0) ≡ true)) →
+        Near 0 ⊎ (written G (base s.epoch) s.stored 0 ≡ base s.epoch 0) → Near LM_POOL ⊎ (written G (base s.epoch) s.stored LM_POOL ≡ base s.epoch LM_POOL) →
+        Bad ⊎ Writes_shut (chain_at G s.epoch) (chain_of G s)
+      go z (inl r) k = inl (inl r)
+      go z (inr p) (inl r) = inl (inr (inr (inl r)))
+      go z (inr p) (inr q) = inr (refl, ((ap (λ x. x / 2 ^ 32 % 2 ^ 8) (ap (λ n. written G (base n) s.stored 1) e ∙ value-is G fair [] tt 0 (num 1) s.stored z.0 (z.1.0))
+          ∙ sym (field-is G fair [] tt z.0 32 8 omega) ∙ ap va (is-is (field [] z.0 32 8) (num 0) (z.1.1)),
+        λ y. priced (sym (ap (λ x. x % 2 ^ 160) (p ∙ ap (λ n. base n 0) e)) ∙ y)), q))
+
+  input-is : (q : SRequest) → or (same_bytes 20 [] q.input (told_time q.input)) (same_bytes 20 [] q.input (told_tick q.input)) ≡ true →
+    ((x : ℕ) × (((request_of G q).size ≡ 36) × ((request_of G q).input ≡ 0x214a6fe2 * W + x))) ⊎ ((x : ℕ) × ((y : ℕ) × (((request_of G q).size ≡ 68) × ((request_of G q).input ≡ (0xa4984633 * W + x) * W + y))))
+  input-is q h = or-is (same_bytes 20 [] q.input (told_time q.input)) (same_bytes 20 [] q.input (told_tick q.input))
+      (λ k. let d : _ = same_bytes-is G fair [] tt 20 q.input (told_time q.input) k in let x : Exp = first_of (rest_of q.input) in inl (va x, (d.1, d.0 0 ∙ one (va x))))
+      (λ k. let d : _ = same_bytes-is G fair [] tt 20 q.input (told_tick q.input) k in let x : Exp = first_of (rest_of q.input) in let y : Exp = first_of (rest_of (rest_of q.input)) in inr (va x, (va y, (d.1, d.0 0 ∙ two (va x) (va y))))) h
+    where
+      one : (x : ℕ) → (0 * 256 ^ 4 + 0x214a6fe2 % W) * 256 ^ 32 + x ≡ 0x214a6fe2 * W + x
+      one x = omega
+      two : (x y : ℕ) → ((0 * 256 ^ 4 + 0xa4984633 % W) * 256 ^ 32 + x) * 256 ^ 32 + y ≡ (0xa4984633 * W + x) * W + y
+      two x y = omega
+
+  reports-is : (i : ℕ) → (q : SRequest) → (t : SChain) → reports all i q t ≡ true → Bad ⊎ (Reports (request_of G q) (chain_of G t).storage × ((G.answers i).result ≡ 0 → ⊥))
+  reports-is i q t h =
+    let u : _ = both_true _ _ h in let a : _ = both_true _ _ (u.0) in let b : _ = both_true _ _ (a.1) in let v : _ = both_true _ _ (u.1) in let c : _ = both_true _ _ (v.0) in
+    go (a.0) (b.1) (c.0) (c.1) (v.1) (far_by-all G fair LM_POOL all whole From None known saw t.stored (b.0) (base t.epoch))
+    where
+      low : (e : Exp) → va (field [] e 0 160) ≡ va e % 2 ^ 160
+      low e = field-is G fair [] tt e 0 160 omega ∙ ap (λ x. x % 2 ^ 160) (native.Nat.div-one (va e))
+      go : eqb q.kind 241 ≡ true → is (field [] q.target 0 160) (field [] (held t.epoch (num LM_POOL)) 0 160) ≡ true → is q.value (num 0) ≡ true → seen (got i) true all ≡ true →
+        or (same_bytes 20 [] q.input (told_time q.input)) (same_bytes 20 [] q.input (told_tick q.input)) ≡ true →
+        Near LM_POOL ⊎ (written G (base t.epoch) t.stored LM_POOL ≡ base t.epoch LM_POOL) → Bad ⊎ (Reports (request_of G q) (chain_of G t).storage × ((G.answers i).result ≡ 0 → ⊥))
+      go k y z w d (inl r) = inl (inr (inr (inl r)))
+      go k y z w d (inr p) = inr ((((eqb-eq-true_iff q.kind 241).0 k,
+          sym (low q.target) ∙ ap va (is-is (field [] q.target 0 160) (field [] (held t.epoch (num LM_POOL)) 0 160) y) ∙ low (held t.epoch (num LM_POOL)) ∙ ap (λ x. x % 2 ^ 160) (sym p)),
+        (ap va (is-is q.value (num 0) z), input-is q d)), seen-is G (got i) true all w whole)
+
+  mod _ (alone : Left_alone G.outside) (c : Chain Rest) where
+    abbrev pub Good : Chain Rest → Type 0
+    Good d = Bad ⊎ ((n : ℕ) × Steps G.outside n c d)
+
+    pub steps-are : (ok : List Step → List (Exp × Exp) → Bool) → (b : ℕ) → ((s : SChain) → s.epoch ≡ b → ok all s.stored ≡ true → Good (chain_of G s)) →
+      (p : List Step) → (s : SChain) → steps_so ok b all p s ≡ true → Went G p → Good (chain_of G s)
+    steps-are ok b begin [] s h w = let u : _ = both_true _ _ h in begin s ((eqb-eq-true_iff s.epoch b).0 (u.0)) (u.1)
+    steps-are ok b begin (worked i n xs ∷ p) s h w = steps-are ok b begin p s h (w.1)
+    steps-are ok b begin (staged i n xs t l g zs ∷ p) s h w = absurd (grind_qf h)
+    steps-are ok b begin (test e t ∷ p) s h w = steps-are ok b begin p s h (w.1)
+    steps-are ok b begin (call i q t ∷ p) s h w = go (eqb s.epoch (suc i)) refl h (λ k. steps-are ok b begin p t k (w.1)) (λ k. steps-are ok b begin p s k (w.1))
+      where
+        R : Request
+        R = request_of G q
+        D : Chain Rest
+        D = chain_of G t
+        A : Chain Rest
+        A = (G.outside.calls R D).chain
+        after : s.epoch ≡ suc i → (n : ℕ) → Steps G.outside n c D → Reports R D.storage → ((G.answers i).result ≡ 0 → ⊥) → Good (chain_of G s)
+        after e n k r a = last (writes-shut s (both_true _ _ (subst (λ x. cond x (beside all s.stored && (reports all i q t && steps_so ok b all p t)) (steps_so ok b all p s) ≡ true) ((eqb-eq-true_iff s.epoch (suc i)).1 e) h)).0 (subst (λ (x : Chain Rest). Shut x.storage) (sym is_now) shut))
+          where
+            is_now : chain_at G s.epoch ≡ A
+            is_now = ap (chain_at G) e ∙ ap (λ x. x.chain) (w.0)
+            same : package.proofs.Sent.Same A.storage D.storage
+            same = alone R D (steps-shut G.outside n c D k)
+            shut : Shut A.storage
+            shut = still-shut D.storage A.storage (same 0 (λ z. absurd (grind_qf z))) (same 1 (λ z. absurd (grind_qf z))) (steps-shut G.outside n c D k)
+            last : Bad ⊎ Writes_shut (chain_at G s.epoch) (chain_of G s) → Good (chain_of G s)
+            last (inl x) = inl x
+            last (inr x) = inr (suc n, (D, (R, (k, (r, (subst (λ y. y.result ≡ 0 → ⊥) (w.0) a, subst (λ y. Writes_shut y (chain_of G s)) is_now x))))))
+        both : s.epoch ≡ suc i → Good D → Bad ⊎ (Reports R D.storage × ((G.answers i).result ≡ 0 → ⊥)) → Good (chain_of G s)
+        both e (inl x) r = inl x
+        both e (inr x) (inl r) = inl r
+        both e (inr x) (inr r) = after e (x.0) (x.1) (r.0) (r.1)
+        go : (y : Bool) → eqb s.epoch (suc i) ≡ y → cond y (beside all s.stored && (reports all i q t && steps_so ok b all p t)) (steps_so ok b all p s) ≡ true →
+          (steps_so ok b all p t ≡ true → Good D) → (steps_so ok b all p s ≡ true → Good (chain_of G s)) → Good (chain_of G s)
+        go true e h f g = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in both ((eqb-eq-true_iff _ _).0 e) (f (v.1)) (reports-is i q t (v.0))
+        go false e h f g = g h

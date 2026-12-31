@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Where the runs of `swap` are cut, by the places in the bytecode, and what is so whenever a run comes there. `evm/lifter/legs.py`
+-- found most of this. Nobody has to trust it: if anything here were wrong, the check of a leg in `Swap.antt` would fail.
+from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
+from lifter.Legs use Post
+from lifter.Places use Facts
+from lifter.Terms use Data, Exp, atom, duo, empty, got, input, num, part, reply
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- What is at the bottom of the stack from the first step on: where memory has the state of the steps, the cache and the price at
+-- first, and what the call says. Nothing is said here of whether the amount is what goes in, nor of the direction.
+abbrev words : List (Option Exp)
+words = some (num 544) ∷ none ∷ some (num 352) ∷ some (num 128) ∷ some (num 0) ∷ some (num 0) ∷ some (input (duo 1 (num 4) (input (num 132)))) ∷ some (duo 1 (num 32) (duo 1 (num 4) (input (num 132)))) ∷ some (duo 22 (num 1461501637330902918203684832716283019655932542975) (input (num 100))) ∷ some (input (num 68)) ∷ none ∷ some (duo 22 (num 1461501637330902918203684832716283019655932542975) (input (num 4))) ∷ some (num 641) ∷ some (num 311085832) ∷ []
+
+-- These words are places in memory behind what is there from the first step on, and these are less than 2^64.
+abbrev places : List ℕ → Facts
+places [] = []
+places (i ∷ is) = (duo 16 (got i) (num 768), 0) ∷ (duo 17 (got i) (num (2 ^ 64 - 1)), 0) ∷ places is
+abbrev small : List ℕ → Facts
+small [] = []
+small (i ∷ is) = (duo 17 (got i) (num (2 ^ 64 - 1)), 0) ∷ small is
+
+-- A place in the bytecode, what is on top of these words, and which of that is so. Free memory begins behind them too, and
+-- Solidity keeps a word of zeros at 96, which it takes for bytes of which there are none.
+abbrev post : ℕ → List (Option Exp) → List ℕ → List ℕ → Post
+post l top is js = record { label = l; stack = top ++ words; kept = [];
+  claims = (duo 16 (reply 0 64) (num 768), 0) ∷ (duo 17 (reply 0 64) (num (2 ^ 64 - 1)), 0) ∷ (reply 0 96, 0) ∷ (duo 16 (reply 0 96) (num 32), 1) ∷ (duo 16 (atom 3) (num 4), 0) ∷ (places is ++ small js) }
+
+abbrev pub posts : List Post
+posts =
+  post 3168 ([]) ([]) ([]) ∷
+  post 4584 ([]) ([]) ([]) ∷
+  post 14549 (none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 9) ∷ some (num 4419) ∷ some (num 0) ∷ some (num 0) ∷ []) ([]) ([]) ∷
+  post 12307 (none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ some (num 10) ∷ none ∷ some (num 7) ∷ some (num 3286) ∷ none ∷ []) (10 ∷ []) ([]) ∷
+  post 4859 (none ∷ none ∷ none ∷ none ∷ []) ([]) ([]) ∷
+  post 3286 (none ∷ none ∷ none ∷ []) (4 ∷ []) ([]) ∷
+  post 18809 (none ∷ none ∷ some (num 12532) ∷ none ∷ some (num 10) ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 10) ∷ none ∷ some (num 7) ∷ some (num 3286) ∷ none ∷ []) (19 ∷ []) (2 ∷ []) ∷
+  post 12325 (none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ some (num 10) ∷ none ∷ some (num 7) ∷ some (num 3286) ∷ none ∷ []) (14 ∷ []) ([]) ∷
+  post 12743 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 3379) ∷ none ∷ []) (7 ∷ []) (3 ∷ []) ∷
+  post 18606 (none ∷ none ∷ some (num 12404) ∷ some (num 10) ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 10) ∷ none ∷ some (num 7) ∷ some (num 3286) ∷ none ∷ []) (18 ∷ []) (2 ∷ []) ∷
+  post 18606 (some (num 16) ∷ none ∷ some (num 12404) ∷ some (num 10) ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 10) ∷ none ∷ some (num 7) ∷ some (num 3286) ∷ none ∷ []) (18 ∷ []) ([]) ∷
+  post 12867 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 3379) ∷ none ∷ []) (7 ∷ []) (3 ∷ []) ∷
+  post 13025 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 3379) ∷ none ∷ []) (7 ∷ []) (3 ∷ []) ∷
+  post 13121 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 3379) ∷ none ∷ []) (7 ∷ []) (3 ∷ []) ∷
+  post 13218 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 3379) ∷ none ∷ []) (7 ∷ []) (3 ∷ []) ∷
+  post 3379 (none ∷ none ∷ []) (3 ∷ []) ([]) ∷
+  post 13983 (some (num 1000000) ∷ some (num 999500) ∷ none ∷ some (num 13434) ∷ some (num 0) ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (19 ∷ []) ([]) ∷
+  post 13983 (some (num 79228162514264337593543950336) ∷ none ∷ none ∷ some (num 18977) ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13546) ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (24 ∷ []) ([]) ∷
+  post 13983 (none ∷ none ∷ none ∷ some (num 19146) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13528) ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (27 ∷ []) ([]) ∷
+  post 13983 (some (num 79228162514264337593543950336) ∷ none ∷ none ∷ some (num 17726) ∷ some (num 0) ∷ some (num 79228162514264337593543950336) ∷ none ∷ none ∷ some (num 19017) ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13454) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (30 ∷ []) (19 ∷ []) ∷
+  post 13983 (none ∷ none ∷ none ∷ some (num 17726) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 19182) ∷ some (num 19197) ∷ none ∷ none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13472) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (33 ∷ []) ([]) ∷
+  post 18977 (none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13546) ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (21 ∷ []) ([]) ∷
+  post 19197 (none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13528) ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (23 ∷ []) ([]) ∷
+  post 19017 (none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13454) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (22 ∷ []) (11 ∷ []) ∷
+  post 17761 (none ∷ some (num 79228162514264337593543950336) ∷ none ∷ none ∷ some (num 19017) ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13454) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (26 ∷ []) (15 ∷ []) ∷
+  post 19197 (none ∷ none ∷ none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13472) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (24 ∷ []) ([]) ∷
+  post 17761 (none ∷ none ∷ none ∷ none ∷ some (num 19182) ∷ some (num 19197) ∷ none ∷ none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13472) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (29 ∷ []) ([]) ∷
+  post 19017 (none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13546) ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (21 ∷ []) ([]) ∷
+  post 13683 (none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (15 ∷ []) (4 ∷ []) ∷
+  post 13983 (none ∷ none ∷ none ∷ some (num 17726) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 19182) ∷ some (num 19197) ∷ none ∷ none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13632) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (33 ∷ []) (20 ∷ []) ∷
+  post 13983 (some (num 79228162514264337593543950336) ∷ none ∷ none ∷ some (num 18977) ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13669) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (25 ∷ []) (12 ∷ []) ∷
+  post 18977 (none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13581) ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (21 ∷ []) (4 ∷ 10 ∷ []) ∷
+  post 13983 (none ∷ none ∷ none ∷ some (num 17726) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 20694) ∷ some (num 20923) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 18977) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13581) ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (39 ∷ []) (22 ∷ 28 ∷ []) ∷
+  post 19017 (none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13581) ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (21 ∷ []) ([]) ∷
+  post 13983 (none ∷ some (num 79228162514264337593543950336) ∷ none ∷ some (num 17726) ∷ some (num 0) ∷ none ∷ some (num 79228162514264337593543950336) ∷ none ∷ some (num 20748) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 19017) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13581) ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (36 ∷ []) ([]) ∷
+  post 18977 (none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13501) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (22 ∷ []) (4 ∷ 11 ∷ []) ∷
+  post 13983 (none ∷ some (num 79228162514264337593543950336) ∷ none ∷ some (num 20641) ∷ some (num 0) ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 18977) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13501) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (32 ∷ []) (14 ∷ 21 ∷ []) ∷
+  post 19017 (none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13501) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (22 ∷ []) ([]) ∷
+  post 13983 (none ∷ none ∷ none ∷ some (num 17726) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 20923) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 19017) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13501) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (39 ∷ []) ([]) ∷
+  post 13983 (some (num 79228162514264337593543950336) ∷ none ∷ none ∷ some (num 17726) ∷ some (num 0) ∷ some (num 79228162514264337593543950336) ∷ none ∷ none ∷ some (num 19017) ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13710) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (30 ∷ []) (19 ∷ []) ∷
+  post 13983 (none ∷ none ∷ none ∷ some (num 19146) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13747) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (28 ∷ []) (17 ∷ []) ∷
+  post 19197 (none ∷ none ∷ none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13632) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (24 ∷ []) (11 ∷ []) ∷
+  post 17761 (none ∷ none ∷ none ∷ none ∷ some (num 19182) ∷ some (num 19197) ∷ none ∷ none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13632) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (29 ∷ []) (16 ∷ []) ∷
+  post 18977 (none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13669) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (22 ∷ []) (9 ∷ []) ∷
+  post 17761 (none ∷ none ∷ none ∷ none ∷ some (num 20694) ∷ some (num 20923) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 18977) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13581) ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (35 ∷ []) (18 ∷ 24 ∷ []) ∷
+  post 17761 (none ∷ none ∷ some (num 79228162514264337593543950336) ∷ none ∷ some (num 20748) ∷ some (num 0) ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 19017) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13581) ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (32 ∷ []) ([]) ∷
+  post 17761 (none ∷ none ∷ none ∷ none ∷ some (num 20923) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 19017) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ none ∷ some (num 13501) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ some (num 0) ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (35 ∷ []) ([]) ∷
+  post 19017 (none ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13710) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (22 ∷ []) (11 ∷ []) ∷
+  post 17761 (none ∷ some (num 79228162514264337593543950336) ∷ none ∷ none ∷ some (num 19017) ∷ some (num 0) ∷ some (num 1) ∷ none ∷ none ∷ none ∷ some (num 13710) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (26 ∷ []) (15 ∷ []) ∷
+  post 19197 (none ∷ none ∷ none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13747) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (24 ∷ []) (13 ∷ []) ∷
+  post 13757 (none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (15 ∷ []) ([]) ∷
+  post 19017 (none ∷ some (num 0) ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 13669) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (22 ∷ []) (9 ∷ []) ∷
+  post 13983 (some (num 999500) ∷ some (num 500) ∷ none ∷ some (num 17726) ∷ some (num 0) ∷ some (num 999500) ∷ some (num 500) ∷ none ∷ some (num 13857) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (24 ∷ []) ([]) ∷
+  post 13875 (none ∷ some (num 3635) ∷ none ∷ []) (4 ∷ []) ([]) ∷
+  post 13875 (none ∷ some (num 3578) ∷ none ∷ []) (4 ∷ []) ([]) ∷
+  post 17761 (none ∷ some (num 999500) ∷ some (num 500) ∷ none ∷ some (num 13857) ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ none ∷ none ∷ some (num 500) ∷ none ∷ none ∷ none ∷ none ∷ some (num 3524) ∷ none ∷ []) (20 ∷ []) ([]) ∷
+  post 13875 (none ∷ some (num 3664) ∷ some (num 3675) ∷ none ∷ []) (5 ∷ []) ([]) ∷
+  post 13875 (none ∷ some (num 3601) ∷ some (num 3612) ∷ none ∷ []) (5 ∷ []) ([]) ∷
+  post 3840 (none ∷ []) (2 ∷ []) ([]) ∷
+  post 13983 (none ∷ some (num 340282366920938463463374607431768211456) ∷ none ∷ some (num 3828) ∷ none ∷ []) (6 ∷ []) ([]) ∷
+  post 14993 (none ∷ some (num 0) ∷ none ∷ some (num 4322) ∷ none ∷ []) (6 ∷ []) ([]) ∷
+  post 14549 (none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 9) ∷ some (num 3944) ∷ none ∷ []) (12 ∷ []) ([]) ∷
+  post 4146 (none ∷ none ∷ some (num 4193) ∷ some (num 0) ∷ none ∷ []) (6 ∷ []) ([]) ∷
+  post 12743 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 15698) ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 4322) ∷ none ∷ []) (18 ∷ []) (3 ∷ []) ∷
+  post 12867 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 15698) ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 4322) ∷ none ∷ []) (18 ∷ []) (3 ∷ []) ∷
+  post 13025 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 15698) ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 4322) ∷ none ∷ []) (18 ∷ []) (3 ∷ []) ∷
+  post 13121 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 15698) ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 4322) ∷ none ∷ []) (18 ∷ []) (3 ∷ []) ∷
+  post 13218 (none ∷ none ∷ some (num 0) ∷ none ∷ some (num 15698) ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 4322) ∷ none ∷ []) (18 ∷ []) (3 ∷ []) ∷
+  post 15698 (none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ none ∷ some (num 0) ∷ none ∷ some (num 4322) ∷ none ∷ []) (14 ∷ []) ([]) ∷
+  []
+
+-- Which of them come after the steps, by their numbers in this list.
+abbrev pub LATE : List ℕ
+LATE = 1 ∷ 2 ∷ 4 ∷ []
+
+-- Which word of the stack says which token comes in, counted from the top, at each of them.
+abbrev pub WAYS : List ℕ
+WAYS = 10 ∷ 10 ∷ 22 ∷ 19 ∷ 14 ∷ 13 ∷ 28 ∷ 23 ∷ 16 ∷ 27 ∷ 27 ∷ 16 ∷ 16 ∷ 16 ∷ 16 ∷ 12 ∷ 28 ∷ 33 ∷ 36 ∷ 39 ∷ 42 ∷ 30 ∷ 32 ∷ 31 ∷ 35 ∷ 33 ∷ 38 ∷ 30 ∷ 24 ∷ 42 ∷ 34 ∷ 30 ∷ 48 ∷ 30 ∷ 45 ∷ 31 ∷ 41 ∷ 31 ∷ 48 ∷ 39 ∷ 37 ∷ 33 ∷ 38 ∷ 31 ∷ 44 ∷ 41 ∷ 44 ∷ 31 ∷ 35 ∷ 33 ∷ 24 ∷ 31 ∷ 33 ∷ 13 ∷ 13 ∷ 29 ∷ 14 ∷ 14 ∷ 11 ∷ 15 ∷ 15 ∷ 21 ∷ 15 ∷ 27 ∷ 27 ∷ 27 ∷ 27 ∷ 27 ∷ 23 ∷ []
+
+-- What the proof takes for an input of a hash of the run: the key of a tick in the mapping at slot 6. The tick is the second word
+-- on the stack at a post. `far_data`, in `Kept.antt`, finds just this in the keys to which the legs write.
+abbrev pub HASHES : List Data
+HASHES = part 32 (duo 11 (num 2) (duo 11 (num 2) (got 3))) (part 32 (num 6) empty) ∷ []

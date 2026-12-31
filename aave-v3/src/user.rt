@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+//! What a user does with each reserve: two bits for each, the lower one if they borrow it and the
+//! higher one if it is their collateral. After `UserConfiguration`.
+
+use crate::contract::State;
+use crate::refusal::{INVALID_RESERVE_INDEX, require};
+use evm::{Address, Outcome, Slot, U256};
+
+/// No more reserves have room in a word.
+pub const MAX_RESERVES: u32 = 128;
+const BORROWING: U256 = U256::new(0x55555555555555555555555555555555, 0x55555555555555555555555555555555);
+const COLLATERAL: U256 = U256::new(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa);
+
+fn set(uses: &mut Slot, id: u32, higher: u32, on: bool) -> Outcome<()> {
+    require(id < MAX_RESERVES, INVALID_RESERVE_INDEX)?;
+    let (bit, old) = (U256::ONE << (2 * id + higher), uses.get());
+    uses.set(if on { old | bit } else { old & !bit });
+    Ok(())
+}
+
+pub fn set_borrowing(uses: &mut Slot, id: u32, on: bool) -> Outcome<()> {
+    set(uses, id, 0, on)
+}
+
+pub fn set_collateral(uses: &mut Slot, id: u32, on: bool) -> Outcome<()> {
+    set(uses, id, 1, on)
+}
+
+/// The two bits for a reserve.
+pub fn use_of(uses: U256, id: u32) -> Outcome<u32> {
+    require(id < MAX_RESERVES, INVALID_RESERVE_INDEX)?;
+    Ok(uses.part(2 * id, 2).low() as u32)
+}
+
+pub fn is_borrowing(uses: U256, id: u32) -> Outcome<bool> {
+    Ok(use_of(uses, id)? & 1 != 0)
+}
+
+pub fn is_collateral(uses: U256, id: u32) -> Outcome<bool> {
+    Ok(use_of(uses, id)? & 2 != 0)
+}
+
+pub fn borrows_any(uses: U256) -> bool {
+    uses & BORROWING != U256::ZERO
+}
+
+pub fn has_collateral(uses: U256) -> bool {
+    uses & COLLATERAL != U256::ZERO
+}
+
+fn is_one_bit(x: U256) -> bool {
+    x != U256::ZERO && x & x.wrapping_sub(U256::ONE) == U256::ZERO
+}
+
+/// The number of the reserve that has this only bit.
+fn only(bit: U256) -> u32 {
+    let (mut rest, mut id) = (bit >> 2, 0);
+    while rest != U256::ZERO {
+        rest = rest >> 2;
+        id += 1;
+    }
+    id
+}
+
+/// The user's only collateral and the most debt that may stand against it, if there is such a limit. Whoever has
+/// this can't have other collateral, which is called isolation mode.
+pub fn isolated(state: &State, uses: U256) -> Option<(Address, U256)> {
+    let bits = uses & COLLATERAL;
+    if !is_one_bit(bits) {
+        return None;
+    }
+    let asset = state.asset(only(bits));
+    let ceiling = state.reserve(asset).terms().debt_ceiling();
+    if ceiling == U256::ZERO { None } else { Some((asset, ceiling)) }
+}
+
+/// The user's only debt, if it may not stand beside others.
+pub fn siloed(state: &State, uses: U256) -> Option<Address> {
+    let bits = uses & BORROWING;
+    if !is_one_bit(bits) {
+        return None;
+    }
+    let asset = state.asset(only(bits));
+    if state.reserve(asset).terms().is_siloed() { Some(asset) } else { None }
+}

@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- While the pair is locked nothing changes its reserves, prices or supply, whoever calls it, however, and
+-- however deep in other calls. And only `mint` and `burn` change the supply, only `mint`, `burn`, `swap` and `sync` the reserves.
+from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌, ◌+◌
+from contract use code
+from lifter.Cases use End, Step, Went, ending, gave, judge, meets-fair, ordered, refused
+from lifter.Facts use chain_of
+from lifter.Machine use at, ended, run
+from lifter.Places use Facts, Known, both_true, by_case
+from lifter.Rule use Guard, Guarded, Keeps, fixed, fixed-is, member, met, seen, seen-is
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, duo, empty, hashed, held, input, num, part
+from lifter.Walk use Tree
+from lifter.World use Call, Chain, Ending, Outside, begun, evm, gives_back, reverts
+from reading use Ran, every, names, names-small, tree
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
+from package.proofs.Pair use calling
+
+abbrev pub GUARD : Guard
+GUARD = record { lock = 12; always = 3 ∷ 5 ∷ []; guarded = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 12 ∷ [] }
+
+-- The keys of balances, nonces and allowances.
+abbrev pub address_at : ℕ → Exp
+address_at i = duo 22 (num (2 ^ 160 - 1)) (input (num i))
+abbrev pub under : Exp → Exp → Exp
+under a slot = hashed (part 32 a (part 32 slot empty))
+abbrev pub balance : Exp → Exp
+balance a = under a (num 1)
+abbrev pub allowance : Exp → Exp → Exp
+allowance owner spender = under spender (under owner (num 2))
+
+-- That these keys aren't among the first 65536. They are hashes, so one of them would be by a chance of 2^-240.
+abbrev pub far : List Exp → Facts
+far [] = []
+far (k ∷ ks) = (duo 16 k (num 65536), 0) ∷ far ks
+
+-- A function: its selector, the keys that it uses, and the words that it never changes.
+pub record Entry : Type 0 where
+  pub selector : ℕ
+  pub keys : List Exp
+  pub leaves : List ℕ
+
+abbrev pub facts_of : Entry → Facts
+facts_of e = calling e.selector ++ far e.keys
+
+abbrev pub tree_with : Facts → Tree
+tree_with f = tree f
+
+abbrev pub all_fixed : Facts → List ℕ → List Step → End → Bool
+all_fixed f [] p e = true
+all_fixed f (x ∷ xs) p (gave d s) = fixed GUARD f x p s && all_fixed f xs p (gave d s)
+all_fixed f (x ∷ xs) p (refused d) = true
+
+-- Whether the lock was found open.
+abbrev pub was_open : List Step → Bool
+was_open p = seen (duo 20 (num 1) (held 0 (num 12))) true p
+
+abbrev pub good : Facts → List ℕ → List Step → End → Bool
+good f leaves p e = (all_fixed f GUARD.always p e && all_fixed f leaves p e) && cond (was_open p) true (all_fixed f GUARD.guarded p e)
+
+abbrev pub Right : Facts → List ℕ → Type 0
+Right f leaves = (ordered 0 (tree_with f) ≡ true) × (judge (good f leaves) [] (tree_with f) ≡ true)
+
+-- The storage that a call leaves, which is what it found if it's undone.
+abbrev pub left_by : {Rest : Type 0} → Chain Rest → Ending Rest → ℕ → ℕ
+left_by c (gives_back n b d) = d.storage
+left_by c (reverts n b) = c.storage
+
+-- How a call ends, and that it keeps to the guard and leaves these words alone.
+abbrev pub Kept : {Rest : Type 0} → Outside Rest → Call → Chain Rest → List ℕ → Type 0
+Kept O C c leaves = (e : Ending _) × (((m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e)) ×
+  (Keeps GUARD c.storage (left_by c e) × ((x : ℕ) → member x leaves ≡ true → left_by c e x ≡ c.storage x)))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (others : Guarded GUARD G.outside) where
+  all-fixed-is : (xs : List ℕ) → (p : List Step) → (e : End) → all_fixed f xs p e ≡ true → Went G p → (x : ℕ) → member x xs ≡ true → left_by G.first (ending G e) x ≡ G.first.storage x
+  all-fixed-is [] p e h w x m = absurd (grind_qf m)
+  all-fixed-is (y ∷ ys) p (refused d) h w x m = refl
+  all-fixed-is (y ∷ ys) p (gave d s) h w x m = let u : _ = both_true _ _ h in
+    by_case _ (eqb x y)
+      (λ q. subst (λ t. (chain_of G s).storage t ≡ G.first.storage t) (sym ((eqb-eq-true_iff x y).0 q)) (fixed-is GUARD f G fair kn others refl y p s (u.0) w))
+      (λ q. all-fixed-is ys p (gave d s) (u.1) w x (subst (λ t. cond t true (member x ys) ≡ true) q m))
+
+  open-is : (p : List Step) → was_open p ≡ true → Went G p → G.first.storage 12 ≡ 0 → ⊥
+  unfolding lifter.World.binary
+  open-is p h w z = seen-is G (duo 20 (num 1) (held 0 (num 12))) true p h w (ap (λ t. lifter.World.bit (eqb 1 t)) z)
+
+pub joined : {Rest : Type 0} → (G : Scene Rest) → (f g : Facts) → Known G f → Known G g → Known G (f ++ g)
+joined G [] g h k = k
+joined G (p ∷ f) g h k = (h.0, joined G f g (h.1) k)
+
+-- From a check of a function's tree to what holds of the bytecode's end.
+pub ends : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → (f : Facts) → (check : List Step → End → Bool) → (Fine : Ending Rest → Type 0) →
+  let G : Scene Rest = met O C o c w names names-small (tree_with f) in
+  ordered 0 (tree_with f) ≡ true → judge check [] (tree_with f) ≡ true → Known G f →
+  (Fair G → (p : List Step) → Went G p → Known G f → (e : End) → check p e ≡ true → Fine (ending G e)) →
+  (e : Ending Rest) × (((m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e)) × Fine e)
+ends O C o c w f check Fine in_order right kn sound =
+  let G : Scene _ = met O C o c w names names-small (tree_with f) in
+  let fair : Fair G = meets-fair O C c names o w names-small (tree_with f) in
+  let r : Ran O C o c w f check = every O C o c w f check in_order right kn in
+  (ending G r.end, (r.comes, sound fair r.steps r.went kn r.end r.found))
+
+pub kept : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → Guarded GUARD O → (f : Facts) → (leaves : List ℕ) →
+  Right f leaves → Known (met O C o c w names names-small (tree_with f)) f → Kept O C c leaves
+kept O C o c w others f leaves right kn =
+  ends O C o c w f (good f leaves) (λ e. Keeps GUARD c.storage (left_by c e) × ((x : ℕ) → member x leaves ≡ true → left_by c e x ≡ c.storage x)) (right.0) (right.1) kn
+    (λ fair p v' kn e h. let G : Scene _ = met O C o c w names names-small (tree_with f) in
+      let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+      ((all-fixed-is G fair f kn others GUARD.always p e (v.0) v',
+        λ z. by_case _ (was_open p) (λ q. absurd (open-is G fair f kn others p q v' z))
+          (λ q. all-fixed-is G fair f kn others GUARD.guarded p e (subst (λ t. cond t true (all_fixed f GUARD.guarded p e) ≡ true) q (u.1)) v')),
+        all-fixed-is G fair f kn others leaves p e (v.1) v'))

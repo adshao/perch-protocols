@@ -1,0 +1,1149 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- By whose right a contract changes what isn't its own: a rule that lists all that a call may do, and names for each write whose
+-- entry it is, and for each request to others whom it names. It is said of any relation `Fine` between states of the chain. If each
+-- listed write and each listed request keeps to it, then so does the whole call. So a call does nothing that isn't listed.
+--
+-- What is listed is named by the words of the call's input and by its caller. Nothing here says that two hashes differ: a write is
+-- proved to be at the entry of whom it names. That nobody else's entry is there too is asked only where somebody uses the rule.
+--
+-- A request may go to an address that the contract keeps, such as the token of an asset. Then the rule says that the storage held it
+-- there in a state that the call came to, not that it still does: others, who were asked in between, might have changed it. Who
+-- wants it to be the same has to choose a `Fine` that says so.
+from Prim.Native.Nat use ℕ, bit_or, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use End, Step, Went, call, ending, gave, judge_all, ordered, refused, staged, test, worked
+from lifter.Entries use some-same, yes-if
+from lifter.Facts use binary-low, chain-words, chain_of, evals, known-is, request_of, two-is, written
+from lifter.Halves use fits, fits-is, lower, lower-is
+from lifter.Kept use Among, Calls, calls-known, facts_of, hash_of, start_of
+from lifter.Legs use At, Checks, Post, arrives, every-run, first_leg, leg-chain, leg-memory, leg-order, leg-word, leg_from, legs_right, scene_at, scene_first
+from lifter.Memory use Writes, memory, none_yet, put_at, spill, whole
+from lifter.Machine use Code, at, ended, len, nth, run
+from lifter.Places use Facts, Known, both_true, denied, denied-is, either_true, left, more-not, numbered, right, sums
+from lifter.Program use Table
+from lifter.Sound use Closed, Right
+from lifter.Sums use affirmed, affirmed-is, is, is-is, or, or-is, takes, takes-is, told, told-is
+from lifter.Terms use Data, Exp, Fair, Ordinary, Scene, Words, asked, atom, bytes_from, chain_at, duo, empty, eval, eval-small, fill, got, hashed, held, input, long, num, part, recalled, reply, same_data, slice, total, width
+from lifter.Walk use SChain, SRequest, Sym, Tree, known, two
+from lifter.World use Answer, Bytes, Call, Chain, Ending, Outside, Request, W, World, begun, binary, bit, copy, evm, fetch, gives_back, reverts, store, write
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff
+from native.Bits use bit_or_assoc, bit_or_comm, bit_or_self
+from native.Nat use mod-eq_of_lt, mod-lt
+from rights.Asking use Asks, asks, asks-is, laid, many
+from rights.Spoken use begins-is, brings, brings-is, proper, worth
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Who or what is named: the caller, a number, or the input's 32 bytes from there on, as they are or as an address. `within i j` is an
+-- address in a record of the input, `j` bytes behind what the word at `i` says.
+pub data Name : Type 0 where
+  caller : Name
+  number word address : ℕ → Name
+  within : ℕ → ℕ → Name
+
+abbrev pub named : Call → Name → ℕ
+named C caller = C.caller
+named C (number n) = n % W
+named C (word i) = fetch 32 C.input (i % W)
+named C (address i) = fetch 32 C.input (i % W) % 2 ^ 160
+named C (within i j) = fetch 32 C.input ((j % W + fetch 32 C.input (i % W)) % W) % 2 ^ 160
+
+-- Where a word of storage is: so far behind a place that is named itself, as a library is given one, behind the entry of someone in
+-- a mapping, or behind the entry of any address there. An address is less than 2^160. Without that, each word would be an entry.
+-- `entry_under m a b` is the entry of `b` in the mapping that `a` has in the mapping `m`, such as what `b` may take of what `a` has.
+pub data Base : Type 0 where
+  place : Name → Base
+  entry_of : Name → Name → Base
+  entry_of_any : Name → Base
+  entry_under : Name → Name → Name → Base
+
+abbrev pub Is_base : {Rest : Type 0} → Outside Rest → Call → Base → ℕ → Type 0
+Is_base O C (place n) x = x ≡ named C n
+Is_base O C (entry_of m a) x = x ≡ O.hash 64 (named C a * 256 ^ 32 + named C m)
+Is_base O C (entry_of_any m) x = (a : ℕ) × ((a < 2 ^ 160) × (x ≡ O.hash 64 (a * 256 ^ 32 + named C m)))
+Is_base O C (entry_under m a b) x = x ≡ O.hash 64 (named C b * 256 ^ 32 + O.hash 64 (named C a * 256 ^ 32 + named C m))
+
+-- What a word of a request is, or whom it goes to: a name, a place, an address that is kept so far behind a place, or anything.
+pub data Given : Type 0 where
+  says : Name → Given
+  points_to : Base → Given
+  held_at : Base → ℕ → Given
+  anything : Given
+
+-- What may become of such a word: anything, or that none of its bits goes off. Or its low half, where a token has somebody's shares,
+-- doesn't fall or doesn't rise. Or it gets less by what a word of the input says. Or somebody signed for it, with these words.
+pub data How : Type 0 where
+  anyhow more rises falls : How
+  lowered_by : Name → How
+  signed_by : Name → List Given → How
+
+-- The first word of an answer, with zeros for the bytes that it doesn't have.
+abbrev pub first_word : {Rest : Type 0} → Answer Rest → ℕ
+first_word a = cond (ltb a.size 32) (let s : ℕ = binary 2 8 (binary 3 32 a.size) in binary 27 s (binary 28 s (fetch 32 a.bytes 0))) (fetch 32 a.bytes 0)
+-- Each word that has a name is what is named.
+abbrev pub All_named : Call → List Given → List ℕ → Type 0
+All_named C [] [] = Unit
+All_named C (says n ∷ gs) (x ∷ xs) = (x ≡ named C n) × All_named C gs xs
+All_named C (_ ∷ gs) (x ∷ xs) = All_named C gs xs
+All_named C _ _ = ⊥
+-- That `ecrecover`, the contract at address 1, was asked who signed a message with these words, as EIP-712 lays one out for a
+-- domain, and that its answer was who is named.
+abbrev pub Signed : {Rest : Type 0} → Outside Rest → Call → Name → List Given → Type 0
+Signed {Rest = Rest} O C n ws = (r : Request) × ((d : Chain Rest) × ((domain : ℕ) × ((xs : List ℕ) × (((r.kind ≡ 250) × ((r.target ≡ 1) × (r.size ≡ 128))) ×
+  (((v : ℕ) × ((a : ℕ) × ((b : ℕ) × (r.input ≡ laid 0 (O.hash 66 (laid 0x1901 (domain ∷ O.hash (32 * many xs) (laid 0 xs) ∷ [])) ∷ v ∷ a ∷ b ∷ []))))) ×
+    (All_named C ws xs × (first_word (O.calls r d) % 2 ^ 160 ≡ named C n)))))))
+
+abbrev pub Goes_so : {Rest : Type 0} → Outside Rest → Call → How → ℕ → ℕ → Type 0
+Goes_so O C anyhow old new = Unit
+Goes_so O C more old new = binary 23 old new ≡ new
+Goes_so O C rises old new = old % 2 ^ 128 ≤ new % 2 ^ 128
+Goes_so O C falls old new = new % 2 ^ 128 ≤ old % 2 ^ 128
+Goes_so O C (lowered_by n) old new = new + named C n ≡ old
+Goes_so O C (signed_by n ws) old new = Signed O C n ws
+
+pub record Writes_at : Type 0 where
+  pub base : Base
+  pub behind : ℕ
+  pub how : How
+
+-- That the storage held this address there, in a state `e` that the call which began at `c` came to.
+abbrev pub Was_held : {Rest : Type 0} → Outside Rest → Call → (Chain Rest → Type 0) → Base → ℕ → ℕ → Type 0
+Was_held {Rest = Rest} O C Come b j x = (e : Chain Rest) × (Come e × ((y : ℕ) × (Is_base O C b y × (x ≡ e.storage ((j % W + y) % W) % 2 ^ 160))))
+
+abbrev pub Is_given : {Rest : Type 0} → Outside Rest → Call → (Chain Rest → Type 0) → Given → ℕ → Type 0
+Is_given O C Come (says n) x = x ≡ named C n
+Is_given O C Come (points_to b) x = Is_base O C b x
+Is_given O C Come (held_at b j) x = Was_held O C Come b j x
+Is_given O C Come anything x = Unit
+abbrev pub All_given : {Rest : Type 0} → Outside Rest → Call → (Chain Rest → Type 0) → List Given → List ℕ → Type 0
+All_given O C Come [] [] = Unit
+All_given O C Come (g ∷ gs) (x ∷ xs) = Is_given O C Come g x × All_given O C Come gs xs
+All_given O C Come _ _ = ⊥
+
+-- A request: 241 for a CALL and 244 for a DELEGATECALL, to whom, the function, and its first words.
+pub record Request_as : Type 0 where
+  pub kind : ℕ
+  pub to : Given
+  pub function : ℕ
+  pub words : List Given
+
+-- All that the calls of one kind may do.
+pub record Rights : Type 0 where
+  pub writes : List Writes_at
+  pub requests : List Request_as
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  abbrev pub Goes_at : Writes_at → ℕ → ℕ → ℕ → Type 0
+  Goes_at p key old new = ((x : ℕ) × (Is_base O C p.base x × (key ≡ (p.behind % W + x) % W))) × Goes_so O C p.how old new
+  abbrev pub Rightful_write : List Writes_at → ℕ → ℕ → ℕ → Type 0
+  Rightful_write [] key old new = ⊥
+  Rightful_write (p ∷ ps) key old new = Goes_at p key old new ⊎ Rightful_write ps key old new
+
+  abbrev pub Asks_as : (Chain Rest → Type 0) → Request_as → Request → Type 0
+  Asks_as Come a r = Is_given O C Come a.to r.target × ((xs : List ℕ) × (Asks r a.kind a.function xs × All_given O C Come a.words xs))
+  abbrev pub Rightful_request : (Chain Rest → Type 0) → List Request_as → Request → Type 0
+  Rightful_request Come [] r = ⊥
+  Rightful_request Come (a ∷ rs) r = Asks_as Come a r ⊎ Rightful_request Come rs r
+
+  -- What is asked of a relation, for a call that begins at `c`: that it can be chained, that logs and what is kept for this
+  -- transaction alone don't matter to it, and that each listed write and each listed request keeps to it, from each state in which
+  -- the relation still held. The last is about others too: whoever is asked may call back.
+  pub record Kept_by (R : Rights) (Fine : Chain Rest → Chain Rest → Type 0) (c : Chain Rest) : Type 0 where
+    pub both : (d e f : Chain Rest) → Fine d e → Fine e f → Fine d f
+    pub beside : (d e : Chain Rest) → d.storage ≡ e.storage → d.rest ≡ e.rest → Fine d e
+    pub wrote : (d : Chain Rest) → Fine c d → (key new : ℕ) → Rightful_write R.writes key (d.storage key) new → Fine d (record d { storage = write d.storage key new })
+    pub asked : (d : Chain Rest) → Words d → Fine c d → (r : Request) → Rightful_request (Fine c) R.requests r → Fine d (O.calls r d).chain
+
+  -- What the rule says of a call that ends. One that is undone changes nothing.
+  abbrev pub Goes : (Chain Rest → Chain Rest → Type 0) → Chain Rest → Ending Rest → Type 0
+  Goes Fine c (gives_back n b d) = Fine c d
+  Goes Fine c (reverts n b) = Unit
+
+-- The checks. What a name is as a term.
+abbrev MASK : ℕ
+MASK = 2 ^ 160 - 1
+abbrev term_of : Name → Exp
+term_of caller = atom 0
+term_of (number n) = num n
+term_of (word i) = input (num i)
+term_of (address i) = duo 22 (num MASK) (input (num i))
+term_of (within i j) = duo 22 (num MASK) (input (duo 1 (num j) (input (num i))))
+
+-- Whether two words are the same, as terms or because a fact says so.
+abbrev pub same_word : Facts → Exp → Exp → Bool
+same_word f e x = cond (or (is e x) (is (known f e) (known f x))) true (elim (numbered (known f (two f 20 e x))) [ none ↦ false | some k ↦ eqb (k.0 % W) 1 ])
+
+-- A word of the input whose place is a sum of two numbers and something, with one number.
+abbrev flat : Exp → Exp
+flat (input (duo (suc zero) (num a) (duo (suc zero) (num b) x))) = input (duo 1 (num (a % W + b % W)) x)
+flat e = e
+abbrev within_name : Facts → ℕ → ℕ → Exp → Bool
+within_name f i j e = is (flat e) (input (duo 1 (num j) (input (num i)))) && same_word f e (duo 22 (num MASK) e)
+abbrev told_name : Facts → Name → Exp → Bool
+told_name f (address i) e = cond (same_word f e (term_of (address i))) true (same_word f e (input (num i)) && fits f 160 (input (num i)))
+told_name f (within i j) e = cond (within_name f i j e) true (cond (same_word f e (term_of (within i j))) true (same_word f e (input (duo 1 (num j) (input (num i)))) && fits f 160 (input (duo 1 (num j) (input (num i))))))
+told_name f n e = same_word f e (term_of n)
+
+-- A name that a mask of 160 bits leaves as it is, and what is behind such a mask.
+abbrev pub small : Name → Bool
+small caller = true
+small (address i) = true
+small (within i j) = true
+small _ = false
+abbrev pub unmasked : Exp → Exp
+unmasked (duo o a b) = cond (eqb o 22 && is a (num MASK)) b (duo o a b)
+unmasked e = e
+
+abbrev same_name : Name → Name → Bool
+same_name m n = is (term_of m) (term_of n)
+abbrev same_base : Base → Base → Bool
+same_base (place m) (place n) = same_name m n
+same_base (entry_of m a) (entry_of n b) = same_name m n && same_name a b
+same_base (entry_of_any m) (entry_of_any n) = same_name m n
+same_base (entry_under m a b) (entry_under n c d) = same_name m n && (same_name a c && same_name b d)
+same_base _ _ = false
+
+-- What a word on the stack or in memory is, as a post says.
+abbrev pub Tags : Type 0
+Tags = List (Exp × Given)
+abbrev pub lookup : Tags → Exp → Option Given
+lookup [] y = none
+lookup (g ∷ gs) y = cond (is g.0 y) (some g.1) (lookup gs y)
+
+-- A word in memory behind a place that a fact or a post gives as a number, by that number. A word right at a place is no bytes behind it.
+abbrev tag_number : Option Given → Option ℕ
+tag_number (some (says (number k))) = some k
+tag_number _ = none
+abbrev or_number : Option ℕ → Option ℕ → Option ℕ
+or_number (some k) o = some k
+or_number none o = o
+abbrev number_in : {e : Exp} → Option ((k : ℕ) × (e ≡ num k)) → Option ℕ
+number_in none = none
+number_in (some k) = some k.0
+abbrev behind_number : Option ℕ → ℕ → Exp → Exp
+behind_number none h b = recalled (duo 1 (num h) b)
+behind_number (some k) h b = reply 0 ((h % W + k % W) % W)
+abbrev pub settled : Facts → Tags → Exp → Exp
+settled f gs (recalled (duo (suc zero) (num h) b)) = behind_number (or_number (number_in (numbered (known f b))) (tag_number (lookup gs b))) h b
+settled f gs (recalled (got k)) = recalled (duo 1 (num 0) (got k))
+settled f gs e = e
+abbrev or_look : Option Given → Option Given → Option Given
+or_look (some g) o = some g
+or_look none o = o
+abbrev pub looked : Facts → Tags → Exp → Option Given
+looked f gs e = or_look (lookup gs e) (lookup gs (settled f gs e))
+
+abbrev listed_in : ℕ → List ℕ → Bool
+listed_in n [] = false
+listed_in n (m ∷ ms) = cond (eqb m n) true (listed_in n ms)
+
+-- Whom a request goes to are the low 160 bits of a word.
+abbrev pub low_part : Exp → Exp
+low_part (num n) = num (n % 2 ^ 160)
+low_part e = cond (is e (duo 22 (num MASK) (unmasked e))) e (duo 22 (num MASK) e)
+
+abbrev who_of : Data → Exp
+who_of (part n x d) = x
+who_of _ = num 0
+abbrev map_of : Data → Exp
+map_of (part n x (part k m d)) = m
+map_of _ = num 0
+abbrev pub Entry_in : Exp → Type 0
+Entry_in e = (x : Exp) × ((m : Exp) × (e ≡ hashed (part 32 x (part 32 m empty))))
+abbrev pub entry_in : (e : Exp) → Option (Entry_in e)
+entry_in e = elim (hash_of e) [ none ↦ none
+  | some d ↦ elim (same_data d.0 (part 32 (who_of d.0) (part 32 (map_of d.0) empty))) [ none ↦ none | some q ↦ some (who_of d.0, (map_of d.0, d.1 ∙ ap hashed q)) ] ]
+
+-- What is stored under this key after these writes, if the facts say of each other key whether it is the same.
+abbrev other_key : Facts → Exp → Exp → Bool
+other_key f a b = or (denied f (duo 20 a b)) (elim (numbered (known f (two f 20 a b))) [ none ↦ false | some k ↦ eqb (k.0 % W) 0 ])
+-- As it stands there, for another fact in front may say the contrary.
+abbrev told_same : Facts → Exp → Exp → Bool
+told_same [] a b = false
+told_same (p ∷ fs) a b = or (is p.0 (duo 20 a b) && eqb (p.1 % W) 1) (told_same fs a b)
+abbrev same_key : Facts → Exp → Exp → Bool
+same_key f a b = or (or (same_word f a b) (same_word f b a)) (or (told_same f a b) (told_same f b a))
+abbrev pub last_at : Facts → ℕ → Exp → List (Exp × Exp) → Option Exp
+last_at f n key [] = some (held n key)
+last_at f n key (p ∷ ws) = cond (is p.0 key) (some p.1) (cond (or (other_key f key p.0) (other_key f p.0 key)) (last_at f n key ws) (cond (same_key f key p.0) (some p.1) none))
+
+-- Whether a key is the same as one of these by one fact and isn't by another. Then there is no such run.
+abbrev pub clash : Facts → Exp → List (Exp × Exp) → Bool
+clash f key [] = false
+clash f key (p ∷ ws) = or ((or (other_key f key p.0) (other_key f p.0 key)) && same_key f key p.0) (clash f key ws)
+
+-- The low half of a word, and whether one such half isn't less than another, or not more: they are the same, or one is a sum or a
+-- difference of the other, and the contract made sure that it isn't cut.
+abbrev LOW : ℕ
+LOW = 2 ^ 128 - 1
+abbrev pub low_half : Facts → Exp → Exp
+low_half f x = two f 22 (num LOW) (lower 128 x)
+abbrev grown : Facts → Exp → Exp → Exp → Bool
+grown f a q b = is a (duo 22 (num LOW) (duo 1 q b)) && (denied f (duo 17 q (num LOW)) && denied f (duo 17 b (duo 3 (num LOW) q)))
+abbrev not_less : Facts → Exp → Exp → Bool
+not_less f a b = or (is a b) (grown f a (left (right a)) b)
+abbrev pub not_more : Facts → Exp → Exp → Bool
+not_more f a b = or (is a b) (or (is a (duo 3 b (right a)) && takes f b (right a)) (is a (duo 22 (num LOW) (duo 3 b (right (right a)))) && takes f b (right (right a))))
+
+-- A request to `ecrecover`: the hash of a message and three words more. The message has two bytes, the hash of a domain and the
+-- hash of some words.
+abbrev rest_of : Data → Data
+rest_of (part n x d) = d
+rest_of _ = empty
+abbrev data_in : Exp → Data
+data_in (hashed d) = d
+data_in _ = empty
+abbrev domain : Data → Exp
+domain d = who_of (rest_of (data_in (who_of d)))
+abbrev message : Data → Data
+message d = data_in (who_of (rest_of (rest_of (data_in (who_of d)))))
+abbrev signature : Data → Data
+signature d = part 32 (hashed (part 2 (num 0x1901) (part 32 (domain d) (part 32 (hashed (message d)) empty))))
+  (part 32 (who_of (rest_of d)) (part 32 (who_of (rest_of (rest_of d))) (part 32 (who_of (rest_of (rest_of (rest_of d)))) empty)))
+abbrev is_data : Data → Data → Bool
+is_data d e = elim (same_data d e) [ some _ ↦ true | none ↦ false ]
+abbrev words_only : Data → Option (List Exp)
+words_only empty = some []
+words_only (part n x d) = cond (eqb n 32) (elim (words_only d) [ none ↦ none | some xs ↦ some (x ∷ xs) ]) none
+words_only _ = none
+-- The first word of an answer that has fewer bytes.
+abbrev cut_reply : ℕ → Exp
+cut_reply i = duo 27 (duo 2 (num 8) (duo 3 (num 32) (long i))) (duo 28 (duo 2 (num 8) (duo 3 (num 32) (long i))) (reply i 0))
+
+mod _ (f : Facts) (gs : Tags) where
+  -- Whether a word is whom the name says: by itself, by what a post says of a word on the stack, or if either is so behind a mask.
+  abbrev tag_name : Name → Exp → Bool
+  tag_name n e = elim (looked f gs e) [ some (says m) ↦ same_name m n | _ ↦ false ]
+  abbrev plain_name : Name → Exp → Bool
+  plain_name n e = cond (told_name f n e) true (tag_name n e)
+  abbrev pub is_name : Name → Exp → Bool
+  is_name n e = cond (plain_name n e) true (small n && plain_name n (unmasked e))
+
+  abbrev entered : Base → Exp → Exp → Bool
+  entered (entry_of m a) x s = is_name a x && is_name m s
+  entered (entry_of_any m) x s = fits f 160 x && is_name m s
+  entered (entry_under m a b) x s = is_name b x && elim (entry_in s) [ none ↦ false | some y ↦ is_name a y.0 && is_name m (y.1.0) ]
+  entered (place n) x s = false
+  abbrev named_there : Base → Exp → Bool
+  named_there (place n) e = is_name n e
+  named_there b e = elim (entry_in e) [ none ↦ false | some x ↦ entered b x.0 (x.1.0) ]
+  abbrev pub is_base : Base → Exp → Bool
+  is_base b e = cond (named_there b e) true (elim (looked f gs e) [ some (points_to c) ↦ same_base c b | _ ↦ false ])
+
+  -- Whether a key is so far behind such a place.
+  abbrev pub is_at : Base → ℕ → Exp → Bool
+  is_at b j e = cond (eqb j 0 && is_base b e) true (is e (duo 1 (num j) (right e)) && is_base b (right e))
+
+  abbrev all_named : List Given → List Exp → Bool
+  all_named [] [] = true
+  all_named (says n ∷ gs) (x ∷ xs) = is_name n x && all_named gs xs
+  all_named (_ ∷ gs) (x ∷ xs) = all_named gs xs
+  all_named _ _ = false
+  -- Whether the answer to this request to `ecrecover` is whom the name says: if it has all 32 bytes, or if it hasn't.
+  abbrev answered_by : Name → ℕ → Bool
+  answered_by n i = or (denied f (duo 17 (num 32) (long i)) && same_word f (term_of n) (duo 22 (num MASK) (reply i 0)))
+    (affirmed f (duo 17 (num 32) (long i)) && same_word f (term_of n) (duo 22 (num MASK) (cut_reply i)))
+  abbrev signed_here : Name → List Given → ℕ → SRequest → Bool
+  signed_here n ws i q = eqb q.kind 250 && (is q.target (num 1) && (is_data q.input (signature q.input) && (elim (words_only (message q.input)) [ none ↦ false | some xs ↦ all_named ws xs ] && answered_by n i)))
+  abbrev pub signed : Name → List Given → List Step → Bool
+  signed n ws [] = false
+  signed n ws (call i q t ∷ p) = or (signed_here n ws i q) (signed n ws p)
+  signed n ws (worked i m xs ∷ p) = signed n ws p
+  signed n ws (staged i m xs t l g zs ∷ p) = signed n ws p
+  signed n ws (test e t ∷ p) = signed n ws p
+
+  -- `all` are the steps of the whole leg.
+  mod _ (all : List Step) where
+    abbrev goes_so : How → ℕ → Exp → Exp → List (Exp × Exp) → Bool
+    goes_so anyhow n key v ws = true
+    goes_so more n key v ws = elim (last_at f n key ws) [ none ↦ false | some o ↦ cond (is v (duo 23 (left v) o)) true (is v (duo 23 o (right v))) ]
+    goes_so rises n key v ws = elim (last_at f n key ws) [ none ↦ false | some o ↦ not_less f (low_half f v) (low_half f o) ]
+    goes_so falls n key v ws = elim (last_at f n key ws) [ none ↦ false | some o ↦ not_more f (low_half f v) (low_half f o) ]
+    goes_so (lowered_by m) n key v ws = elim (last_at f n key ws) [ none ↦ false | some o ↦ is v (duo 3 o (right v)) && (is_name m (right v) && takes f o (right v)) ]
+    goes_so (signed_by m gs) n key v ws = signed m gs all
+    abbrev pub rightful_write : List Writes_at → ℕ → Exp × Exp → List (Exp × Exp) → Bool
+    rightful_write [] n w ws = false
+    rightful_write (p ∷ ps) n w ws = cond (or (clash f w.0 ws) (is_at p.base p.behind w.0 && goes_so p.how n w.0 w.1 ws)) true (rightful_write ps n w ws)
+    abbrev pub rightful_writes : List Writes_at → ℕ → List (Exp × Exp) → Bool
+    rightful_writes ps n [] = true
+    rightful_writes ps n (w ∷ ws) = rightful_write ps n w ws && rightful_writes ps n ws
+
+  -- Whether a word is the address that the storage held there: by what a post says, or because it was read there and masked. The
+  -- epochs in `es` are those of the states that the way came to.
+  abbrev tag_held : Base → ℕ → Exp → Bool
+  tag_held b j e = elim (looked f gs e) [ some (held_at c i) ↦ eqb i j && same_base c b | _ ↦ false ]
+  mod _ (es : List ℕ) where
+    abbrev read_there : Base → ℕ → Exp → Bool
+    read_there b j (held n key) = listed_in n es && is_at b j key
+    read_there b j _ = false
+    abbrev pub is_held : Base → ℕ → Exp → Bool
+    is_held b j e = cond (tag_held b j e) true (cond (tag_held b j (unmasked e)) true (is e (duo 22 (num MASK) (unmasked e)) && read_there b j (unmasked e)))
+
+    abbrev pub is_given : Given → Exp → Bool
+    is_given (says n) x = is_name n x
+    is_given (points_to b) x = is_base b x
+    is_given (held_at b j) x = is_held b j x
+    is_given anything x = true
+    abbrev all_given : List Given → List Exp → Bool
+    all_given [] [] = true
+    all_given (g ∷ gs) (x ∷ xs) = is_given g x && all_given gs xs
+    all_given _ _ = false
+    abbrev pub asks_as : Request_as → SRequest → Bool
+    asks_as a q = is_given a.to (low_part q.target) && elim (asks a.kind a.function (many a.words) q) [ none ↦ false | some xs ↦ all_given a.words xs ]
+    abbrev pub rightful_request : List Request_as → SRequest → Bool
+    rightful_request [] q = false
+    rightful_request (a ∷ rs) q = cond (asks_as a q) true (rightful_request rs q)
+
+-- The epochs of the states that a way came to, from the start of the leg on.
+abbrev pub epochs : ℕ → List Step → SChain → List ℕ
+epochs b [] s = b ∷ []
+epochs b (worked i n xs ∷ p) s = epochs b p s
+epochs b (staged i n xs t l g zs ∷ p) s = []
+epochs b (test e t ∷ p) s = epochs b p s
+epochs b (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (suc i ∷ epochs b p t) (epochs b p s)
+
+mod _ (f : Facts) (gs : Tags) where
+  -- Whether all is rightful from the start of the leg on. STATICCALL, 250, only looks.
+  abbrev pub rightful : List Step → Rights → ℕ → List Step → SChain → Bool
+  rightful all R b [] s = eqb s.epoch b && rightful_writes f gs all R.writes s.epoch s.stored
+  rightful all R b (worked i n xs ∷ p) s = rightful all R b p s
+  rightful all R b (staged i n xs t l g zs ∷ p) s = false
+  rightful all R b (test e t ∷ p) s = rightful all R b p s
+  rightful all R b (call i q t ∷ p) s = cond (eqb s.epoch (suc i))
+    (rightful_writes f gs all R.writes s.epoch s.stored && (cond (eqb q.kind 250) true (rightful_request f gs (epochs b p t) R.requests q) && rightful all R b p t)) (rightful all R b p s)
+
+-- What was written to memory behind a place that a fact gives as a number, by that number.
+abbrev behind : {e : Exp} → Option ((k : ℕ) × (e ≡ num k)) → Exp → List Exp × ℕ → List Exp × ℕ
+behind none x r = (x ∷ r.0, r.1)
+behind (some k) x r = (r.0, k.0 % W + r.1)
+abbrev unknown_part : Facts → List Exp → List Exp × ℕ
+unknown_part f [] = ([], 0)
+unknown_part f (x ∷ xs) = behind (numbered (known f x)) x (unknown_part f xs)
+abbrev pub numbered_in : Facts → Writes → Writes
+numbered_in f (put_at k T b x m) = put_at k ((unknown_part f T).0) (b + (unknown_part f T).1) x (numbered_in f m)
+numbered_in f (spill r a n T b m) = spill r a n ((unknown_part f T).0) (b + (unknown_part f T).1) (numbered_in f m)
+numbered_in f m = m
+abbrev pub brought : Facts → List Exp → Writes → Exp → Option Exp
+brought f xs m y = brings f xs (numbered_in f m) y
+
+-- Whether a leg leaves words like this at a post.
+abbrev pub leaves_tags : Facts → Tags → List ℕ → List Exp → Writes → Tags → Bool
+leaves_tags f gs es xs m [] = true
+leaves_tags f gs es xs m (h ∷ hs) = elim (brought f xs m h.0) [ none ↦ false | some x ↦ is_given f gs es h.1 x ] && leaves_tags f gs es xs m hs
+
+abbrev pub tags_at : List Tags → ℕ → Tags
+tags_at [] i = []
+tags_at (g ∷ gs) zero = g
+tags_at (g ∷ gs) (suc i) = tags_at gs i
+abbrev pub tags_from : List Tags → ℕ → Tags
+tags_from gss zero = []
+tags_from gss (suc i) = tags_at gss i
+
+-- Whether the caller is the only one whose calls aren't undone, if there is one.
+abbrev pub called_by : Facts → Tags → Option ℕ → Bool
+called_by f gs none = true
+called_by f gs (some n) = is_name f gs (number n) (atom 0)
+-- A post may say that only calls of that one come there. Then a leg from there doesn't have to find it out.
+abbrev pub said_at : List Bool → ℕ → Bool
+said_at [] i = false
+said_at (t ∷ ts) zero = t
+said_at (t ∷ ts) (suc i) = said_at ts i
+abbrev pub said_from : List Bool → ℕ → Bool
+said_from ts zero = false
+said_from ts (suc i) = said_at ts i
+abbrev pub called_at : Bool → Facts → Tags → Option ℕ → Bool
+called_at said f gs who = cond said true (called_by f gs who)
+abbrev right_end : Option ℕ → Bool → Rights → Tags → ℕ → List Step → End → Bool
+right_end who said R gs b p (gave d c) = called_at said (told [] p) gs who && rightful (told [] p) gs p R b p c
+right_end who said R gs b p (refused d) = true
+abbrev pub by_right : Option ℕ → List Bool → Rights → List Tags → Checks
+by_right who cs R gss = record {
+  ends = λ i p x. right_end who (said_from cs i) R (tags_from gss i) (start_of i) p x;
+  leaves = λ i j p xs s. cond (said_at cs j) (called_at (said_from cs i) s.facts (tags_from gss i) who) true && rightful s.facts (tags_from gss i) p R (start_of i) p s.chain && leaves_tags s.facts (tags_from gss i) (epochs (start_of i) p s.chain) xs s.mem (tags_at gss j) }
+
+abbrev tags_proper : ℕ → Tags → Bool
+tags_proper n [] = true
+tags_proper n (g ∷ gs) = proper n g.0 && tags_proper n gs
+abbrev pub all_proper : List Post → List Tags → Bool
+all_proper [] gss = true
+all_proper (q ∷ qs) gss = tags_proper (len q.stack) (tags_at gss 0) && all_proper qs (elim gss [ [] ↦ [] | ◌∷◌ g gs ↦ gs ])
+
+-- What is so at a post, of a stack and a memory.
+abbrev pub Tagged : {Rest : Type 0} → Outside Rest → Call → (Chain Rest → Type 0) → Tags → List ℕ → Bytes → Type 0
+Tagged O C Come gs st m = (y : Exp) → (g : Given) → lookup gs y ≡ some g → Is_given O C Come g (worth st m y)
+
+or-first : (a b : ℕ) → bit_or a (bit_or a b) ≡ bit_or a b
+or-first a b = sym (bit_or_assoc a a b) ∙ ap (λ t. bit_or t b) (bit_or_self a)
+more-first : (a b : ℕ) → binary 23 a (binary 23 a b) ≡ binary 23 a b
+unfolding binary
+more-first a b = or-first a b
+more-second : (a b : ℕ) → binary 23 b (binary 23 a b) ≡ binary 23 a b
+unfolding binary
+more-second a b = ap (bit_or b) (bit_or_comm a b) ∙ or-first b a ∙ bit_or_comm b a
+
+name-is : {Rest : Type 0} → (G : Scene Rest) → (n : Name) → eval G (term_of n) ≡ named G.call n
+unfolding binary
+name-is G caller = refl
+name-is G (number n) = refl
+name-is G (word i) = refl
+name-is G (address i) = binary-low 160 (fetch 32 G.call.input (i % W))
+name-is G (within i j) = binary-low 160 (fetch 32 G.call.input (binary 1 (j % W) (fetch 32 G.call.input (i % W))))
+
+same_name-is : {Rest : Type 0} → (G : Scene Rest) → (m n : Name) → same_name m n ≡ true → named G.call m ≡ named G.call n
+same_name-is G m n h = sym (name-is G m) ∙ ap (eval G) (is-is (term_of m) (term_of n) h) ∙ name-is G n
+
+same_base-is : {Rest : Type 0} → (G : Scene Rest) → (b c : Base) → same_base b c ≡ true → (x : ℕ) → Is_base G.outside G.call b x → Is_base G.outside G.call c x
+same_base-is G (place m) (place n) h x p = p ∙ same_name-is G m n h
+same_base-is G (entry_of m a) (entry_of n b) h x p = let u : _ = both_true _ _ h in
+  p ∙ (λ i. G.outside.hash 64 (same_name-is G a b (u.1) i * 256 ^ 32 + same_name-is G m n (u.0) i))
+same_base-is G (entry_of_any m) (entry_of_any n) h x (a, (l, p)) = (a, (l, p ∙ ap (λ t. G.outside.hash 64 (a * 256 ^ 32 + t)) (same_name-is G m n h)))
+same_base-is G (entry_under m a b) (entry_under n c d) h x p = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+  p ∙ (λ i. G.outside.hash 64 (same_name-is G b d (v.1) i * 256 ^ 32 + G.outside.hash 64 (same_name-is G a c (v.0) i * 256 ^ 32 + same_name-is G m n (u.0) i)))
+same_base-is G (entry_under _ _ _) (place _) h x p = absurd (grind_qf h)
+same_base-is G (entry_under _ _ _) (entry_of _ _) h x p = absurd (grind_qf h)
+same_base-is G (entry_under _ _ _) (entry_of_any _) h x p = absurd (grind_qf h)
+same_base-is G (place _) (entry_under _ _ _) h x p = absurd (grind_qf h)
+same_base-is G (entry_of _ _) (entry_under _ _ _) h x p = absurd (grind_qf h)
+same_base-is G (entry_of_any _) (entry_under _ _ _) h x p = absurd (grind_qf h)
+same_base-is G (place _) (entry_of _ _) h x p = absurd (grind_qf h)
+same_base-is G (place _) (entry_of_any _) h x p = absurd (grind_qf h)
+same_base-is G (entry_of _ _) (place _) h x p = absurd (grind_qf h)
+same_base-is G (entry_of _ _) (entry_of_any _) h x p = absurd (grind_qf h)
+same_base-is G (entry_of_any _) (place _) h x p = absurd (grind_qf h)
+same_base-is G (entry_of_any _) (entry_of _ _) h x p = absurd (grind_qf h)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (gs : Tags)
+    (Come : Chain Rest → Type 0) (tagged : (y : Exp) → (g : Given) → lookup gs y ≡ some g → Is_given G.outside G.call Come g (eval G y)) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev O : Outside Rest
+  O = G.outside
+  abbrev C : Call
+  C = G.call
+
+  equal-one : (x y : ℕ) → binary 20 x y ≡ 1 → x ≡ y
+  unfolding binary
+  equal-one x y h = go (eqb x y) refl
+    where
+      go : (t : Bool) → eqb x y ≡ t → x ≡ y
+      go true q = (eqb-eq-true_iff x y).0 q
+      go false q = absurd (grind_qf (sym (ap bit q) ∙ h))
+
+  same_word-is : (e x : Exp) → same_word f e x ≡ true → va e ≡ va x
+  same_word-is e x h = go (either_true _ _ h)
+    where
+      told_so : (o : Option ((k : ℕ) × (known f (two f 20 e x) ≡ num k))) → elim o [ none ↦ false | some k ↦ eqb (k.0 % W) 1 ] ≡ true → va e ≡ va x
+      told_so none h = absurd (grind_qf h)
+      told_so (some k) h = equal-one (va e) (va x) (sym (two-is G fair f kn 20 e x) ∙ sym (known-is G f kn (two f 20 e x)) ∙ ap va (k.1) ∙ (eqb-eq-true_iff _ _).0 h)
+      go : (or (is e x) (is (known f e) (known f x)) ≡ true) ⊎ (elim (numbered (known f (two f 20 e x))) [ none ↦ false | some k ↦ eqb (k.0 % W) 1 ] ≡ true) → va e ≡ va x
+      go (inl h) = or-is _ _ (λ h. ap va (is-is e x h)) (λ h. sym (known-is G f kn e) ∙ ap va (is-is (known f e) (known f x) h) ∙ known-is G f kn x) h
+      go (inr h) = told_so (numbered (known f (two f 20 e x))) h
+
+  flat-is : (e : Exp) → va (flat e) ≡ va e
+  unfolding binary
+  flat-is (input (duo (suc zero) (num a) (duo (suc zero) (num b) x))) = ap (fetch 32 C.input) (turn (a % W) (b % W) (va x))
+    where
+      turn : (a b x : ℕ) → ((a + b) % W + x) % W ≡ (a + (b + x) % W) % W
+      turn a b x = omega
+  flat-is _ = refl
+  within_name-is : (i j : ℕ) → (e : Exp) → within_name f i j e ≡ true → va e ≡ named C (within i j)
+  within_name-is i j e h = let u : _ = both_true _ _ h in same_word-is e _ (u.1) ∙ ap (binary 22 (va (num MASK))) (sym (flat-is e) ∙ ap va (is-is (flat e) _ (u.0))) ∙ name-is G (within i j)
+  told_name-is : (n : Name) → (e : Exp) → told_name f n e ≡ true → va e ≡ named C n
+  told_name-is caller e h = same_word-is e _ h
+  told_name-is (number n) e h = same_word-is e _ h
+  told_name-is (word i) e h = same_word-is e _ h
+  told_name-is (address i) e h = go (either_true _ _ h)
+    where
+      go : (same_word f e (term_of (address i)) ≡ true) ⊎ (same_word f e (input (num i)) && fits f 160 (input (num i)) ≡ true) → va e ≡ named C (address i)
+      go (inl h) = same_word-is e _ h ∙ name-is G (address i)
+      go (inr h) = let u : _ = both_true _ _ h in same_word-is e _ (u.0) ∙ sym (mod-eq_of_lt (fits-is G fair f kn 160 (input (num i)) (u.1)))
+
+  told_name-is (within i j) e h = first (either_true _ _ h)
+    where
+      inside : va (input (duo 1 (num j) (input (num i)))) < 2 ^ 160 → va (input (duo 1 (num j) (input (num i)))) ≡ named C (within i j)
+      inside l = sym (mod-eq_of_lt l) ∙ sym (binary-low 160 _) ∙ name-is G (within i j)
+      go : (same_word f e (term_of (within i j)) ≡ true) ⊎ (same_word f e (input (duo 1 (num j) (input (num i)))) && fits f 160 (input (duo 1 (num j) (input (num i)))) ≡ true) → va e ≡ named C (within i j)
+      go (inl h) = same_word-is e _ h ∙ name-is G (within i j)
+      go (inr h) = let u : _ = both_true _ _ h in same_word-is e _ (u.0) ∙ inside (fits-is G fair f kn 160 (input (duo 1 (num j) (input (num i)))) (u.1))
+      first : (within_name f i j e ≡ true) ⊎ (cond (same_word f e (term_of (within i j))) true (same_word f e (input (duo 1 (num j) (input (num i)))) && fits f 160 (input (duo 1 (num j) (input (num i))))) ≡ true) → va e ≡ named C (within i j)
+      first (inl h) = within_name-is i j e h
+      first (inr h) = go (either_true _ _ h)
+
+  settled-is : (e : Exp) → va (settled f gs e) ≡ va e
+  unfolding binary
+  settled-is (recalled (duo (suc zero) (num h) b)) = go (numbered (known f b)) (lookup gs b) refl
+    where
+      at : (k : ℕ) → va b ≡ k % W → fetch 32 (G.answers 0).bytes ((h % W + k % W) % W) ≡ va (recalled (duo 1 (num h) b))
+      at k q = ap (λ t. fetch 32 (G.answers 0).bytes ((h % W + t) % W)) (sym q)
+      go : (o : Option ((k : ℕ) × (known f b ≡ num k))) → (t : Option Given) → lookup gs b ≡ t → va (behind_number (or_number (number_in o) (tag_number t)) h b) ≡ va (recalled (duo 1 (num h) b))
+      go (some k) t l = at (k.0) (sym (known-is G f kn b) ∙ ap va (k.1))
+      go none (some (says (number k))) l = at k (tagged b (says (number k)) l)
+      go none (some (says caller)) l = refl
+      go none (some (says (word _))) l = refl
+      go none (some (says (address _))) l = refl
+      go none (some (says (within _ _))) l = refl
+      go none (some (points_to _)) l = refl
+      go none (some (held_at _ _)) l = refl
+      go none (some anything) l = refl
+      go none none l = refl
+  settled-is (recalled (got k)) = ap (fetch 32 (G.answers 0).bytes) (ap (λ t. t % W) {x = 0 % W + va (got k)} {y = va (got k)} omega ∙ mod-eq_of_lt {n = va (got k)} {m = W} (eval-small G fair (got k)))
+  settled-is _ = refl
+  looked-is : (e : Exp) → (g : Given) → looked f gs e ≡ some g → Is_given O C Come g (va e)
+  looked-is e g h = go (lookup gs e) refl h
+    where
+      go : (o : Option Given) → lookup gs e ≡ o → or_look o (lookup gs (settled f gs e)) ≡ some g → Is_given O C Come g (va e)
+      go (some k) l h = tagged e g (l ∙ h)
+      go none l h = subst (Is_given O C Come g) (settled-is e) (tagged (settled f gs e) g h)
+
+  tag_name-is : (n : Name) → (e : Exp) → tag_name f gs n e ≡ true → va e ≡ named C n
+  tag_name-is n e h = go (looked f gs e) refl h
+    where
+      go : (o : Option Given) → looked f gs e ≡ o → elim o [ some (says m) ↦ same_name m n | _ ↦ false ] ≡ true → va e ≡ named C n
+      go (some (says m)) l h = looked-is e (says m) l ∙ same_name-is G m n h
+      go (some (points_to _)) l h = absurd (grind_qf h)
+      go (some (held_at _ _)) l h = absurd (grind_qf h)
+      go (some anything) l h = absurd (grind_qf h)
+      go none l h = absurd (grind_qf h)
+  plain_name-is : (n : Name) → (e : Exp) → plain_name f gs n e ≡ true → va e ≡ named C n
+  plain_name-is n e h = go (either_true _ _ h)
+    where
+      go : (told_name f n e ≡ true) ⊎ (tag_name f gs n e ≡ true) → va e ≡ named C n
+      go (inl h) = told_name-is n e h
+      go (inr h) = tag_name-is n e h
+
+  small-is : (n : Name) → small n ≡ true → named C n < 2 ^ 160
+  small-is caller h = fair.caller
+  small-is (address i) h = mod-lt (fetch 32 C.input (i % W)) {m = 2 ^ 160} omega
+  small-is (within i j) h = mod-lt (fetch 32 C.input ((j % W + fetch 32 C.input (i % W)) % W)) {m = 2 ^ 160} omega
+  small-is (number n) h = absurd (grind_qf h)
+  small-is (word i) h = absurd (grind_qf h)
+  unmasked-is : (e : Exp) → va (unmasked e) < 2 ^ 160 → va e ≡ va (unmasked e)
+  unmasked-is (duo o a b) l = go (eqb o 22) (is a (num MASK)) refl refl l
+    where
+      go : (t u : Bool) → eqb o 22 ≡ t → is a (num MASK) ≡ u → va (cond (t && u) b (duo o a b)) < 2 ^ 160 → va (duo o a b) ≡ va (cond (t && u) b (duo o a b))
+      go true true p q l = ap (λ o. binary o (va a) (va b)) ((eqb-eq-true_iff o 22).0 p) ∙ ap (λ x. binary 22 (va x) (va b)) (is-is a (num MASK) q) ∙ binary-low 160 (va b) ∙ mod-eq_of_lt l
+      go true false p q l = refl
+      go false u p q l = refl
+  unmasked-is (num _) l = refl
+  unmasked-is _ l = refl
+  is_name-is : (n : Name) → (e : Exp) → is_name f gs n e ≡ true → va e ≡ named C n
+  is_name-is n e h = go (either_true _ _ h)
+    where
+      go : (plain_name f gs n e ≡ true) ⊎ (small n && plain_name f gs n (unmasked e) ≡ true) → va e ≡ named C n
+      go (inl h) = plain_name-is n e h
+      go (inr h) = let u : _ = both_true _ _ h in let v : _ = plain_name-is n (unmasked e) (u.1) in
+        unmasked-is e (subst (λ t. t < 2 ^ 160) (sym v) (small-is n (u.0))) ∙ v
+
+  entry-value : (x m : Exp) → va (hashed (part 32 x (part 32 m empty))) ≡ O.hash 64 (va x * 256 ^ 32 + va m)
+  entry-value x m = ap (λ t. O.hash 64 (t * 256 ^ 32 + va m)) {x = 0 * 256 ^ 32 + va x} {y = va x} omega
+
+  is_base-is : (b : Base) → (e : Exp) → is_base f gs b e ≡ true → Is_base O C b (va e)
+  is_base-is b e h = go (either_true _ _ h)
+    where
+      in_entry : (b : Base) → (x m : Exp) → entered f gs b x m ≡ true → Is_base O C b (O.hash 64 (va x * 256 ^ 32 + va m))
+      in_entry (place n) x m h = absurd (grind_qf h)
+      in_entry (entry_of m' a) x m h = let u : _ = both_true _ _ h in λ i. O.hash 64 (is_name-is a x (u.0) i * 256 ^ 32 + is_name-is m' m (u.1) i)
+      in_entry (entry_of_any m') x m h = let u : _ = both_true _ _ h in (va x, (fits-is G fair f kn 160 x (u.0), ap (λ t. O.hash 64 (va x * 256 ^ 32 + t)) (is_name-is m' m (u.1))))
+      in_entry (entry_under m' a b) x m h = let u : _ = both_true _ _ h in let v : _ = yes-if (entry_in m) (u.1) in let w : _ = both_true _ _ (v.1.1) in
+        λ i. O.hash 64 (is_name-is b x (u.0) i * 256 ^ 32 + (ap va (v.0.1.1) ∙ entry-value (v.0.0) (v.0.1.0) ∙ (λ j. O.hash 64 (is_name-is a (v.0.0) (w.0) j * 256 ^ 32 + is_name-is m' (v.0.1.0) (w.1) j))) i)
+      by_entry : (b : Base) → elim (entry_in e) [ none ↦ false | some x ↦ entered f gs b x.0 (x.1.0) ] ≡ true → Is_base O C b (va e)
+      by_entry b h = let u : _ = yes-if (entry_in e) h in subst (Is_base O C b) (sym (ap va (u.0.1.1) ∙ entry-value (u.0.0) (u.0.1.0))) (in_entry b (u.0.0) (u.0.1.0) (u.1.1))
+      direct : (b : Base) → named_there f gs b e ≡ true → Is_base O C b (va e)
+      direct (place n) h = is_name-is n e h
+      direct (entry_of m a) h = by_entry (entry_of m a) h
+      direct (entry_of_any m) h = by_entry (entry_of_any m) h
+      direct (entry_under m a b) h = by_entry (entry_under m a b) h
+      by_tag : (o : Option Given) → looked f gs e ≡ o → elim o [ some (points_to c) ↦ same_base c b | _ ↦ false ] ≡ true → Is_base O C b (va e)
+      by_tag (some (points_to c)) l h = same_base-is G c b h _ (looked-is e (points_to c) l)
+      by_tag (some (says _)) l h = absurd (grind_qf h)
+      by_tag (some (held_at _ _)) l h = absurd (grind_qf h)
+      by_tag (some anything) l h = absurd (grind_qf h)
+      by_tag none l h = absurd (grind_qf h)
+      go : (named_there f gs b e ≡ true) ⊎ (elim (looked f gs e) [ some (points_to c) ↦ same_base c b | _ ↦ false ] ≡ true) → Is_base O C b (va e)
+      go (inl h) = direct b h
+      go (inr h) = by_tag (looked f gs e) refl h
+
+  is_at-is : (b : Base) → (j : ℕ) → (e : Exp) → is_at f gs b j e ≡ true → (x : ℕ) × (Is_base O C b x × (va e ≡ (j % W + x) % W))
+  unfolding binary
+  is_at-is b j e h = go (either_true _ _ h)
+    where
+      go : (eqb j 0 && is_base f gs b e ≡ true) ⊎ (is e (duo 1 (num j) (right e)) && is_base f gs b (right e) ≡ true) → (x : ℕ) × (Is_base O C b x × (va e ≡ (j % W + x) % W))
+      go (inl h) = let u : _ = both_true _ _ h in
+        (va e, (is_base-is b e (u.1), sym (ap (λ j. (j % W + va e) % W) ((eqb-eq-true_iff j 0).0 (u.0)) ∙ mod-eq_of_lt {n = 0 + va e} {m = W} (omega (eval-small G fair e)) ∙ omega)))
+      go (inr h) = let u : _ = both_true _ _ h in (va (right e), (is_base-is b (right e) (u.1), ap va (is-is e _ (u.0))))
+
+  same_key-is : (a b : Exp) → same_key f a b ≡ true → va a ≡ va b
+  same_key-is a b h = or-is _ _ (or-is _ _ (same_word-is a b) (λ q. sym (same_word-is b a q))) (or-is _ _ (told_same-is f kn a b) (λ q. sym (told_same-is f kn b a q))) h
+    where
+      told_same-is : (fs : Facts) → Known G fs → (a b : Exp) → told_same fs a b ≡ true → va a ≡ va b
+      told_same-is [] k a b h = absurd (grind_qf h)
+      told_same-is (p ∷ fs) k a b h = or-is _ _ (λ q. let u : _ = both_true _ _ q in equal-one (va a) (va b) (sym (ap va (is-is p.0 (duo 20 a b) (u.0))) ∙ k.0 ∙ (eqb-eq-true_iff _ _).0 (u.1))) (told_same-is fs (k.1) a b) h
+  other_key-is : (a b : Exp) → other_key f a b ≡ true → va a ≡ va b → ⊥
+  unfolding binary
+  other_key-is a b h e = or-is _ _ (λ q. one-not (sym (ap bit ((eqb-eq-true_iff _ _).1 e)) ∙ denied-is G fair f kn (duo 20 a b) q))
+    (λ q. let u : _ = yes-if (numbered (known f (two f 20 a b))) q in
+      one-not (sym (ap bit ((eqb-eq-true_iff _ _).1 e)) ∙ sym (two-is G fair f kn 20 a b) ∙ sym (known-is G f kn (two f 20 a b)) ∙ ap va (u.0.1) ∙ (eqb-eq-true_iff _ _).0 (u.1.1))) h
+    where
+      one-not : bit true ≡ 0 → ⊥
+      one-not h = grind_qf h
+  clash-is : (key : Exp) → (ws : List (Exp × Exp)) → clash f key ws ≡ true → ⊥
+  clash-is key [] h = absurd (grind_qf h)
+  clash-is key (p ∷ ws) h = or-is _ _ (λ q. let u : _ = both_true _ _ q in let e : _ = same_key-is key p.0 (u.1) in or-is _ _ (λ q. other_key-is key p.0 q e) (λ q. other_key-is p.0 key q (sym e)) (u.0)) (clash-is key ws) h
+  last-is : (n : ℕ) → (key : Exp) → (ws : List (Exp × Exp)) → (v : Exp) → last_at f n key ws ≡ some v → written G (chain_at G n).storage ws (va key) ≡ va v
+  unfolding write
+  last-is n key [] v h = ap va (some-same h)
+  last-is n key (p ∷ ws) v h = go (last-is n key ws v) (is p.0 key) refl h
+    where
+      old : ℕ
+      old = written G (chain_at G n).storage ws (va key)
+      new : ℕ
+      new = written G (chain_at G n).storage (p ∷ ws) (va key)
+      there : (t : Bool) → eqb (va key) (va p.0) ≡ t → new ≡ cond t (va p.1) old
+      there t q = ap (λ t. cond t (va p.1) old) q
+      so : va key ≡ va p.0 → new ≡ va p.1
+      so q = there true ((eqb-eq-true_iff _ _).1 q)
+      last : (t : Bool) → same_key f key p.0 ≡ t → cond t (some p.1) none ≡ some v → new ≡ va v
+      last true q h = so (same_key-is key p.0 q) ∙ ap va (some-same h)
+      last false q h = absurd (grind_qf h)
+      on : (last_at f n key ws ≡ some v → old ≡ va v) → (t : Bool) → or (other_key f key p.0) (other_key f p.0 key) ≡ t → cond t (last_at f n key ws) (cond (same_key f key p.0) (some p.1) none) ≡ some v → new ≡ va v
+      on rest true q h = there false ((eqb-eq-false_iff _ _).1 (or-is _ _ (other_key-is key p.0) (λ q e. other_key-is p.0 key q (sym e)) q)) ∙ rest h
+      on rest false q h = last _ refl h
+      go : (last_at f n key ws ≡ some v → old ≡ va v) → (t : Bool) → is p.0 key ≡ t →
+        cond t (some p.1) (cond (or (other_key f key p.0) (other_key f p.0 key)) (last_at f n key ws) (cond (same_key f key p.0) (some p.1) none)) ≡ some v → new ≡ va v
+      go rest true q h = so (sym (ap va (is-is p.0 key q))) ∙ ap va (some-same h)
+      go rest false q h = on rest _ refl h
+
+  low_half-is : (e : Exp) → va (low_half f e) ≡ va e % 2 ^ 128
+  low_half-is e = two-is G fair f kn 22 (num LOW) (lower 128 e) ∙ binary-low 128 (va (lower 128 e)) ∙ lower-is G fair 128 e
+  -- The sum has no more than 128 bits, so cutting it changes nothing.
+  cut : (q y : ℕ) → q ≤ LOW → y ≤ LOW - q → (q + y) % W % 2 ^ 128 ≡ y + q
+  cut q y l h = omega (l, h)
+  grown-is : (a q b : Exp) → grown f a q b ≡ true → va a ≡ va b + va q
+  unfolding binary
+  grown-is a q b h =
+    let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+    let c : va (num LOW) ≡ LOW = refl in
+    let l : va q ≤ LOW = more-not _ _ (denied-is G fair f kn (duo 17 q (num LOW)) (v.0)) in
+    let d : va (duo 3 (num LOW) q) ≡ LOW - va q = omega l in
+    let m : va b ≤ LOW - va q = subst (λ t. va b ≤ t) d (more-not _ _ (denied-is G fair f kn (duo 17 b (duo 3 (num LOW) q)) (v.1))) in
+    ap va (is-is a (duo 22 (num LOW) (duo 1 q b)) (u.0)) ∙ binary-low 128 (va (duo 1 q b)) ∙ cut (va q) (va b) l m
+  not_less-is : (a b : Exp) → not_less f a b ≡ true → va b ≤ va a
+  not_less-is a b h = or-is _ _ (λ q. subst (λ t. va b ≤ t) (sym (ap va (is-is a b q))) omega) (λ q. let e : _ = grown-is a (left (right a)) b q in omega e) h
+  not_more-is : (a b : Exp) → not_more f a b ≡ true → va a ≤ va b
+  not_more-is a b h = or-is _ _ (λ q. subst (λ t. t ≤ va b) (sym (ap va (is-is a b q))) omega) (or-is _ _
+    (λ q. let u : _ = both_true _ _ q in let t : _ = takes-is G fair f kn b (right a) (u.1) in let e : va a ≡ va b - va (right a) = ap va (is-is a _ (u.0)) ∙ t.1 in omega e)
+    (λ q. let u : _ = both_true _ _ q in let x : Exp = right (right a) in let t : _ = takes-is G fair f kn b x (u.1) in
+      let e : va a ≡ va (duo 3 b x) % 2 ^ 128 = ap va (is-is a (duo 22 (num LOW) (duo 3 b x)) (u.0)) ∙ binary-low 128 (va (duo 3 b x)) in omega (e, t.1))) h
+
+  is_data-is : (d e : Data) → is_data d e ≡ true → d ≡ e
+  is_data-is d e h = go (same_data d e) h
+    where
+      go : (o : Option (d ≡ e)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → d ≡ e
+      go none h = absurd (grind_qf h)
+      go (some q) h = q
+  all_named-is : (ws : List Given) → (xs : List Exp) → all_named f gs ws xs ≡ true → All_named C ws (evals G xs)
+  all_named-is [] [] h = tt
+  all_named-is (says n ∷ ws) (x ∷ xs) h = let u : _ = both_true _ _ h in (is_name-is n x (u.0), all_named-is ws xs (u.1))
+  all_named-is (points_to _ ∷ ws) (x ∷ xs) h = all_named-is ws xs h
+  all_named-is (held_at _ _ ∷ ws) (x ∷ xs) h = all_named-is ws xs h
+  all_named-is (anything ∷ ws) (x ∷ xs) h = all_named-is ws xs h
+  all_named-is [] (x ∷ xs) h = absurd (grind_qf h)
+  all_named-is (says _ ∷ ws) [] h = absurd (grind_qf h)
+  all_named-is (points_to _ ∷ ws) [] h = absurd (grind_qf h)
+  all_named-is (held_at _ _ ∷ ws) [] h = absurd (grind_qf h)
+  all_named-is (anything ∷ ws) [] h = absurd (grind_qf h)
+
+  -- Words alone, as numbers.
+  words_only-is : (d : Data) → (xs : List Exp) → words_only d ≡ some xs → (width G d ≡ 32 * many (evals G xs)) × ((n : ℕ) → total G d n ≡ laid n (evals G xs))
+  words_only-is empty xs h = subst (λ xs. (0 ≡ 32 * many (evals G xs)) × ((n : ℕ) → n ≡ laid n (evals G xs))) (some-same h) (refl, λ n. refl)
+  words_only-is (part k x d) xs h = go (words_only-is d) (eqb k 32) refl h (words_only d) refl
+    where
+      go : ((ys : List Exp) → words_only d ≡ some ys → (width G d ≡ 32 * many (evals G ys)) × ((n : ℕ) → total G d n ≡ laid n (evals G ys))) → (t : Bool) → eqb k 32 ≡ t → cond t (elim (words_only d) [ none ↦ none | some xs ↦ some (x ∷ xs) ]) none ≡ some xs → (o : Option (List Exp)) → words_only d ≡ o →
+        (width G (part k x d) ≡ 32 * many (evals G xs)) × ((n : ℕ) → total G (part k x d) n ≡ laid n (evals G xs))
+      go rest false e h o l = absurd (grind_qf h)
+      go rest true e h none l = absurd (grind_qf (sym (ap (λ o. elim o [ none ↦ none | some xs ↦ some (x ∷ xs) ]) l) ∙ h))
+      go rest true e h (some ys) l = let r : _ = rest ys l in let k32 : k ≡ 32 = (eqb-eq-true_iff k 32).0 e in
+        subst (λ xs. (width G (part k x d) ≡ 32 * many (evals G xs)) × ((n : ℕ) → total G (part k x d) n ≡ laid n (evals G xs)))
+          (some-same (sym (ap (λ o. elim o [ none ↦ none | some xs ↦ some (x ∷ xs) ]) l) ∙ h))
+          (omega (k32, r.0), λ n. ap (λ k. total G d (n * 256 ^ k + va x)) k32 ∙ (r.1) (n * 256 ^ 32 + va x))
+  words_only-is (slice _ _ _ _) xs h = absurd (grind_qf h)
+  words_only-is (fill _ _) xs h = absurd (grind_qf h)
+
+  small-name : (n : Name) → (x : Exp) → same_word f (term_of n) (duo 22 (num MASK) x) ≡ true → va x % 2 ^ 160 ≡ named C n
+  small-name n x h = sym (binary-low 160 (va x)) ∙ sym (same_word-is (term_of n) (duo 22 (num MASK) x) h) ∙ name-is G n
+  answered_by-is : (n : Name) → (i : ℕ) → (a : Answer Rest) → G.answers i ≡ a → answered_by f gs n i ≡ true → first_word a % 2 ^ 160 ≡ named C n
+  unfolding binary
+  answered_by-is n i a e h = subst (λ a. first_word a % 2 ^ 160 ≡ named C n) e (or-is _ _
+    (λ q. let u : _ = both_true _ _ q in ap (λ t. t % 2 ^ 160) (whole-word _ _ _ (denied-is G fair f kn (duo 17 (num 32) (long i)) (u.0))) ∙ small-name n (reply i 0) (u.1))
+    (λ q. let u : _ = both_true _ _ q in ap (λ t. t % 2 ^ 160) (part-word _ _ _ (affirmed-is G fair f kn (duo 17 (num 32) (long i)) (u.0))) ∙ small-name n (cut_reply i) (u.1)) h)
+    where
+      whole-word : (s x y : ℕ) → binary 17 32 s ≡ 0 → cond (ltb s 32) x y ≡ y
+      whole-word s x y h = ap (λ t. cond t x y) ((ltb-eq-false_iff s 32).1 (more-not 32 s h))
+      part-word : (s x y : ℕ) → binary 17 32 s ≡ 1 → cond (ltb s 32) x y ≡ x
+      part-word s x y h = go (ltb s 32) refl h
+        where
+          go : (t : Bool) → ltb s 32 ≡ t → bit t ≡ 1 → cond t x y ≡ x
+          go true q h = refl
+          go false q h = absurd (grind_qf h)
+  signed-is : (n : Name) → (ws : List Given) → (p : List Step) → signed f gs n ws p ≡ true → Went G p → Signed O C n ws
+  signed-is n ws [] h w = absurd (grind_qf h)
+  signed-is n ws (worked i m xs ∷ p) h w = signed-is n ws p h (w.1)
+  signed-is n ws (staged i m xs t l g zs ∷ p) h w = signed-is n ws p h (w.1)
+  signed-is n ws (test e t ∷ p) h w = signed-is n ws p h (w.1)
+  signed-is n ws (call i q t ∷ p) h w = or-is _ _ here (λ h. signed-is n ws p h (w.1)) h
+    where
+      here : signed_here f gs n ws i q ≡ true → Signed O C n ws
+      here h = let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in let c : _ = both_true _ _ (b.1) in let d : _ = both_true _ _ (c.1) in
+        let m : _ = yes-if (words_only (message q.input)) (d.0) in let l : _ = words_only-is (message q.input) (m.0) (m.1.0) in
+        let e : q.input ≡ signature q.input = is_data-is _ _ (c.0) in
+        (request_of G q, (chain_of G t, (va (domain q.input), (evals G (m.0), ((((eqb-eq-true_iff q.kind 250).0 (a.0), (ap (λ z. va z % 2 ^ 160) (is-is q.target (num 1) (b.0)), ap (width G) e)),
+          ((va (who_of (rest_of q.input)), (va (who_of (rest_of (rest_of q.input))), (va (who_of (rest_of (rest_of (rest_of q.input)))),
+            ap (λ d. total G d 0) e ∙ ap (λ h. laid 0 (h ∷ va (who_of (rest_of q.input)) ∷ va (who_of (rest_of (rest_of q.input))) ∷ va (who_of (rest_of (rest_of (rest_of q.input)))) ∷ []))
+              (ap (λ h. O.hash 66 (laid 0x1901 (va (domain q.input) ∷ h ∷ []))) (λ i. O.hash (l.0 i) ((l.1) 0 i)))))),
+            (all_named-is ws (m.0) (m.1.1), answered_by-is n i _ (w.0) (d.1)))))))))
+
+  mod _ (all : List Step) (gone : Went G all) where
+    goes_so-is : (how : How) → (n : ℕ) → (key v : Exp) → (ws : List (Exp × Exp)) → goes_so f gs all how n key v ws ≡ true → Goes_so O C how (written G (chain_at G n).storage ws (va key)) (va v)
+    goes_so-is anyhow n key v ws h = tt
+    goes_so-is more n key v ws h = let u : _ = yes-if (last_at f n key ws) h in
+        subst (λ t. binary 23 t (va v) ≡ va v) (sym (last-is n key ws (u.0) (u.1.0))) (go (u.0) (either_true _ _ (u.1.1)))
+      where
+        go : (o : Exp) → (is v (duo 23 (left v) o) ≡ true) ⊎ (is v (duo 23 o (right v)) ≡ true) → binary 23 (va o) (va v) ≡ va v
+        go o (inl h) = subst (λ t. binary 23 (va o) t ≡ t) (sym (ap va (is-is v _ h))) (more-second (va (left v)) (va o))
+        go o (inr h) = subst (λ t. binary 23 (va o) t ≡ t) (sym (ap va (is-is v _ h))) (more-first (va o) (va (right v)))
+    goes_so-is rises n key v ws h = let u : _ = yes-if (last_at f n key ws) h in
+      subst (λ t. t % 2 ^ 128 ≤ va v % 2 ^ 128) (sym (last-is n key ws (u.0) (u.1.0))) (omega (not_less-is (low_half f v) (low_half f (u.0)) (u.1.1), low_half-is v, low_half-is (u.0)))
+    goes_so-is falls n key v ws h = let u : _ = yes-if (last_at f n key ws) h in
+      subst (λ t. va v % 2 ^ 128 ≤ t % 2 ^ 128) (sym (last-is n key ws (u.0) (u.1.0))) (omega (not_more-is (low_half f v) (low_half f (u.0)) (u.1.1), low_half-is v, low_half-is (u.0)))
+    goes_so-is (lowered_by m) n key v ws h = let u : _ = yes-if (last_at f n key ws) h in let a : _ = both_true _ _ (u.1.1) in let b : _ = both_true _ _ (a.1) in
+      let t : _ = takes-is G fair f kn (u.0) (right v) (b.1) in
+      omega (last-is n key ws (u.0) (u.1.0), ap va (is-is v _ (a.0)), t.0, t.1, is_name-is m (right v) (b.0))
+    goes_so-is (signed_by m ws') n key v ws h = signed-is m ws' all h gone
+
+    rightful_write-is : (ps : List Writes_at) → (n : ℕ) → (w : Exp × Exp) → (ws : List (Exp × Exp)) → rightful_write f gs all ps n w ws ≡ true →
+      Rightful_write O C ps (va w.0) (written G (chain_at G n).storage ws (va w.0)) (va w.1)
+    rightful_write-is [] n w ws h = absurd (grind_qf h)
+    rightful_write-is (p ∷ ps) n w ws h = go (rightful_write-is ps n w ws) (either_true _ _ h)
+      where
+        go : (rightful_write f gs all ps n w ws ≡ true → Rightful_write O C ps (va w.0) (written G (chain_at G n).storage ws (va w.0)) (va w.1)) →
+          (or (clash f w.0 ws) (is_at f gs p.base p.behind w.0 && goes_so f gs all p.how n w.0 w.1 ws) ≡ true) ⊎ (rightful_write f gs all ps n w ws ≡ true) → Rightful_write O C (p ∷ ps) (va w.0) (written G (chain_at G n).storage ws (va w.0)) (va w.1)
+        go rest (inl h) = or-is _ _ (λ q. absurd (clash-is w.0 ws q)) (λ h. let u : _ = both_true _ _ h in inl (is_at-is p.base p.behind w.0 (u.0), goes_so-is p.how n w.0 w.1 ws (u.1))) h
+        go rest (inr h) = inr (rest h)
+
+  low-twice : (n : ℕ) → n % W % 2 ^ 160 ≡ n % 2 ^ 160
+  low-twice n = omega
+  mod _ (es : List ℕ) (came : (n : ℕ) → listed_in n es ≡ true → Come (chain_at G n)) where
+    is_held-is : (b : Base) → (j : ℕ) → (e : Exp) → is_held f gs es b j e ≡ true → Was_held O C Come b j (va e)
+    is_held-is b j e h = go (either_true _ _ h)
+      where
+        by_tag : (y : Exp) → (o : Option Given) → looked f gs y ≡ o → elim o [ some (held_at c i) ↦ eqb i j && same_base c b | _ ↦ false ] ≡ true → Was_held O C Come b j (va y)
+        by_tag y (some (held_at c i)) l h = let u : _ = both_true _ _ h in let t : _ = looked-is y (held_at c i) l in
+          subst (λ i. Was_held O C Come b i (va y)) ((eqb-eq-true_iff i j).0 (u.0)) (t.0, (t.1.0, (t.1.1.0, (same_base-is G c b (u.1) _ (t.1.1.1.0), t.1.1.1.1))))
+        by_tag y (some (says _)) l h = absurd (grind_qf h)
+        by_tag y (some (points_to _)) l h = absurd (grind_qf h)
+        by_tag y (some anything) l h = absurd (grind_qf h)
+        by_tag y none l h = absurd (grind_qf h)
+        held-small : (x : ℕ) → Was_held O C Come b j x → x < 2 ^ 160
+        held-small x t = subst (λ x. x < 2 ^ 160) (sym (t.1.1.1.1)) (mod-lt _ {m = 2 ^ 160} omega)
+        read : (y : Exp) → read_there f gs es b j y ≡ true → Was_held O C Come b j (va y % 2 ^ 160)
+        read (held n key) h = let u : _ = both_true _ _ h in let a : _ = is_at-is b j key (u.1) in
+          (chain_at G n, (came n (u.0), (a.0, (a.1.0, ap (λ k. (chain_at G n).storage k % 2 ^ 160) (a.1.1)))))
+        read _ h = absurd (grind_qf h)
+        masked : is e (duo 22 (num MASK) (unmasked e)) ≡ true → va e ≡ va (unmasked e) % 2 ^ 160
+        masked h = ap va (is-is e _ h) ∙ binary-low 160 (va (unmasked e))
+        go : (tag_held f gs b j e ≡ true) ⊎ (cond (tag_held f gs b j (unmasked e)) true (is e (duo 22 (num MASK) (unmasked e)) && read_there f gs es b j (unmasked e)) ≡ true) → Was_held O C Come b j (va e)
+        go (inl h) = by_tag e (looked f gs e) refl h
+        go (inr h) = go2 (either_true _ _ h)
+          where
+            go2 : (tag_held f gs b j (unmasked e) ≡ true) ⊎ (is e (duo 22 (num MASK) (unmasked e)) && read_there f gs es b j (unmasked e) ≡ true) → Was_held O C Come b j (va e)
+            go2 (inl h) = let t : _ = by_tag (unmasked e) (looked f gs (unmasked e)) refl h in subst (Was_held O C Come b j) (sym (unmasked-is e (held-small _ t))) t
+            go2 (inr h) = let u : _ = both_true _ _ h in subst (Was_held O C Come b j) (sym (masked (u.0))) (read (unmasked e) (u.1))
+
+    is_given-is : (g : Given) → (x : Exp) → is_given f gs es g x ≡ true → Is_given O C Come g (va x)
+    is_given-is (says n) x h = is_name-is n x h
+    is_given-is (points_to b) x h = is_base-is b x h
+    is_given-is (held_at b j) x h = is_held-is b j x h
+    is_given-is anything x h = tt
+    all_given-is : (hs : List Given) → (xs : List Exp) → all_given f gs es hs xs ≡ true → All_given O C Come hs (evals G xs)
+    all_given-is [] [] h = tt
+    all_given-is (g ∷ hs) (x ∷ xs) h = let u : _ = both_true _ _ h in (is_given-is g x (u.0), all_given-is hs xs (u.1))
+    all_given-is [] (x ∷ xs) h = absurd (grind_qf h)
+    all_given-is (g ∷ hs) [] h = absurd (grind_qf h)
+
+    low_part-is : (e : Exp) → va (low_part e) ≡ va e % 2 ^ 160
+    low_part-is (num n) = mod-eq_of_lt {n = n % 2 ^ 160} {m = W} omega ∙ sym (low-twice n)
+    low_part-is e = go (is e (duo 22 (num MASK) (unmasked e))) refl
+      where
+        twice : (n : ℕ) → n % 2 ^ 160 ≡ n % 2 ^ 160 % 2 ^ 160
+        twice n = omega
+        go : (t : Bool) → is e (duo 22 (num MASK) (unmasked e)) ≡ t → va (cond t e (duo 22 (num MASK) e)) ≡ va e % 2 ^ 160
+        go true q = let u : va e ≡ va (unmasked e) % 2 ^ 160 = ap va (is-is e (duo 22 (num MASK) (unmasked e)) q) ∙ binary-low 160 (va (unmasked e)) in u ∙ twice (va (unmasked e)) ∙ ap (λ t. t % 2 ^ 160) (sym u)
+        go false q = binary-low 160 (va e)
+    asks_as-is : (a : Request_as) → (q : SRequest) → asks_as f gs es a q ≡ true → Asks_as O C Come a (request_of G q)
+    asks_as-is a q h = let u : _ = both_true _ _ h in let v : _ = yes-if (asks a.kind a.function (many a.words) q) (u.1) in
+      (subst (Is_given O C Come a.to) (low_part-is q.target) (is_given-is a.to (low_part q.target) (u.0)),
+        (evals G (v.0), (asks-is G fair a.kind a.function (many a.words) q (v.0) (v.1.0), all_given-is a.words (v.0) (v.1.1))))
+    rightful_request-is : (rs : List Request_as) → (q : SRequest) → rightful_request f gs es rs q ≡ true → Rightful_request O C Come rs (request_of G q)
+    rightful_request-is [] q h = absurd (grind_qf h)
+    rightful_request-is (a ∷ rs) q h = go (rightful_request-is rs q) (either_true _ _ h)
+      where
+        go : (rightful_request f gs es rs q ≡ true → Rightful_request O C Come rs (request_of G q)) → (asks_as f gs es a q ≡ true) ⊎ (rightful_request f gs es rs q ≡ true) → Rightful_request O C Come (a ∷ rs) (request_of G q)
+        go rest (inl h) = inl (asks_as-is a q h)
+        go rest (inr h) = inr (rest h)
+
+
+    unknown-is : (T : List Exp) → (unknown_part f T).1 + sums G ((unknown_part f T).0) ≡ sums G T
+    unknown-is [] = refl
+    unknown-is (x ∷ xs) = go (numbered (known f x)) (unknown-is xs)
+      where
+        go : (o : Option ((k : ℕ) × (known f x ≡ num k))) → (unknown_part f xs).1 + sums G ((unknown_part f xs).0) ≡ sums G xs →
+          (behind o x (unknown_part f xs)).1 + sums G ((behind o x (unknown_part f xs)).0) ≡ va x + sums G xs
+        go none h = omega h
+        go (some k) h = let e : k.0 % W ≡ va x = sym (ap va (k.1)) ∙ known-is G f kn x in omega (e, h)
+    place-same : (T : List Exp) → (b : ℕ) → b + (unknown_part f T).1 + sums G ((unknown_part f T).0) ≡ b + sums G T
+    place-same T b = omega (unknown-is T)
+    numbered_in-is : (m : Writes) → memory G (numbered_in f m) ≡ memory G m
+    numbered_in-is none_yet = refl
+    numbered_in-is (whole r) = refl
+    numbered_in-is (put_at k T b x m) = λ i. store k (numbered_in-is m i) (place-same T b i) (va x)
+    numbered_in-is (spill r a n T b m) = λ i. copy (va n) (numbered_in-is m i) (place-same T b i) (bytes_from G r) (va a)
+
+    leaves_tags-is : (xs : List Exp) → (m : Writes) → (hs : Tags) → leaves_tags f gs es xs m hs ≡ true → Tagged O C Come hs (evals G xs) (memory G m)
+    leaves_tags-is xs m [] h y g e = absurd (grind_qf e)
+    leaves_tags-is xs m ((z, g') ∷ hs) h y g e = let u : _ = both_true _ _ h in go (leaves_tags-is xs m hs (u.1) y g) (is z y) refl e (yes-if (brought f xs m z) (u.0))
+      where
+        go : (lookup hs y ≡ some g → Is_given O C Come g (worth (evals G xs) (memory G m) y)) → (t : Bool) → is z y ≡ t → cond t (some g') (lookup hs y) ≡ some g →
+          (x : Exp) × ((brought f xs m z ≡ some x) × (is_given f gs es g' x ≡ true)) → Is_given O C Come g (worth (evals G xs) (memory G m) y)
+        go rest false q e x = rest e
+        go rest true q e (x, (b, k)) = subst (λ y. Is_given O C Come g (worth (evals G xs) (memory G m) y)) (is-is z y q)
+          (subst (Is_given O C Come g) (sym (ap (λ t. worth (evals G xs) t z) (sym (numbered_in-is m)) ∙ brings-is G fair f kn xs (numbered_in f m) z x b)) (subst (λ g. Is_given O C Come g (va x)) (some-same e) (is_given-is g' x k)))
+
+-- All that a leg writes and asks for keeps to the relation, from its start on.
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (gs : Tags) (R : Rights) (Fine : Chain Rest → Chain Rest → Type 0) (c : Chain Rest) (kept : Kept_by G.outside G.call R Fine c)
+    (tagged : (y : Exp) → (g : Given) → lookup gs y ≡ some g → Is_given G.outside G.call (Fine c) g (eval G y)) (all : List Step) (gone : Went G all) where
+  abbrev after : ℕ → List (Exp × Exp) → Chain Rest
+  after n ws = record (chain_at G n) { storage = written G (chain_at G n).storage ws }
+
+  writes-are : (n : ℕ) → (ws : List (Exp × Exp)) → rightful_writes f gs all R.writes n ws ≡ true → Fine c (chain_at G n) → Fine c (after n ws)
+  writes-are n [] h l = kept.both _ _ _ l (kept.beside _ _ refl refl)
+  writes-are n (w ∷ ws) h l = let u : _ = both_true _ _ h in let before : Fine c (after n ws) = writes-are n ws (u.1) l in
+    kept.both _ _ _ before (kept.wrote (after n ws) before (eval G w.0) (eval G w.1) (rightful_write-is G fair f kn gs (Fine c) tagged all gone R.writes n w ws (u.0)))
+  stretch-is : (s : SChain) → rightful_writes f gs all R.writes s.epoch s.stored ≡ true → Fine c (chain_at G s.epoch) → Fine c (chain_of G s)
+  stretch-is s h l = kept.both _ _ _ (writes-are s.epoch s.stored h l) (kept.beside _ _ refl refl)
+
+  abbrev Came_to : List ℕ → Type 0
+  Came_to es = (n : ℕ) → listed_in n es ≡ true → Fine c (chain_at G n)
+  also : (m : ℕ) → (es : List ℕ) → Fine c (chain_at G m) → Came_to es → Came_to (m ∷ es)
+  also m es l rest n h = go (eqb m n) refl h
+    where
+      go : (t : Bool) → eqb m n ≡ t → cond t true (listed_in n es) ≡ true → Fine c (chain_at G n)
+      go true q h = subst (λ n. Fine c (chain_at G n)) ((eqb-eq-true_iff m n).0 q) l
+      go false q h = rest n h
+
+  rightful-is : (b : ℕ) → Fine c (chain_at G b) → (p : List Step) → (s : SChain) → rightful f gs all R b p s ≡ true → Went G p → Fine c (chain_of G s) × Came_to (epochs b p s)
+  rightful-is b l [] s h w = let u : _ = both_true _ _ h in (stretch-is s (u.1) (subst (λ n. Fine c (chain_at G n)) (sym ((eqb-eq-true_iff s.epoch b).0 (u.0))) l), also b [] l (λ n h. absurd (grind_qf h)))
+  rightful-is b l (worked i n xs ∷ p) s h w = rightful-is b l p s h (w.1)
+  rightful-is b l (staged i n xs t k g zs ∷ p) s h w = absurd (grind_qf h)
+  rightful-is b l (test e t ∷ p) s h w = rightful-is b l p s h (w.1)
+  rightful-is b l (call i q t ∷ p) s h w = go (eqb s.epoch (suc i)) refl h (rightful-is b l p t) (rightful-is b l p s)
+    where
+      Goal : Bool → Type 0
+      Goal y = Fine c (chain_of G s) × Came_to (cond y (suc i ∷ epochs b p t) (epochs b p s))
+      request : Fine c (chain_of G t) → Came_to (epochs b p t) → cond (eqb q.kind 250) true (rightful_request f gs (epochs b p t) R.requests q) ≡ true → Fine (chain_of G t) (G.outside.calls (request_of G q) (chain_of G t)).chain
+      request now came h = on (either_true _ _ h)
+        where
+          on : (eqb q.kind 250 ≡ true) ⊎ (rightful_request f gs (epochs b p t) R.requests q ≡ true) → Fine (chain_of G t) (G.outside.calls (request_of G q) (chain_of G t)).chain
+          on (inl h) = let e : _ = fair.static (request_of G q) (chain_of G t) ((eqb-eq-true_iff _ _).0 h) in
+            kept.beside _ _ (ap (λ (d : Chain Rest). d.storage) (sym e)) (ap (λ (d : Chain Rest). d.rest) (sym e))
+          on (inr h) = kept.asked (chain_of G t) (chain-words G fair t) now (request_of G q) (rightful_request-is G fair f kn gs (Fine c) tagged (epochs b p t) came R.requests q h)
+      go : (y : Bool) → eqb s.epoch (suc i) ≡ y →
+        cond y (rightful_writes f gs all R.writes s.epoch s.stored && (cond (eqb q.kind 250) true (rightful_request f gs (epochs b p t) R.requests q) && rightful f gs all R b p t)) (rightful f gs all R b p s) ≡ true →
+        (rightful f gs all R b p t ≡ true → Went G p → Fine c (chain_of G t) × Came_to (epochs b p t)) → (rightful f gs all R b p s ≡ true → Went G p → Fine c (chain_of G s) × Came_to (epochs b p s)) → Goal y
+      go false e h before rest = rest h (w.1)
+      go true e h before rest = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let r : _ = before (v.1) (w.1) in
+        let there : chain_at G (suc i) ≡ (G.outside.calls (request_of G q) (chain_of G t)).chain = ap (λ a. a.chain) (w.0) in
+        let next : Fine c (chain_at G (suc i)) = subst (Fine c) (sym there) (kept.both _ _ _ (r.0) (request (r.0) (r.1) (v.0))) in
+        (stretch-is s (u.0) (subst (λ n. Fine c (chain_at G n)) (sym ((eqb-eq-true_iff s.epoch (suc i)).0 e)) next), also (suc i) (epochs b p t) next (r.1))
+
+-- What is known of words of the input: which number is at which byte.
+abbrev pub Numbers : Call → List (ℕ × ℕ) → Type 0
+Numbers C [] = Unit
+Numbers C (q ∷ qs) = (fetch 32 C.input (q.0 % W) ≡ q.1 % W) × Numbers C qs
+abbrev pub with_numbers : List (ℕ × ℕ) → Facts → Facts
+with_numbers [] f = f
+with_numbers (q ∷ qs) f = (input (num q.0), q.1) ∷ with_numbers qs f
+numbers-known : {Rest : Type 0} → (G : Scene Rest) → (qs : List (ℕ × ℕ)) → Numbers G.call qs → (f : Facts) → Known G f → Known G (with_numbers qs f)
+numbers-known G [] h f kn = kn
+numbers-known G (q ∷ qs) h f kn = (h.0, numbers-known G qs (h.1) f kn)
+
+-- What is known of the world when the call begins, if anything: which chain this is, as CHAINID says, or that two places that the
+-- call names aren't one, so that these two hashes aren't the same by chance.
+pub data Ground : Type 0 where
+  no_more : Ground
+  on_chain : ℕ → Ground
+  two_places : Base → Base → Ground
+unlike : (x y : ℕ) → (x ≡ y → ⊥) → binary 20 x y ≡ 0
+unfolding binary
+unlike x y n = ap bit ((eqb-eq-false_iff x y).1 n)
+entry-at : {Rest : Type 0} → (G : Scene Rest) → (x m : Exp) → eval G (hashed (part 32 x (part 32 m empty))) ≡ G.outside.hash 64 (eval G x * 256 ^ 32 + eval G m)
+entry-at G x m = ap (λ t. G.outside.hash 64 (t * 256 ^ 32 + eval G m)) {x = 0 * 256 ^ 32 + eval G x} {y = eval G x} omega
+abbrev pub Holds : {Rest : Type 0} → Outside Rest → Call → Chain Rest → Ground → Type 0
+Holds O C c no_more = Unit
+Holds O C c (on_chain k) = O.asks 70 0 0 c.rest ≡ k % W
+Holds O C c (two_places a b) = ((x y : ℕ) → Is_base O C a x → Is_base O C b y → x ≡ y → ⊥)
+abbrev entry_term : Exp → Exp → Exp
+entry_term x m = hashed (part 32 x (part 32 m empty))
+abbrev term_of_base : Base → Option Exp
+term_of_base (place n) = some (term_of n)
+term_of_base (entry_of m a) = some (entry_term (term_of a) (term_of m))
+term_of_base (entry_of_any m) = none
+term_of_base (entry_under m a b) = some (entry_term (term_of b) (entry_term (term_of a) (term_of m)))
+abbrev differ : Option Exp → Option Exp → Facts → Facts
+differ (some a) (some b) f = (duo 20 a b, 0) ∷ (duo 20 b a, 0) ∷ f
+differ _ _ f = f
+abbrev pub with_ground : Ground → Facts → Facts
+with_ground no_more f = f
+with_ground (on_chain k) f = (asked 70 (num 0) 0 0, k) ∷ f
+with_ground (two_places a b) f = differ (term_of_base a) (term_of_base b) f
+
+-- What the rule says of a call that ends, if there is somebody whose calls alone aren't undone.
+abbrev pub By : Option ℕ → Call → Type 0
+By none C = Unit
+By (some n) C = C.caller ≡ n % W
+abbrev Said : Option ℕ → Bool → Call → Type 0
+Said who true C = By who C
+Said who false C = Unit
+abbrev pub Ends : {Rest : Type 0} → Outside Rest → Call → Option ℕ → (Chain Rest → Chain Rest → Type 0) → Chain Rest → Ending Rest → Type 0
+Ends O C who Fine c (gives_back n b d) = By who C × Fine c d
+Ends O C who Fine c (reverts n b) = Unit
+
+proper-at : (i : ℕ) → (ps : List Post) → (gss : List Tags) → all_proper ps gss ≡ true → (q : Post) → nth i ps ≡ some q → tags_proper (len q.stack) (tags_at gss i) ≡ true
+proper-at i [] gss h q e = absurd (grind_qf e)
+proper-at zero (p ∷ ps) gss h q e = subst (λ (q : Post). tags_proper (len q.stack) (tags_at gss 0) ≡ true) (some-same e) ((both_true _ _ h).0)
+proper-at (suc i) (p ∷ ps) gss h q e = go gss (proper-at i ps _ ((both_true _ _ h).1) q e)
+  where
+    go : (gss : List Tags) → tags_proper (len q.stack) (tags_at (elim gss [ [] ↦ [] | ◌∷◌ g gs ↦ gs ]) i) ≡ true → tags_proper (len q.stack) (tags_at gss (suc i)) ≡ true
+    go [] h = h
+    go (g ∷ gs) h = h
+
+tags-known : (n : ℕ) → (gs : Tags) → tags_proper n gs ≡ true → (y : Exp) → (g : Given) → lookup gs y ≡ some g → proper n y ≡ true
+tags-known n [] h y g e = absurd (grind_qf e)
+tags-known n ((z, g') ∷ gs) h y g e = let u : _ = both_true _ _ h in go (tags-known n gs (u.1) y g) (is z y) refl e
+  where
+    go : (lookup gs y ≡ some g → proper n y ≡ true) → (t : Bool) → is z y ≡ t → cond t (some g') (lookup gs y) ≡ some g → proper n y ≡ true
+    go rest true q e = subst (λ y. proper n y ≡ true) (is-is z y q) ((both_true _ _ h).0)
+    go rest false q e = rest e
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) (code : Code) (T : Table) (lifted : Right code T) (closed : Closed code)
+    (ps : List Post) (n : ℕ) (who : Option ℕ) (cs : List Bool) (R : Rights) (gss : List Tags) (legs : legs_right ps T n (by_right who cs R gss) 0 ps ≡ true) (fit : all_proper ps gss ≡ true)
+    (Fine : Chain Rest → Chain Rest → Type 0) (kept : Kept_by O C R Fine c) where
+  abbrev S0 : Facts → Scene Rest
+  S0 f = scene_first O C ord c w code T lifted closed ps n (by_right who cs R gss) legs f
+  abbrev S1 : (i : ℕ) → (q : Post) → nth i ps ≡ some q → (st : List ℕ) → (v : World Rest) → At O C ord c w q st v → Scene Rest
+  S1 i q e st v here = scene_at O C ord c w code T lifted closed ps n (by_right who cs R gss) legs i q e st v here
+
+  abbrev Post_is : ℕ → List ℕ → World Rest → Type 0
+  Post_is i st v = (Fine c v.chain × Tagged O C (Fine c) (tags_at gss i) st v.memory) × Said who (said_at cs i) C
+
+  tags-in : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Tagged O C (Fine c) (tags_at gss i) st v.memory →
+    (y : Exp) → (g : Given) → lookup (tags_at gss i) y ≡ some g → Is_given O C (Fine c) g (eval (S1 i q e st v here) y)
+  tags-in i q e st v here t y g l = subst (Is_given O C (Fine c) g)
+    (begins-is (S1 i q e st v here) (len q.stack) st v.memory
+      (leg-word O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (by_right who cs R gss) legs i q e))
+      (leg-memory O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (by_right who cs R gss) legs i q e))
+      y (tags-known (len q.stack) (tags_at gss i) (proper-at i ps gss fit q e) y g l)) (t y g l)
+  start-of : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → chain_at (S1 i q e st v here) 1 ≡ v.chain
+  start-of i q e st v here = leg-chain O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (by_right who cs R gss) legs i q e)
+
+  -- Every call of this kind that ends keeps to each relation to which all that is listed keeps. Of some words of the input it may be
+  -- known which numbers they are, and which chain it is.
+  pub only-rule : (ns : Calls) → (qs : List (ℕ × ℕ)) → (k : Ground) → (let t : Tree = first_leg ps T n (with_ground k (with_numbers qs (facts_of ns))) in ordered 0 t && judge_all true ((by_right who cs R gss).ends 0) (arrives ps ((by_right who cs R gss).leaves 0)) [] t) ≡ true →
+    Among ns C → Numbers C qs → Holds O C c k → (m : ℕ) → (o : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended o → Ends O C who Fine c o
+  only-rule ns qs k checked to numbers chained =
+    every-run O C ord c w code T lifted closed ps n (by_right who cs R gss) legs Post_is (Ends O C who Fine c)
+      (λ i q e st v here r j s xs y h fair g kn. arrive (S1 i q e st v here) fair kept (tags_at gss i) (tags-in i q e st v here (r.0.1)) j s xs y 1 (said_at cs i) (r.1) h g kn (at_first i q e st v here (r.0.0)))
+      (λ i q e st v here r s x h fair g. leave (S1 i q e st v here) fair kept (tags_at gss i) (tags-in i q e st v here (r.0.1)) s x 1 (said_at cs i) (r.1) h g (at_first i q e st v here (r.0.0)))
+      f0 checked (grounded k chained (numbers-known (S0 f0) qs numbers (facts_of ns) (calls-known (S0 f0) ord.inputs ns to)))
+      (λ j s xs y h fair g kn. arrive (S0 f0) fair kept [] (none_tagged {G = S0 f0}) j s xs y 0 false tt h g kn (kept.beside c c refl refl))
+      (λ s x h fair g. leave (S0 f0) fair kept [] (none_tagged {G = S0 f0}) s x 0 false tt h g (kept.beside c c refl refl))
+    where
+      f0 : Facts
+      f0 = with_ground k (with_numbers qs (facts_of ns))
+      base-value : (b : Base) → (e : Exp) → term_of_base b ≡ some e → Is_base O C b (eval (S0 f0) e)
+      base-value (place n) e h = subst (λ e. Is_base O C (place n) (eval (S0 f0) e)) (some-same h) (name-is (S0 f0) n)
+      base-value (entry_of m a) e h = subst (λ e. Is_base O C (entry_of m a) (eval (S0 f0) e)) (some-same h) (entry-at (S0 f0) (term_of a) (term_of m) ∙ (λ i. O.hash 64 (name-is (S0 f0) a i * 256 ^ 32 + name-is (S0 f0) m i)))
+      base-value (entry_of_any m) e h = absurd (grind_qf h)
+      base-value (entry_under m a b) e h = subst (λ e. Is_base O C (entry_under m a b) (eval (S0 f0) e)) (some-same h)
+        (entry-at (S0 f0) (term_of b) (entry_term (term_of a) (term_of m)) ∙ (λ i. O.hash 64 (name-is (S0 f0) b i * 256 ^ 32 + (entry-at (S0 f0) (term_of a) (term_of m) ∙ (λ j. O.hash 64 (name-is (S0 f0) a j * 256 ^ 32 + name-is (S0 f0) m j))) i)))
+      grounded : (k : Ground) → Holds O C c k → {f : Facts} → Known (S0 f0) f → Known (S0 f0) (with_ground k f)
+      grounded no_more h kn = kn
+      grounded (on_chain k) h kn = (h, kn)
+      grounded (two_places a b) h {f} kn = go (term_of_base a) (term_of_base b) refl refl
+        where
+          go : (x y : Option Exp) → term_of_base a ≡ x → term_of_base b ≡ y → Known (S0 f0) (differ x y f)
+          go none y p q = kn
+          go (some x) none p q = kn
+          go (some x) (some y) p q = let n : (eval (S0 f0) x ≡ eval (S0 f0) y → ⊥) = h _ _ (base-value a x p) (base-value b y q) in (unlike _ _ n, (unlike _ _ (λ e. n (sym e)), kn))
+      Known_in : Scene Rest → Tags → Type 0
+      Known_in G gs = (y : Exp) → (g : Given) → lookup gs y ≡ some g → Is_given G.outside G.call (Fine c) g (eval G y)
+      none_tagged : {G : Scene Rest} → Known_in G []
+      none_tagged y g h = absurd (grind_qf h)
+      at_first : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Fine c v.chain → Fine c (chain_at (S1 i q e st v here) 1)
+      at_first i q e st v here l = subst (Fine c) (sym (start-of i q e st v here)) l
+      called : (G : Scene Rest) → (fair : Fair G) → (gs : Tags) → Known_in G gs → (f : Facts) → Known G f → (said : Bool) → Said who said G.call → called_at said f gs who ≡ true → By who G.call
+      called G fair gs tagged f kn true old h = old
+      called G fair gs tagged f kn false old h = by who h
+        where
+          by : (who : Option ℕ) → called_by f gs who ≡ true → By who G.call
+          by none h = tt
+          by (some n) h = is_name-is G fair f kn gs (Fine c) tagged (number n) (atom 0) h
+      arrive : (G : Scene Rest) → (fair : Fair G) → (kept : Kept_by G.outside G.call R Fine c) → (gs : Tags) → Known_in G gs →
+        (j : ℕ) → (p : List Step) → (xs : List Exp) → (s : Sym) → (b : ℕ) → (said : Bool) → Said who said G.call →
+        cond (said_at cs j) (called_at said s.facts gs who) true && rightful s.facts gs p R b p s.chain && leaves_tags s.facts gs (epochs b p s.chain) xs s.mem (tags_at gss j) ≡ true →
+        Went G p → Known G s.facts → Fine c (chain_at G b) → (Fine c (chain_of G s.chain) × Tagged G.outside G.call (Fine c) (tags_at gss j) (evals G xs) (memory G s.mem)) × Said who (said_at cs j) G.call
+      arrive G fair kept gs tagged j p xs s b said old h g kn l = let v : _ = both_true _ _ h in let u : _ = both_true _ _ (v.0) in
+        let r : _ = rightful-is G fair s.facts kn gs R Fine c kept tagged p g b l p s.chain (u.1) g in
+        ((r.0, leaves_tags-is G fair s.facts kn gs (Fine c) tagged (epochs b p s.chain) (r.1) xs s.mem (tags_at gss j) (v.1)), say (said_at cs j) (u.0))
+        where
+          say : (t : Bool) → cond t (called_at said s.facts gs who) true ≡ true → Said who t G.call
+          say true h = called G fair gs tagged s.facts kn said old h
+          say false h = tt
+      leave : (G : Scene Rest) → (fair : Fair G) → (kept : Kept_by G.outside G.call R Fine c) → (gs : Tags) → Known_in G gs →
+        (p : List Step) → (x : End) → (b : ℕ) → (said : Bool) → Said who said G.call → right_end who said R gs b p x ≡ true → Went G p → Fine c (chain_at G b) → Ends G.outside G.call who Fine c (ending G x)
+      leave G fair kept gs tagged p (gave d y) b said old h g l = let u : _ = both_true _ _ h in (called G fair gs tagged (told [] p) (told-is G fair [] tt p g) said old (u.0),
+        kept.both _ _ _ ((rightful-is G fair (told [] p) (told-is G fair [] tt p g) gs R Fine c kept tagged p g b l p y (u.1) g).0) (kept.beside _ _ refl refl))
+      leave G fair kept gs tagged p (refused d) b said old h g l = tt
+
+-- The same where anybody may call, on whatever chain.
+pub right-rule : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (ord : Ordinary O C) → (c : Chain Rest) → (w : Words c) → (code : Code) → (T : Table) → (lifted : Right code T) → (closed : Closed code) →
+  (ps : List Post) → (n : ℕ) → (R : Rights) → (gss : List Tags) → (legs : legs_right ps T n (by_right none [] R gss) 0 ps ≡ true) → (fit : all_proper ps gss ≡ true) →
+  (Fine : Chain Rest → Chain Rest → Type 0) → (kept : Kept_by O C R Fine c) →
+  (ns : Calls) → (qs : List (ℕ × ℕ)) → (let t : Tree = first_leg ps T n (with_numbers qs (facts_of ns)) in ordered 0 t && judge_all true ((by_right none [] R gss).ends 0) (arrives ps ((by_right none [] R gss).leaves 0)) [] t) ≡ true →
+  Among ns C → Numbers C qs → (m : ℕ) → (o : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended o → Goes O C Fine c o
+right-rule {Rest = Rest} O C ord c w code T lifted closed ps n R gss legs fit Fine kept ns qs checked to numbers m o e =
+  plain o (only-rule O C ord c w code T lifted closed ps n none [] R gss legs fit Fine kept ns qs no_more checked to numbers tt m o e)
+  where
+    plain : (o : Ending Rest) → Ends O C none Fine c o → Goes O C Fine c o
+    plain (gives_back n b d) h = h.1
+    plain (reverts n b) h = tt
+
+-- Of the only one whose calls aren't undone, one may assume that they call: whatever is asked of the relation has to hold for them.
+pub for-caller : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (who : Option ℕ) → (R : Rights) → (c : Chain Rest) → (o : Ending Rest) →
+  ((Fine : Chain Rest → Chain Rest → Type 0) → Kept_by O C R Fine c → Ends O C who Fine c o) → (Fine : Chain Rest → Chain Rest → Type 0) → (By who C → Kept_by O C R Fine c) → Ends O C who Fine c o
+for-caller O C none R c o rule Fine kept = rule Fine (kept tt)
+for-caller {Rest = Rest} O C (some n) R c o rule Fine kept = go (eqb C.caller (n % W)) refl
+  where
+    any : Kept_by O C R (λ _ _. Unit) c
+    any = record { both = λ _ _ _ _ _. tt; beside = λ _ _ _ _. tt; wrote = λ _ _ _ _ _. tt; asked = λ _ _ _ _ _. tt }
+    undone : (C.caller ≡ n % W → ⊥) → (o : Ending Rest) → Ends O C (some n) (λ _ _. Unit) c o → Ends O C (some n) Fine c o
+    undone not (gives_back _ _ d) h = absurd (not (h.0))
+    undone not (reverts _ _) h = tt
+    go : (t : Bool) → eqb C.caller (n % W) ≡ t → Ends O C (some n) Fine c o
+    go true e = rule Fine (kept ((eqb-eq-true_iff _ _).0 e))
+    go false e = undone ((eqb-eq-false_iff _ _).0 e) o (rule (λ _ _. Unit) any)
+-- What it does to the state, without saying who called.
+pub goes : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (who : Option ℕ) → (Fine : Chain Rest → Chain Rest → Type 0) → (c : Chain Rest) → (o : Ending Rest) → Ends O C who Fine c o → Goes O C Fine c o
+goes O C who Fine c (gives_back _ _ d) h = h.1
+goes O C who Fine c (reverts _ _) h = tt

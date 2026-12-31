@@ -1,0 +1,323 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A rule for contracts that keep in one mapping how much of each order is left, packed into one word with whether it is filled.
+-- No call ever gives an order that has begun more than it had left, makes it one that hasn't begun, or changes one that is filled.
+-- It is checked leg by leg, as in `lifter/src/Kept.antt`.
+--
+-- Nobody can prove that no two hashes are the same. So what is proved is this, or the run gives an example of such hashes.
+from latching.Packing use Down, down-on, down-same, filling, packing
+from Prim.Native.Nat use ℕ, bit_and, suc, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use judge_all, ordered, End, Step, Went, call, ending, gave, refused, staged, test, worked
+from lifter.Entries use Either, None, Odd_in, Two, entry, entry_bytes, no_entry_by, no_entry_by-is, odd_in-less, odd_in-not, some-same, yes-if
+from lifter.Facts use chain_of, request_of, written
+from lifter.Kept use Among, Calls, calls-known, facts_of, own_code, start_of
+from lifter.Legs use At, T0, c0, code0, d0, hashed0, q0, w0, Hashed, Hashed_any, Reached, scene_at, scene_first, Checks, Post, every-run-reached, first_leg, hashed_any-of, legs_right, listed, arrives, leg-chain, leg-order, leg_from
+from lifter.Machine use nth, Code, at, ended, run
+from lifter.Places use Facts, both_true, either_true, more-not
+from lifter.Program use Table
+from lifter.Rule use seen, seen-is
+from lifter.Sound use Closed, Right
+from lifter.Sums use is, is-is
+from lifter.Terms use C0, O0, ord0, Data, total, width, asked, atom, code_at, got, hashed, input, kept, long, named, recalled, reply, trio, Exp, Fair, Ordinary, Scene, Words, chain_at, duo, eval, eval-small, held, num, uno
+from lifter.Walk use SChain, Tree
+from lifter.World use Call, Chain, Ending, Outside, W, World, begun, evm, gives_back, reverts, write, Request, binary, bit, unary
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The number of the mapping, the words of storage that the contract has at numbers, and the data whose hashes the proof compares
+-- with the words of orders. These data are terms of the legs of the proof: what they are in a run is what that run hashes.
+pub record Desk : Type 0 where
+  pub orders : ℕ
+  pub others : List ℕ
+  pub hashes : List Data
+
+-- Where the word of an order is.
+abbrev pub word_at : {Rest : Type 0} → Outside Rest → Desk → ℕ → ℕ
+word_at O D a = entry O D.orders a
+
+-- What is asked of the others: that their calls of this contract, such as while they are called, keep to the rule too. That is
+-- what is proved here of each call, but for strange hashes in its own run, which aren't allowed here.
+abbrev pub Keep_down : {Rest : Type 0} → Outside Rest → Desk → ℕ → Type 0
+Keep_down O D a = (r : Request) → own_code r.kind ≡ true → (c : Chain _) → Down (c.storage (word_at O D a)) ((O.calls r c).chain.storage (word_at O D a))
+
+abbrev either : Bool → Bool → Bool
+either a b = cond a true b
+
+-- Whether two keys were found to be the same, or not to be.
+abbrev found : List Step → Exp → Exp → Bool → Bool
+found p a b t = either (is a b && t) (either (seen (duo 20 a b) t p) (seen (duo 20 b a) t p))
+
+-- Whether a key is no order's, unless there are two hashes that are the same.
+abbrev pub beside : List Step → Desk → Exp → Bool
+beside p D k = no_entry_by (λ d. listed d D.hashes) p [] D.orders D.others k
+
+-- What an order's key has after these writes.
+abbrev pub look : List Step → Desk → ℕ → List (Exp × Exp) → Exp → Option Exp
+look p D e [] k = some (held e k)
+look p D e (w ∷ ws) k = cond (found p w.0 k true) (some w.1) (cond (found p w.0 k false) (look p D e ws k) none)
+
+-- Whether the first is at most the second.
+abbrev pub fits : List Step → Exp → Exp → Bool
+fits p m r = seen (duo 17 m r) false p
+
+-- What was left before a fill, by the word that was there: that number, or anything if the word says that there is none.
+abbrev left_by : List Step → Exp → Exp → Bool
+left_by p x r = either (is r (duo 28 (num 8) x)) (seen (duo 28 (num 8) x) false p)
+
+abbrev fill_of : List Step → Exp → Exp → Bool
+fill_of p x (duo o r m) = eqb o 3 && (seen (duo 22 (num 255) x) false p && (fits p m r && left_by p x r))
+fill_of p x _ = false
+
+abbrev inside : Exp → Exp
+inside (uno o r) = r
+inside _ = num 0
+abbrev packs : Exp → Exp → Exp → Bool
+packs a b r = is a (duo 27 (num 8) r) && is b (uno 21 r)
+abbrev half1 : Exp → Exp
+half1 (duo o a b) = a
+half1 _ = num 0
+abbrev half2 : Exp → Exp
+half2 (duo o a b) = b
+half2 _ = num 0
+
+-- Whether what is written is what was there, or that after a fill.
+abbrev pub filled_to : List Step → Exp → Exp → Bool
+filled_to p x v = either (is v x) (is v (duo 23 (half1 v) (half2 v)) && (packs (half1 v) (half2 v) (inside (half2 v)) && fill_of p x (inside (half2 v))))
+
+abbrev pub falls : List Step → Desk → ℕ → List (Exp × Exp) → Bool
+falls p D e [] = true
+falls p D e (w ∷ ws) = falls p D e ws && either (beside p D w.0) (elim (look p D e ws w.0) [ none ↦ false | some x ↦ filled_to p x w.1 ])
+
+-- Whether that is so of all writes, from the start of the leg on. `w` has all steps of the way.
+abbrev pub track : List Step → Desk → ℕ → List Step → SChain → Bool
+track w D b [] s = eqb s.epoch b && falls w D s.epoch s.stored
+track w D b (worked i n xs ∷ p) s = track w D b p s
+track w D b (staged i n xs t l g zs ∷ p) s = false
+track w D b (test e t ∷ p) s = track w D b p s
+track w D b (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (falls w D s.epoch s.stored && (own_code q.kind && track w D b p t)) (track w D b p s)
+
+abbrev pub latches_end : Desk → ℕ → List Step → End → Bool
+latches_end D b p (gave d c) = track p D b p c
+latches_end D b p (refused d) = true
+
+abbrev pub latch_checks : Desk → Checks
+latch_checks D = record { ends = λ i p x. latches_end D (start_of i) p x; leaves = λ i j p xs s. track p D (start_of i) p s.chain }
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (p : List Step) (z : Went G p) (D : Desk) where
+  is-same : (a b : Exp) → is a b ≡ true → eval G a ≡ eval G b
+  is-same a b h = ap (eval G) (is-is a b h)
+
+  bit-of : (t : Bool) → t ≡ true → bit t ≡ 0 → ⊥
+  bit-of true e h = grind_qf h
+  bit-of false e h = grind_qf e
+  bit-one : (t : Bool) → (bit t ≡ 0 → ⊥) → t ≡ true
+  bit-one true h = refl
+  bit-one false h = absurd (h refl)
+
+  found-true : (a b : Exp) → found p a b true ≡ true → eval G a ≡ eval G b
+  unfolding binary
+  found-true a b h = go (either_true _ _ h)
+    where
+      one : (x y : Exp) → seen (duo 20 x y) true p ≡ true → eval G x ≡ eval G y
+      one x y h = (eqb-eq-true_iff _ _).0 (bit-one (eqb (eval G x) (eval G y)) (seen-is G (duo 20 x y) true p h z))
+      two : (seen (duo 20 a b) true p ≡ true) ⊎ (seen (duo 20 b a) true p ≡ true) → eval G a ≡ eval G b
+      two (inl h) = one a b h
+      two (inr h) = sym (one b a h)
+      go : (is a b && true ≡ true) ⊎ (either (seen (duo 20 a b) true p) (seen (duo 20 b a) true p) ≡ true) → eval G a ≡ eval G b
+      go (inl h) = is-same a b ((both_true _ _ h).0)
+      go (inr h) = two (either_true _ _ h)
+
+  found-false : (a b : Exp) → found p a b false ≡ true → eval G a ≡ eval G b → ⊥
+  unfolding binary
+  found-false a b h = go (either_true _ _ h)
+    where
+      one : (x y : Exp) → seen (duo 20 x y) false p ≡ true → eval G x ≡ eval G y → ⊥
+      one x y h q = bit-of (eqb (eval G x) (eval G y)) ((eqb-eq-true_iff _ _).1 q) (seen-is G (duo 20 x y) false p h z)
+      two : (seen (duo 20 a b) false p ≡ true) ⊎ (seen (duo 20 b a) false p ≡ true) → eval G a ≡ eval G b → ⊥
+      two (inl h) q = one a b h q
+      two (inr h) q = one b a h (sym q)
+      go : (is a b && false ≡ true) ⊎ (either (seen (duo 20 a b) false p) (seen (duo 20 b a) false p) ≡ true) → eval G a ≡ eval G b → ⊥
+      go (inl h) = λ _. grind_qf ((both_true (is a b) false h).1)
+      go (inr h) = two (either_true _ _ h)
+
+  abbrev stored_at : ℕ → ℕ → ℕ
+  stored_at e = (chain_at G e).storage
+
+  -- A write at a key, looked at from the key where it is and from elsewhere.
+  at_key : (s : ℕ → ℕ) → (k v i : ℕ) → (b : Bool) → eqb i k ≡ b → write s k v i ≡ cond b v (s i)
+  unfolding write
+  at_key s k v i b e = ap (λ b. cond b v (s i)) e
+
+  look-is : (e : ℕ) → (ws : List (Exp × Exp)) → (k v : Exp) → look p D e ws k ≡ some v → written G (stored_at e) ws (eval G k) ≡ eval G v
+  look-is e [] k v h = ap (eval G) (some-same h)
+  look-is e (w ∷ ws) k v h = one (look-is e ws k v) (found p w.0 k true) refl h
+    where
+      Goal : Type 0
+      Goal = write (written G (stored_at e) ws) (eval G w.0) (eval G w.1) (eval G k) ≡ eval G v
+      two : (look p D e ws k ≡ some v → written G (stored_at e) ws (eval G k) ≡ eval G v) → (t : Bool) → found p w.0 k false ≡ t → cond t (look p D e ws k) none ≡ some v → Goal
+      two rest true f h = at_key _ _ _ _ false ((eqb-eq-false_iff _ _).1 (λ q. found-false w.0 k f (sym q))) ∙ rest h
+      two rest false f h = absurd (grind_qf h)
+      one : (look p D e ws k ≡ some v → written G (stored_at e) ws (eval G k) ≡ eval G v) → (t : Bool) → found p w.0 k true ≡ t → cond t (some w.1) (cond (found p w.0 k false) (look p D e ws k) none) ≡ some v → Goal
+      one rest true f h = at_key _ _ _ _ true ((eqb-eq-true_iff _ _).1 (sym (found-true w.0 k f))) ∙ ap (eval G) (some-same h)
+      one rest false f h = two rest (found p w.0 k false) refl h
+
+  fill_of-is : (x r : Exp) → fill_of p x r ≡ true → Down (eval G x) (packing (eval G r))
+  unfolding binary
+  fill_of-is x (duo o r m) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let w : _ = both_true _ _ (v.1) in
+      subst (λ o. Down (eval G x) (packing (binary o (eval G r) (eval G m)))) (sym ((eqb-eq-true_iff o 3).0 (u.0)))
+        (go (more-not _ _ (seen-is G (duo 17 m r) false p (w.0) z)) (seen-is G (duo 22 (num 255) x) false p (v.0) z) (known (either_true _ _ (w.1))))
+    where
+      less : (a b : ℕ) → a < W → b ≤ a → (a + W - b) % W ≡ a - b
+      less a b l k = omega (l, k)
+      known : (is r (duo 28 (num 8) x) ≡ true) ⊎ (seen (duo 28 (num 8) x) false p ≡ true) → (eval G x / 2 ^ 8 ≡ 0 → ⊥) → eval G r ≡ eval G x / 2 ^ 8
+      known (inl h) f = is-same r (duo 28 (num 8) x) h
+      known (inr h) f = absurd (f (seen-is G (duo 28 (num 8) x) false p h z))
+      go : eval G m ≤ eval G r → bit_and 255 (eval G x) ≡ 0 → ((eval G x / 2 ^ 8 ≡ 0 → ⊥) → eval G r ≡ eval G x / 2 ^ 8) → Down (eval G x) (packing ((eval G r + W - eval G m) % W))
+      go l b k = subst (λ n. Down (eval G x) (packing n)) (sym (less (eval G r) (eval G m) (eval-small G fair r) l)) (filling (eval G x) (eval G r) (eval G m) (eval-small G fair x) b k l)
+  fill_of-is x (num _) h = absurd (grind_qf h)
+  fill_of-is x (atom _) h = absurd (grind_qf h)
+  fill_of-is x (input _) h = absurd (grind_qf h)
+  fill_of-is x (code_at _) h = absurd (grind_qf h)
+  fill_of-is x (recalled _) h = absurd (grind_qf h)
+  fill_of-is x (held _ _) h = absurd (grind_qf h)
+  fill_of-is x (kept _ _) h = absurd (grind_qf h)
+  fill_of-is x (got _) h = absurd (grind_qf h)
+  fill_of-is x (long _) h = absurd (grind_qf h)
+  fill_of-is x (reply _ _) h = absurd (grind_qf h)
+  fill_of-is x (uno _ _) h = absurd (grind_qf h)
+  fill_of-is x (trio _ _ _ _) h = absurd (grind_qf h)
+  fill_of-is x (hashed _) h = absurd (grind_qf h)
+  fill_of-is x (asked _ _ _ _) h = absurd (grind_qf h)
+  fill_of-is x (named _ _) h = absurd (grind_qf h)
+
+  filled_to-is : (x v : Exp) → filled_to p x v ≡ true → Down (eval G x) (eval G v)
+  unfolding binary unary
+  filled_to-is x v h = go (either_true _ _ h)
+    where
+      a : Exp
+      a = half1 v
+      b : Exp
+      b = half2 v
+      r : Exp
+      r = inside b
+      go : (is v x ≡ true) ⊎ (is v (duo 23 a b) && (packs a b r && fill_of p x r) ≡ true) → Down (eval G x) (eval G v)
+      go (inl h) = subst (λ y. Down (eval G x) y) (sym (is-same v x h)) (down-same (eval G x))
+      go (inr h) = let u : _ = both_true _ _ h in let v' : _ = both_true _ _ (u.1) in let w : _ = both_true _ _ (v'.0) in
+        subst (λ y. Down (eval G x) y) (sym (is-same v (duo 23 a b) (u.0) ∙ (λ i. binary 23 (is-same a (duo 27 (num 8) r) (w.0) i) (is-same b (uno 21 r) (w.1) i)))) (fill_of-is x r (v'.1))
+
+  mod _ (a : ℕ) (From : ℕ → ℕ → Type 0) (seen : (d : Data) → listed d D.hashes ≡ true → From (width G d) (total G d 0)) (fa : Either From None 64 (entry_bytes D.orders a)) where
+    abbrev K : ℕ
+    K = word_at G.outside D a
+    abbrev Strange : Type 0
+    Strange = Odd_in G.outside From None D.others
+
+    falls-is : (e : ℕ) → (ws : List (Exp × Exp)) → falls p D e ws ≡ true → Strange ⊎ Down (stored_at e K) (written G (stored_at e) ws K)
+    falls-is e [] h = inr (down-same _)
+    falls-is e (w ∷ ws) h = let u : _ = both_true _ _ h in go (falls-is e ws (u.0)) (eqb K (eval G w.0)) refl (either_true _ _ (u.1))
+      where
+        s : ℕ → ℕ
+        s = written G (stored_at e) ws
+        Goal : Type 0
+        Goal = Strange ⊎ Down (stored_at e K) (write s (eval G w.0) (eval G w.1) K)
+        go : Strange ⊎ Down (stored_at e K) (s K) → (t : Bool) → eqb K (eval G w.0) ≡ t → (beside p D w.0 ≡ true) ⊎ (elim (look p D e ws w.0) [ none ↦ false | some x ↦ filled_to p x w.1 ] ≡ true) → Goal
+        go (inl o) t q h = inl o
+        go (inr d) false q h = inr (subst (λ y. Down (stored_at e K) y) (sym (at_key s _ _ _ false q)) d)
+        go (inr d) true q (inl h) = inl (no_entry_by-is G fair p z [] tt From None (λ d. listed d D.hashes) seen tt D.orders D.others w.0 h a fa ((eqb-eq-true_iff _ _).0 q))
+        go (inr d) true q (inr h) = let u : _ = yes-if (look p D e ws w.0) h in
+          inr (subst (λ y. Down (stored_at e K) y) (sym (at_key s _ _ _ true q))
+            (down-on _ _ _ d (subst (λ y. Down y (eval G w.1)) (sym (ap s ((eqb-eq-true_iff _ _).0 q) ∙ look-is e ws w.0 (u.0) (u.1.0))) (filled_to-is (u.0) w.1 (u.1.1)))))
+
+    join : {x y v : ℕ} → Strange ⊎ Down x y → Strange ⊎ Down y v → Strange ⊎ Down x v
+    join (inl o) _ = inl o
+    join (inr f) (inl o) = inl o
+    join (inr f) (inr g) = inr (down-on _ _ _ f g)
+
+    track-is : Keep_down G.outside D a → (b : ℕ) → (q : List Step) → Went G q → (s : SChain) → track p D b q s ≡ true → Strange ⊎ Down (stored_at b K) ((chain_of G s).storage K)
+    track-is others b [] w s h = let u : _ = both_true _ _ h in
+      subst (λ e. Strange ⊎ Down (stored_at e K) ((chain_of G s).storage K)) ((eqb-eq-true_iff _ _).0 (u.0)) (falls-is s.epoch s.stored (u.1))
+    track-is others b (worked i n xs ∷ q) w s h = track-is others b q (w.1) s h
+    track-is others b (staged i n xs t l g zs ∷ q) w s h = absurd (grind_qf h)
+    track-is others b (test e t ∷ q) w s h = track-is others b q (w.1) s h
+    track-is others b (call i r t ∷ q) w s h = go (eqb s.epoch (suc i)) refl (track-is others b q (w.1) t) (track-is others b q (w.1) s) h
+      where
+        Goal : Type 0
+        Goal = Strange ⊎ Down (stored_at b K) ((chain_of G s).storage K)
+        go : (y : Bool) → eqb s.epoch (suc i) ≡ y → (track p D b q t ≡ true → Strange ⊎ Down (stored_at b K) ((chain_of G t).storage K)) → (track p D b q s ≡ true → Goal) →
+          cond y (falls p D s.epoch s.stored && (own_code r.kind && track p D b q t)) (track p D b q s) ≡ true → Goal
+        go false e f g h = g h
+        go true e f g h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+          join (join (f (v.1)) (inr (subst (λ (c : Chain Rest). Down ((chain_of G t).storage K) (c.storage K)) (sym (ap (λ a. a.chain) (w.0))) (others (request_of G r) (v.0) (chain_of G t)))))
+            (subst (λ e. Strange ⊎ Down (stored_at e K) ((chain_of G s).storage K)) ((eqb-eq-true_iff _ _).0 e) (falls-is s.epoch s.stored (u.0)))
+
+-- What a call leaves of an order, unless two inputs of `From` have hashes that clash or one has a hash that is almost a number of
+-- the contract's own.
+abbrev pub Leaves : {Rest : Type 0} → Outside Rest → Desk → ℕ → (ℕ → ℕ → Type 0) → Chain Rest → Ending Rest → Type 0
+Leaves O D a From c (gives_back n b d) = Odd_in O From None D.others ⊎ Down (c.storage (word_at O D a)) (d.storage (word_at O D a))
+Leaves O D a From c (reverts n b) = Unit
+
+-- The inputs that a call of this code hashes, of which the proof speaks: the listed data in the scenes of the legs of one of
+-- these proofs, where the run comes; and the entry of the order.
+abbrev pub Seen : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → Code → Table → ℕ → Desk → ℕ → List (List Post × Facts) → ℕ → ℕ → Type 0
+Seen O C ord c w code T n D a xs size bytes = ((size ≡ 64) × (bytes ≡ entry_bytes D.orders a)) ⊎ Hashed_any O C ord c w code T n D.hashes xs size bytes
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) (code : Code) (T : Table) (lifted : Right code T) (closed : Closed code)
+    (ps : List Post) (n : ℕ) (D : Desk) (a : ℕ) (legs : legs_right ps T n (latch_checks D) 0 ps ≡ true) (others : Keep_down O D a)
+    (xs : List (List Post × Facts)) (k : ℕ) where
+  abbrev From : ℕ → ℕ → Type 0
+  From = Seen O C ord c w code T n D a xs
+  abbrev S0 : Calls → Scene Rest
+  S0 fs = scene_first O C ord c w code T lifted closed ps n (latch_checks D) legs (facts_of fs)
+  abbrev S1 : (i : ℕ) → (q : Post) → nth i ps ≡ some q → (st : List ℕ) → (v : World Rest) → At O C ord c w q st v → Scene Rest
+  S1 i q e st v here = scene_at O C ord c w code T lifted closed ps n (latch_checks D) legs i q e st v here
+  fa : Either From None 64 (entry_bytes D.orders a)
+  fa = inl (inl (refl, refl))
+
+  -- Each of these calls that ends leaves the order so.
+  pub latch-rule : (fs : Calls) → (let t : Tree = first_leg ps T n (facts_of fs) in ordered 0 t && judge_all true ((latch_checks D).ends 0) (arrives ps ((latch_checks D).leaves 0)) [] t) ≡ true →
+    nth k xs ≡ some (ps, facts_of fs) → Among fs C → (m : ℕ) → (o : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended o → Leaves O D a From c o
+  latch-rule fs right kx to =
+    every-run-reached O C ord c w code T lifted closed ps n (latch_checks D) legs P (Leaves O D a From c)
+      (λ i q e st v here r d j s xs y h fair g kn. on (S1 i q e st v here) fair (later i q e st v here r) s g others 1 y.chain h (sees i q e st v here d))
+      (λ i q e st v here r d s x h fair g. out (S1 i q e st v here) fair (later i q e st v here r) s g others 1 x h (sees i q e st v here d))
+      (facts_of fs) right (calls-known (S0 fs) ord.inputs fs to)
+      (λ j s xs y h fair g kn. on (S0 fs) fair first s g others 0 y.chain h (inr (down-same _)))
+      (λ s x h fair g. out (S0 fs) fair first s g others 0 x h (inr (down-same _)))
+    where
+      In : (G : Scene Rest) → Type 0
+      In G = (d : Data) → listed d D.hashes ≡ true → From (width G d) (total G d 0)
+      mine : (size bytes : ℕ) → Hashed O C ord c w code ps T n (facts_of fs) D.hashes size bytes → From size bytes
+      mine size bytes h = inr (hashed_any-of O C ord c w code T n D.hashes xs k ps (facts_of fs) kx size bytes h)
+      first : In (S0 fs)
+      first d l = mine _ _ (d, (l, inl (refl, refl)))
+      later : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Reached O C ord c w code q.label st v → In (S1 i q e st v here)
+      later i q e st v here r d l = mine _ _ (d, (l, inr (i, (q, (st, (v, (e, (r, (refl, refl)))))))))
+      Fine : Chain Rest → Type 0
+      Fine d = Odd_in O From None D.others ⊎ Down (c.storage (word_at O D a)) (d.storage (word_at O D a))
+      P : ℕ → List ℕ → World Rest → Type 0
+      P i st v = Fine v.chain
+      sees : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Fine v.chain → Fine (chain_at (S1 i q e st v here) 1)
+      sees i q e st v here d = subst (λ (x : Chain Rest). Fine x) (sym (leg-chain O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (latch_checks D) legs i q e))) d
+      on : (G : Scene Rest) → (fair : Fair G) → In G → (p : List Step) → Went G p → Keep_down G.outside D a → (b : ℕ) → (s : SChain) → track p D b p s ≡ true →
+        Odd_in G.outside From None D.others ⊎ Down (c.storage (word_at G.outside D a)) ((chain_at G b).storage (word_at G.outside D a)) → Odd_in G.outside From None D.others ⊎ Down (c.storage (word_at G.outside D a)) ((chain_of G s).storage (word_at G.outside D a))
+      on G fair seen p g others b s h k = join G fair p g D a From seen fa k (track-is G fair p g D a From seen fa others b p g s h)
+      out : (G : Scene Rest) → (fair : Fair G) → In G → (p : List Step) → Went G p → Keep_down G.outside D a → (b : ℕ) → (x : End) → latches_end D b p x ≡ true →
+        Odd_in G.outside From None D.others ⊎ Down (c.storage (word_at G.outside D a)) ((chain_at G b).storage (word_at G.outside D a)) → Leaves G.outside D a From c (ending G x)
+      out G fair seen p g others b (gave m d) h k = on G fair seen p g others b d h k
+      out G fair seen p g others b (refused d) h k = tt
+
+-- That `Seen` isn't always so, nor what the rule says empty. In the world `O0`, of the run of `code0` and a proof with a post at 3,
+-- the inputs of `Seen` are the entry of the order and 32 bytes of 0: no hashes of them clash, and none is almost a number of the
+-- contract's own. What is left is what the rule says of the order's word.
+abbrev pub D0 : Desk
+D0 = record { orders = 8; others = 1 ∷ 3 ∷ 4 ∷ 5 ∷ []; hashes = d0 ∷ [] }
+
+pub seen0 : (a s b : ℕ) → Seen O0 C0 ord0 c0 w0 code0 T0 1 D0 a ((q0 ∷ [], []) ∷ []) s b → Two (entry_bytes 8 a) s b
+seen0 a s b (inl x) = inl x
+seen0 a s b (inr h) = inr (hashed0 s b h)
+
+pub latched0 : (a n m : ℕ) → (d : Chain Unit) → Leaves O0 D0 a (Seen O0 C0 ord0 c0 w0 code0 T0 1 D0 a ((q0 ∷ [], []) ∷ [])) c0 (gives_back n m d) →
+  Down (c0.storage (word_at O0 D0 a)) (d.storage (word_at O0 D0 a))
+latched0 a n m d (inl x) = absurd (odd_in-not (entry_bytes 8 a) (odd_in-less O0 _ _ None None (seen0 a) (λ _ _ z. z) D0.others x))
+latched0 a n m d (inr y) = y

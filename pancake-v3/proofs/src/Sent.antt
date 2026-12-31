@@ -1,0 +1,92 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What the pool says to its tokens: that one is to send so much to an account, or that it is to tell how much the pool
+-- has of it.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌%◌, ◌/◌, ◌^◌, ◌≤◌
+from lifter.Cases use Step, Went
+from lifter.Facts use request_of
+from lifter.Fields use same_bytes, same_bytes-is
+from lifter.Places use Facts, Known, both_true
+from lifter.Rule use seen, seen-is
+from lifter.Sums use is, is-is, or, or-is
+from lifter.Terms use Exp, Fair, Scene, duo, empty, eval, got, long, num, part, reply
+from lifter.Walk use SRequest
+from lifter.World use Answer, Chain, Outside, Request, W, binary, bit, fetch
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-false_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+from package.proofs.Pool use LM_POOL
+
+-- The pool's storage with this in the byte that says whether it is open.
+abbrev pub with_open : ℕ → (ℕ → ℕ) → ℕ → ℕ
+with_open b s x = cond (eqb x 1) (s 1 % 2 ^ 32 + (b * 2 ^ 32 + s 1 / 2 ^ 40 * 2 ^ 40)) (s x)
+-- That these storages are the same but for the slot that says who `lmPool` is. The factory and its owner may change that at
+-- any time, also while a function of the pool runs. It says nothing of money.
+abbrev pub Same : (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Same u v = (x : ℕ) → (x ≡ LM_POOL → ⊥) → u x ≡ v x
+-- That a call tells this token to send so much to this account.
+abbrev pub Sends : Request → ℕ → ℕ → ℕ → Type 0
+Sends r token to a = ((r.kind ≡ 241) × (r.target ≡ token % 2 ^ 160)) × ((r.value ≡ 0) × ((r.size ≡ 68) × (r.input ≡ (0xa9059cbb * W + to) * W + a)))
+-- That the token didn't fail, nor say that it refuses.
+abbrev pub Accepted : {Rest : Type 0} → Answer Rest → Type 0
+Accepted a = (a.result ≡ 0 → ⊥) × ((a.size ≡ 0) ⊎ (fetch 32 a.bytes 0 ≡ 0 → ⊥))
+
+-- From u to v by one such call, sent while this was in the pool's storage. `rest` is all that isn't the pool's.
+abbrev pub Paid : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → (ℕ → ℕ) → Chain Rest → Chain Rest → Type 0
+Paid O token to a then u v = (r : Request) × ((d : Chain _) ×
+  (((d.rest ≡ u.rest) × Same d.storage then) × (Sends r token to a × (Accepted (O.calls r d) × (v ≡ (O.calls r d).chain)))))
+-- Or by none, if there is nothing to pay.
+abbrev pub Pays : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → (ℕ → ℕ) → Chain Rest → Chain Rest → Type 0
+Pays O token to a then u v = ((a ≡ 0) × (v ≡ u)) ⊎ Paid O token to a then u v
+
+-- That a call asks this token how much of it the pool has.
+abbrev pub Asks : Request → ℕ → ℕ → Type 0
+Asks r token self = ((r.kind ≡ 250) × (r.target ≡ token % 2 ^ 160)) × ((r.size ≡ 36) × (r.input ≡ 0x70a08231 * W + self))
+-- That the token said this then, while that was in the pool's storage.
+abbrev pub Has : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → (ℕ → ℕ) → Chain Rest → Type 0
+Has O token self b then u = (r : Request) × ((d : Chain _) ×
+  (((d.rest ≡ u.rest) × Same d.storage then) × (Asks r token self × (((O.calls r d).result ≡ 0 → ⊥) × ((32 ≤ (O.calls r d).size) × (b ≡ fetch 32 (O.calls r d).bytes 0))))))
+
+abbrev pub sends : Facts → SRequest → Exp → Exp → Exp → Bool
+sends f q token to a = (eqb q.kind 241 && is q.target token) && (is q.value (num 0) && same_bytes 20 f q.input (part 4 (num 0xa9059cbb) (part 32 to (part 32 a empty))))
+abbrev pub accepted : List Step → ℕ → Bool
+accepted all i = seen (got i) true all && or (seen (long i) false all) (seen (reply i 0) true all)
+abbrev pub asks : Facts → SRequest → Exp → Exp → Bool
+asks f q token self = (eqb q.kind 250 && is q.target token) && same_bytes 20 f q.input (part 4 (num 0x70a08231) (part 32 self empty))
+abbrev pub answered : List Step → ℕ → Bool
+answered all i = seen (got i) true all && seen (duo 16 (long i) (num 32)) false all
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  pub sends-is : (q : SRequest) → (token to a : Exp) → sends f q token to a ≡ true → Sends (request_of G q) (eval G token) (eval G to) (eval G a)
+  sends-is q token to a h =
+    let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let w : _ = both_true _ _ (u.1) in
+    let d : _ = same_bytes-is G fair f kn 20 q.input (part 4 (num 0xa9059cbb) (part 32 to (part 32 a empty))) (w.1) in
+    (((eqb-eq-true_iff q.kind 241).0 (v.0), ap (λ e. eval G e % 2 ^ 160) (is-is q.target token (v.1))),
+      (ap (eval G) (is-is q.value (num 0) (w.0)), (d.1, d.0 0 ∙ row (eval G to) (eval G a))))
+    where
+      row : (x y : ℕ) → ((0 * 256 ^ 4 + 0xa9059cbb % W) * 256 ^ 32 + x) * 256 ^ 32 + y ≡ (0xa9059cbb * W + x) * W + y
+      row x y = omega
+
+  pub accepted-is : (all : List Step) → Went G all → (i : ℕ) → accepted all i ≡ true → Accepted (G.answers i)
+  accepted-is all whole i h = let u : _ = both_true _ _ h in
+    (seen-is G (got i) true all (u.0) whole,
+      or-is (seen (long i) false all) (seen (reply i 0) true all) (λ q. inl (seen-is G (long i) false all q whole)) (λ q. inr (seen-is G (reply i 0) true all q whole)) (u.1))
+
+  pub asks-is : (q : SRequest) → (token self : Exp) → asks f q token self ≡ true → Asks (request_of G q) (eval G token) (eval G self)
+  asks-is q token self h =
+    let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+    let d : _ = same_bytes-is G fair f kn 20 q.input (part 4 (num 0x70a08231) (part 32 self empty)) (u.1) in
+    (((eqb-eq-true_iff q.kind 250).0 (v.0), ap (λ e. eval G e % 2 ^ 160) (is-is q.target token (v.1))), (d.1, d.0 0 ∙ row (eval G self)))
+    where
+      row : (x : ℕ) → (0 * 256 ^ 4 + 0x70a08231 % W) * 256 ^ 32 + x ≡ 0x70a08231 * W + x
+      row x = omega
+
+  pub answered-is : (all : List Step) → Went G all → (i : ℕ) → answered all i ≡ true → ((G.answers i).result ≡ 0 → ⊥) × (32 ≤ (G.answers i).size)
+  unfolding binary
+  answered-is all whole i h = let u : _ = both_true _ _ h in
+    (seen-is G (got i) true all (u.0) whole, (ltb-eq-false_iff (G.answers i).size 32).0 (no (ltb (G.answers i).size 32) (seen-is G (duo 16 (long i) (num 32)) false all (u.1) whole)))
+    where
+      no : (t : Bool) → bit t ≡ 0 → t ≡ false
+      no true h = absurd (grind_qf h)
+      no false h = grind_qf

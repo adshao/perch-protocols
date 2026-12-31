@@ -1,0 +1,173 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What it means that a contract has the money that it should have, in one currency, while anybody may owe it something.
+--
+-- The contract writes down in transient storage what each address owes it or gets from it in each currency, as a number with a
+-- sign: more than zero if the contract owes that address. In storage it has claims, which are what it owes for longer. So what
+-- it has, less all this, is what belongs to others, such as to those who put it in pools.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from booking.Added use added, moved, unmoved
+from lifter.Entries use Clash_in, Pair_from, entry, entry_bytes, pair-second
+from lifter.Terms use Data
+from lifter.World use Chain, Outside, Request, W, binary, bit, extend, fetch, unary, write
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A word as a number with a sign, moved up by 2^255 so that it isn't below zero.
+abbrev pub worth : ℕ → ℕ
+worth x = (x + 2 ^ 255) % W
+
+-- As many as there are addresses.
+unfoldable pub EVERYBODY : ℕ
+EVERYBODY = 2 ^ 160
+
+-- `currency` is the word of transient storage that says in which currency something is about to be paid, and `noted` the one with
+-- what the contract had of it before. `claims` is the word of storage of the mapping from owners to currencies to claims.
+-- `numbers` are the fixed words of which it is asked that no hash is almost one of them, and `hashes` the data whose hashes the proof
+-- compares with other keys. These data are terms of the legs of the proof: what they are in a run is what that run hashes.
+pub record Desk : Type 0 where
+  pub currency : ℕ
+  pub noted : ℕ
+  pub claims : ℕ
+  pub numbers : List ℕ
+  pub hashes : List Data
+
+-- Where it is written what this address gets in this currency, and which claims it has.
+abbrev pub due_at : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ
+due_at O X a = entry O X a
+abbrev pub claim_at : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → ℕ
+claim_at O m X a = entry O (entry O m a) X
+
+-- The inputs of the hash that the rule speaks of all at once, for the one currency `X` that is asked about, with the claims in mapping
+-- `m`. Of each address below 2^160 there are three, all of 64 bytes: that of what it gets in `X`, which is the address and `X`; that
+-- of what it has of claims, which is the address and `m`; and that of its claims to `X`, which is `X` and the hash of the second one.
+-- Together they are at most 3 * 2^160. None is about another currency.
+abbrev pub Everybody : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → ℕ → Type 0
+Everybody O m X size bytes = (a : ℕ) × ((a < 2 ^ 160) × ((size ≡ 64) × ((bytes ≡ entry_bytes X a) ⊎ ((bytes ≡ entry_bytes m a) ⊎ (bytes ≡ entry_bytes (entry O m a) X)))))
+
+abbrev plain : ℕ → ℕ
+plain x = x
+
+-- What all addresses together get in this currency, each moved up by 2^255, and all claims to it.
+abbrev pub dues : {Rest : Type 0} → Outside Rest → ℕ → (ℕ → ℕ) → ℕ
+dues O X t = added worth (due_at O X) t EVERYBODY
+abbrev pub claimed : {Rest : Type 0} → Outside Rest → ℕ → ℕ → (ℕ → ℕ) → ℕ
+claimed O m X s = added plain (claim_at O m X) s EVERYBODY
+
+-- What the rule is about: a currency, how much of it the contract has, how much of that belongs to the pools and others, however
+-- the rest of the world is told, and a number to hold it against. That may be any, and with 2^160 * 2^255 it takes away by how much
+-- `dues` is moved up.
+pub record View (Rest : Type 0) : Type 0 where
+  pub currency : ℕ
+  pub wealth : Rest → ℕ
+  pub theirs : Rest → ℕ
+  pub level : ℕ
+
+mod _ {Rest : Type 0} (O : Outside Rest) (D : Desk) (V : View Rest) where
+  abbrev pub owing : Chain Rest → ℕ
+  owing c = V.theirs c.rest + (dues O V.currency c.transient + claimed O D.claims V.currency c.storage)
+
+  -- The contract has all that it owes and `more`.
+  abbrev pub Has : Chain Rest → ℕ → Type 0
+  Has c more = owing c + more ≤ V.wealth c.rest + V.level
+
+  -- So it did when it noted how much there was, if it is about to be paid in this currency. Zero stands for ether, which nobody notes.
+  abbrev pub Had : Chain Rest → Type 0
+  Had c = (V.currency ≡ 0 → ⊥) → c.transient D.currency % 2 ^ 160 ≡ V.currency → owing c ≤ c.transient D.noted + V.level
+
+  abbrev pub Funded : Chain Rest → ℕ → Type 0
+  Funded c more = Has c more × Had c
+
+-- Which of these numbers a word is, and whose.
+everybody : {x : ℕ} → x < 2 ^ 160 → x < EVERYBODY
+unfolding EVERYBODY
+everybody h = h
+
+of-everybody : {x : ℕ} → x < EVERYBODY → x < 2 ^ 160
+unfolding EVERYBODY
+of-everybody h = h
+
+low-parts : (a b x y : ℕ) → x < W → y < W → a * 256 ^ 32 + x ≡ b * 256 ^ 32 + y → (x ≡ y) × (a ≡ b)
+low-parts a b x y h k q = (omega (h, k, q), omega (h, k, q))
+
+-- What each address has among them.
+pub every-due : {Rest : Type 0} → (O : Outside Rest) → (m X a : ℕ) → a < 2 ^ 160 → Everybody O m X 64 (entry_bytes X a)
+every-due O m X a l = (a, (l, (refl, inl refl)))
+pub every-owner : {Rest : Type 0} → (O : Outside Rest) → (m X a : ℕ) → a < 2 ^ 160 → Everybody O m X 64 (entry_bytes m a)
+every-owner O m X a l = (a, (l, (refl, inr (inl refl))))
+pub every-claim : {Rest : Type 0} → (O : Outside Rest) → (m X a : ℕ) → a < 2 ^ 160 → Everybody O m X 64 (entry_bytes (entry O m a) X)
+every-claim O m X a l = (a, (l, (refl, inr (inr refl))))
+
+-- `From` holds what the run hashes. Of two inputs that clash one is always of these, and the other of these or of `Everybody`.
+mod _ {Rest : Type 0} (O : Outside Rest) (small : (n x : ℕ) → O.hash n x < W) (From : ℕ → ℕ → Type 0) where
+  -- The hash of these two words, the second one put as `Entries.antt` does.
+  pub entry-apart : (Any : ℕ → ℕ → Type 0) → (m a l b : ℕ) → m < W → l < W → ((m ≡ l) × (a ≡ b) → ⊥) → Pair_from From Any 64 (entry_bytes m a) 64 (entry_bytes l b) → entry O m a ≡ entry O l b → Clash_in O From Any
+  entry-apart Any m a l b s t d f q = record { from = f; clash = record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = 0; other_size = 64; other_bytes = b * 256 ^ 32 + l % W; few = omega;
+    differ = λ _ e. d (let u : _ = low-parts a b (m % W) (l % W) (mod-lt m omega) (mod-lt l omega) e in (sym (mod-eq_of_lt s) ∙ u.0 ∙ mod-eq_of_lt t, u.1));
+    is = mod-eq_of_lt {n = 0 + entry O m a} {m = W} (omega (small 64 (a * 256 ^ 32 + m % W))) ∙ omega ∙ q } }
+
+  -- A write to what someone gets, in the currency `y`. The run hashes where that is.
+  pub due-moved : (m X y a v : ℕ) → X < W → y < W → a < 2 ^ 160 → From 64 (entry_bytes y a) → (t : ℕ → ℕ) → (d e : ℕ) → worth v + d ≡ worth (t (due_at O y a)) + e →
+    Clash_in O From (Everybody O m X) ⊎ (dues O X (write t (due_at O y a) v) + cond (eqb y X) d 0 ≡ dues O X t + cond (eqb y X) e 0)
+  due-moved m X y a v xs ys ls mine t d e q = go (eqb y X) refl
+    where
+      Bad : Type 0
+      Bad = Clash_in O From (Everybody O m X)
+      apart : (b : ℕ) → b < EVERYBODY → ((X ≡ y) × (b ≡ a) → ⊥) → due_at O X b ≡ due_at O y a → Bad
+      apart b l = λ n. entry-apart (Everybody O m X) X b y a xs ys n (pair-second From (Everybody O m X) (inr (every-due O m X b (of-everybody l))) mine)
+      k : ℕ
+      k = due_at O y a
+      go : (b : Bool) → eqb y X ≡ b → Bad ⊎ (dues O X (write t k v) + cond b d 0 ≡ dues O X t + cond b e 0)
+      go true r = let s : y ≡ X = (eqb-eq-true_iff y X).0 r in
+        end (moved worth (due_at O X) Bad t k v EVERYBODY a (everybody ls) (ap (λ y. due_at O y a) s) (λ b l n u. apart b l (λ w. n (w.1)) u))
+        where
+          end : Bad ⊎ (dues O X (write t k v) + worth (t k) ≡ dues O X t + worth v) → Bad ⊎ (dues O X (write t k v) + d ≡ dues O X t + e)
+          end (inl b) = inl b
+          end (inr u) = inr (omega (u, q))
+      go false r = end (unmoved worth (due_at O X) Bad t k v EVERYBODY (λ b l u. apart b l (λ w. (eqb-eq-false_iff y X).0 r (sym (w.0))) u))
+        where
+          end : Bad ⊎ (dues O X (write t k v) ≡ dues O X t) → Bad ⊎ (dues O X (write t k v) + 0 ≡ dues O X t + 0)
+          end (inl b) = inl b
+          end (inr u) = inr (omega u)
+
+  -- The same for someone's claims. The run hashes both where its claims are and where among them those to `y` are.
+  pub claim-moved : (m X y a v : ℕ) → m < W → X < W → y < W → a < 2 ^ 160 → From 64 (entry_bytes m a) → From 64 (entry_bytes (entry O m a) y) → (s : ℕ → ℕ) → (d e : ℕ) → v + d ≡ s (claim_at O m y a) + e →
+    Clash_in O From (Everybody O m X) ⊎ (claimed O m X (write s (claim_at O m y a) v) + cond (eqb y X) d 0 ≡ claimed O m X s + cond (eqb y X) e 0)
+  claim-moved m X y a v ms xs ys ls mine his s d e q = go (eqb y X) refl
+    where
+      All : ℕ → ℕ → Type 0
+      All = Everybody O m X
+      Bad : Type 0
+      Bad = Clash_in O From All
+      k : ℕ
+      k = claim_at O m y a
+      -- Two owners have their claims at the same hash only if two hashes are the same.
+      inner : (b : ℕ) → b < EVERYBODY → (b ≡ a → ⊥) → entry O m b ≡ entry O m a → Bad
+      inner b l n u = entry-apart All m b m a ms ms (λ w. n (w.1)) (pair-second From All (inr (every-owner O m X b (of-everybody l))) mine) u
+      outer : (b : ℕ) → b < EVERYBODY → ((entry O m b ≡ entry O m a) × (X ≡ y) → ⊥) → claim_at O m X b ≡ k → Bad
+      outer b l n u = entry-apart All (entry O m b) X (entry O m a) y (small 64 (b * 256 ^ 32 + m % W)) (small 64 (a * 256 ^ 32 + m % W)) n (pair-second From All (inr (every-claim O m X b (of-everybody l))) his) u
+      other : (b : ℕ) → b < EVERYBODY → (b ≡ a → ⊥) → claim_at O m X b ≡ k → (t : Bool) → eqb (entry O m b) (entry O m a) ≡ t → Bad
+      other b l n u true r = inner b l n ((eqb-eq-true_iff _ _).0 r)
+      other b l n u false r = outer b l (λ w. (eqb-eq-false_iff _ _).0 r (w.0)) u
+      go : (b : Bool) → eqb y X ≡ b → Bad ⊎ (claimed O m X (write s k v) + cond b d 0 ≡ claimed O m X s + cond b e 0)
+      go true r = let u : y ≡ X = (eqb-eq-true_iff y X).0 r in
+        end (moved plain (claim_at O m X) Bad s k v EVERYBODY a (everybody ls) (ap (λ y. claim_at O m y a) u) (λ b l n u. other b l n u (eqb (entry O m b) (entry O m a)) refl))
+        where
+          end : Bad ⊎ (claimed O m X (write s k v) + s k ≡ claimed O m X s + v) → Bad ⊎ (claimed O m X (write s k v) + d ≡ claimed O m X s + e)
+          end (inl b) = inl b
+          end (inr u) = inr (omega (u, q))
+      go false r = end (unmoved plain (claim_at O m X) Bad s k v EVERYBODY (λ b l u. outer b l (λ w. (eqb-eq-false_iff y X).0 r (sym (w.1))) u))
+        where
+          end : Bad ⊎ (claimed O m X (write s k v) ≡ claimed O m X s) → Bad ⊎ (claimed O m X (write s k v) + 0 ≡ claimed O m X s + 0)
+          end (inl b) = inl b
+          end (inr u) = inr (omega u)
+
+-- A write to a word that is none of these leaves the sums as they are.
+mod _ {Rest : Type 0} (O : Outside Rest) where
+  pub dues-same : (X : ℕ) → (t : ℕ → ℕ) → (k v : ℕ) → (Bad : Type 0) → ((a : ℕ) → a < 2 ^ 160 → due_at O X a ≡ k → Bad) → Bad ⊎ (dues O X (write t k v) ≡ dues O X t)
+  dues-same X t k v Bad h = unmoved worth (due_at O X) Bad t k v EVERYBODY (λ a l. h a (of-everybody l))
+  pub claimed-same : (m X : ℕ) → (s : ℕ → ℕ) → (k v : ℕ) → (Bad : Type 0) → ((a : ℕ) → a < 2 ^ 160 → claim_at O m X a ≡ k → Bad) → Bad ⊎ (claimed O m X (write s k v) ≡ claimed O m X s)
+  claimed-same m X s k v Bad h = unmoved plain (claim_at O m X) Bad s k v EVERYBODY (λ a l. h a (of-everybody l))

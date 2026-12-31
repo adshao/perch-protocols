@@ -1,0 +1,138 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- The same of those that don't.
+from package.proofs.Lock use address_at, allowance, balance, Entry, facts_of, Right, under
+from lifter.Terms use atom, num
+from std.List use [], ◌∷◌
+from std.Path use refl
+
+abbrev pub initialize : Entry
+initialize = record { selector = 0x485cc955; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ [] }
+pub initialize-right : Right (facts_of initialize) initialize.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+initialize-right = (refl, refl)
+
+abbrev pub transfer : Entry
+transfer = record { selector = 0xa9059cbb; keys = balance (atom 0) ∷ balance (address_at 4) ∷ []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub transfer-right : Right (facts_of transfer) transfer.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+transfer-right = (refl, refl)
+
+abbrev pub transferFrom : Entry
+transferFrom = record { selector = 0x23b872dd; keys = balance (address_at 4) ∷ balance (address_at 36) ∷ allowance (address_at 4) (atom 0) ∷ []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub transferFrom-right : Right (facts_of transferFrom) transferFrom.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+transferFrom-right = (refl, refl)
+
+abbrev pub approve : Entry
+approve = record { selector = 0x095ea7b3; keys = allowance (atom 0) (address_at 4) ∷ []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub approve-right : Right (facts_of approve) approve.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+approve-right = (refl, refl)
+
+abbrev pub permit : Entry
+permit = record { selector = 0xd505accf; keys = under (address_at 4) (num 4) ∷ allowance (address_at 4) (address_at 36) ∷ []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub permit-right : Right (facts_of permit) permit.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+permit-right = (refl, refl)
+
+abbrev pub DOMAIN_SEPARATOR : Entry
+DOMAIN_SEPARATOR = record { selector = 0x3644e515; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub DOMAIN_SEPARATOR-right : Right (facts_of DOMAIN_SEPARATOR) DOMAIN_SEPARATOR.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+DOMAIN_SEPARATOR-right = (refl, refl)
+
+abbrev pub MINIMUM_LIQUIDITY : Entry
+MINIMUM_LIQUIDITY = record { selector = 0xba9a7a56; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub MINIMUM_LIQUIDITY-right : Right (facts_of MINIMUM_LIQUIDITY) MINIMUM_LIQUIDITY.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+MINIMUM_LIQUIDITY-right = (refl, refl)
+
+abbrev pub PERMIT_TYPEHASH : Entry
+PERMIT_TYPEHASH = record { selector = 0x30adf81f; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub PERMIT_TYPEHASH-right : Right (facts_of PERMIT_TYPEHASH) PERMIT_TYPEHASH.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+PERMIT_TYPEHASH-right = (refl, refl)
+
+abbrev pub allowance_of : Entry
+allowance_of = record { selector = 0xdd62ed3e; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub allowance_of-right : Right (facts_of allowance_of) allowance_of.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+allowance_of-right = (refl, refl)
+
+abbrev pub balanceOf : Entry
+balanceOf = record { selector = 0x70a08231; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub balanceOf-right : Right (facts_of balanceOf) balanceOf.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+balanceOf-right = (refl, refl)
+
+abbrev pub decimals : Entry
+decimals = record { selector = 0x313ce567; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub decimals-right : Right (facts_of decimals) decimals.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+decimals-right = (refl, refl)
+
+abbrev pub factory : Entry
+factory = record { selector = 0xc45a0155; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub factory-right : Right (facts_of factory) factory.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+factory-right = (refl, refl)
+
+abbrev pub getReserves : Entry
+getReserves = record { selector = 0x0902f1ac; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub getReserves-right : Right (facts_of getReserves) getReserves.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+getReserves-right = (refl, refl)
+
+abbrev pub kLast : Entry
+kLast = record { selector = 0x7464fc3d; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub kLast-right : Right (facts_of kLast) kLast.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+kLast-right = (refl, refl)
+
+abbrev pub name : Entry
+name = record { selector = 0x06fdde03; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub name-right : Right (facts_of name) name.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+name-right = (refl, refl)
+
+abbrev pub nonces : Entry
+nonces = record { selector = 0x7ecebe00; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub nonces-right : Right (facts_of nonces) nonces.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+nonces-right = (refl, refl)
+
+abbrev pub price0CumulativeLast : Entry
+price0CumulativeLast = record { selector = 0x5909c0d5; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub price0CumulativeLast-right : Right (facts_of price0CumulativeLast) price0CumulativeLast.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+price0CumulativeLast-right = (refl, refl)
+
+abbrev pub price1CumulativeLast : Entry
+price1CumulativeLast = record { selector = 0x5a3d5493; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub price1CumulativeLast-right : Right (facts_of price1CumulativeLast) price1CumulativeLast.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+price1CumulativeLast-right = (refl, refl)
+
+abbrev pub symbol : Entry
+symbol = record { selector = 0x95d89b41; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub symbol-right : Right (facts_of symbol) symbol.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+symbol-right = (refl, refl)
+
+abbrev pub token0 : Entry
+token0 = record { selector = 0x0dfe1681; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub token0-right : Right (facts_of token0) token0.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+token0-right = (refl, refl)
+
+abbrev pub token1 : Entry
+token1 = record { selector = 0xd21220a7; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub token1-right : Right (facts_of token1) token1.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+token1-right = (refl, refl)
+
+abbrev pub totalSupply : Entry
+totalSupply = record { selector = 0x18160ddd; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 6 ∷ 7 ∷ [] }
+pub totalSupply-right : Right (facts_of totalSupply) totalSupply.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+totalSupply-right = (refl, refl)

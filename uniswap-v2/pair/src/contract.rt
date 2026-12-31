@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A pool of two tokens, after `UniswapV2Pair`.
+//!
+//! A swap may leave the product of the two balances no smaller than it was, not counting 0.3% of what came in.
+
+use crate::abi::{events, reasons, texts};
+use crate::claims;
+use crate::math::{add, div, least, mul, sqrt, sub};
+use crate::{i_balance, i_factory, i_uniswap_v2_callee};
+use evm::abi::silent;
+use evm::{Address, Bytes, Env, Map, Outcome, Slot, U256};
+
+/// In the original's slots.
+pub struct State {
+    pub total_supply: Slot,
+    pub balance_of: Map<Slot>,
+    pub allowance: Map<Map<Slot>>,
+    pub domain: Slot,
+    pub nonces: Map<Slot>,
+    pub factory: Slot,
+    pub token0: Slot,
+    pub token1: Slot,
+    /// From the lowest bit: 112 bits for each reserve, and 32 for when they last changed.
+    pub reserves: Slot,
+    pub price0_cumulative_last: Slot,
+    pub price1_cumulative_last: Slot,
+    /// The product of the reserves after the last time that liquidity changed.
+    pub k_last: Slot,
+    pub unlocked: Slot,
+}
+
+#[derive(Clone, Copy)]
+struct Reserves {
+    first: U256,
+    second: U256,
+    time: u32,
+}
+
+/// The most that a reserve can be.
+fn most() -> U256 {
+    U256::from(0xffff_ffff_ffff_ffff_ffff_ffff_ffff)
+}
+
+fn reserves(state: &State) -> Reserves {
+    let word = state.reserves.get();
+    Reserves { first: word & most(), second: (word >> 112) & most(), time: (word >> 224).low() as u32 }
+}
+
+fn factory_of(state: &State) -> Address {
+    Address::of(state.factory.get())
+}
+
+pub fn create(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    state.unlocked.set(U256::ONE);
+    state.domain.set(claims::domain(env));
+    state.factory.set(env.caller().bits());
+    Ok(Bytes::new(0))
+}
+
+pub fn initialize(env: &mut Env, state: &mut State, first: Address, second: Address) -> Outcome<()> {
+    if env.caller() != factory_of(state) {
+        return Err(reasons::forbidden());
+    }
+    state.token0.set(first.bits());
+    state.token1.set(second.bits());
+    Ok(())
+}
+
+// Shares.
+
+pub fn name(env: &mut Env, state: &State) -> Outcome<Bytes> {
+    Ok(texts::name())
+}
+
+pub fn symbol(env: &mut Env, state: &State) -> Outcome<Bytes> {
+    Ok(texts::symbol())
+}
+
+pub fn decimals(env: &mut Env, state: &State) -> Outcome<u32> {
+    Ok(18)
+}
+
+pub fn total_supply(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.total_supply.get())
+}
+
+pub fn balance_of(env: &mut Env, state: &State, owner: Address) -> Outcome<U256> {
+    Ok(state.balance_of.at(owner.bits()).get())
+}
+
+pub fn allowance(env: &mut Env, state: &State, owner: Address, spender: Address) -> Outcome<U256> {
+    Ok(state.allowance.at(owner.bits()).at(spender.bits()).get())
+}
+
+pub fn approve(env: &mut Env, state: &mut State, spender: Address, value: U256) -> Outcome<bool> {
+    let owner = env.caller();
+    claims::allow(env, state, owner, spender, value);
+    Ok(true)
+}
+
+pub fn transfer(env: &mut Env, state: &mut State, to: Address, value: U256) -> Outcome<bool> {
+    let from = env.caller();
+    claims::send(env, state, from, to, value)?;
+    Ok(true)
+}
+
+pub fn transfer_from(env: &mut Env, state: &mut State, from: Address, to: Address, value: U256) -> Outcome<bool> {
+    claims::spend(env, state, from, value)?;
+    claims::send(env, state, from, to, value)?;
+    Ok(true)
+}
+
+pub fn domain_separator(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.domain.get())
+}
+
+pub fn permit_typehash(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(claims::permit_typehash())
+}
+
+pub fn nonces(env: &mut Env, state: &State, owner: Address) -> Outcome<U256> {
+    Ok(state.nonces.at(owner.bits()).get())
+}
+
+pub fn permit(
+    env: &mut Env,
+    state: &mut State,
+    owner: Address,
+    spender: Address,
+    value: U256,
+    deadline: U256,
+    v: u32,
+    r: U256,
+    s: U256,
+) -> Outcome<()> {
+    claims::permit(env, state, owner, spender, value, deadline, v, r, s)
+}
+
+// What anybody can read of the pool.
+
+/// Shares that nobody can ever burn.
+pub fn minimum_liquidity(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(U256::from(1000))
+}
+
+pub fn factory(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(factory_of(state))
+}
+
+pub fn token0(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(Address::of(state.token0.get()))
+}
+
+pub fn token1(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(Address::of(state.token1.get()))
+}
+
+pub fn get_reserves(env: &mut Env, state: &State) -> Outcome<(u128, u128, u32)> {
+    let kept = reserves(state);
+    Ok((kept.first.low(), kept.second.low(), kept.time))
+}
+
+pub fn price0_cumulative_last(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.price0_cumulative_last.get())
+}
+
+pub fn price1_cumulative_last(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.price1_cumulative_last.get())
+}
+
+pub fn k_last(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.k_last.get())
+}
+
+// The pool.
+
+fn lock(state: &mut State) -> Outcome<()> {
+    if state.unlocked.get() != U256::ONE {
+        return Err(reasons::locked());
+    }
+    state.unlocked.set(U256::ZERO);
+    Ok(())
+}
+
+fn unlock(state: &mut State) {
+    state.unlocked.set(U256::ONE);
+}
+
+fn balances(env: &mut Env, state: &State, first: Address, second: Address) -> Outcome<(U256, U256)> {
+    let this = env.this();
+    let a = i_balance::balance_of(env, state, first, this)?;
+    let b = i_balance::balance_of(env, state, second, this)?;
+    Ok((a, b))
+}
+
+/// Tokens that give nothing back are as good as those that give `true`.
+fn pay(env: &mut Env, state: &mut State, token: Address, to: Address, value: U256) -> Outcome<()> {
+    let mut data = Bytes::new(68);
+    data.set_start(0xa9059cbb);
+    data.set_word(4, to.bits());
+    data.set_word(36, value);
+    if !env.call(state, token, U256::ZERO, &data) {
+        return Err(reasons::transfer_failed());
+    }
+    if env.answered() == 0 {
+        return Ok(());
+    }
+    if env.answered() < 32 {
+        return Err(silent());
+    }
+    if env.answer().word(0) == U256::ZERO { Err(reasons::transfer_failed()) } else { Ok(()) }
+}
+
+/// Keep the new balances. On the first call in a block, add the price until now to the sums that oracles read.
+fn update(env: &mut Env, state: &mut State, first: U256, second: U256, before: Reserves) -> Outcome<()> {
+    if first > most() || second > most() {
+        return Err(reasons::overflow());
+    }
+    let now = (env.time() & U256::from(0xffff_ffff)).low() as u32;
+    // Both wrap around after 2^32 seconds, and so do the sums.
+    let elapsed = now.wrapping_sub(reserves(state).time);
+    if elapsed > 0 && before.first != U256::ZERO && before.second != U256::ZERO {
+        let elapsed = U256::from(elapsed as u128);
+        let price0 = (before.second << 112).over(before.first).wrapping_mul(elapsed);
+        let price1 = (before.first << 112).over(before.second).wrapping_mul(elapsed);
+        state.price0_cumulative_last.set(state.price0_cumulative_last.get().wrapping_add(price0));
+        state.price1_cumulative_last.set(state.price1_cumulative_last.get().wrapping_add(price1));
+    }
+    state.reserves.set((U256::from(now as u128) << 224) | (second << 112) | first);
+    events::sync(env, first.low(), second.low());
+    Ok(())
+}
+
+/// If fees are on, give a sixth of what they brought since the last time to who collects them, as new shares.
+fn mint_fee(env: &mut Env, state: &mut State, before: Reserves) -> Outcome<bool> {
+    let to = i_factory::fee_to(env, state, factory_of(state))?;
+    let last = state.k_last.get();
+    if to.bits() == U256::ZERO {
+        if last != U256::ZERO {
+            state.k_last.set(U256::ZERO);
+        }
+        return Ok(false);
+    }
+    if last != U256::ZERO {
+        let root = sqrt(mul(before.first, before.second)?);
+        let root_last = sqrt(last);
+        if root > root_last {
+            let above = mul(state.total_supply.get(), sub(root, root_last)?)?;
+            let below = add(mul(root, U256::from(5))?, root_last)?;
+            let shares = div(above, below)?;
+            if shares > U256::ZERO {
+                claims::mint(env, state, to, shares)?;
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn keep_product(state: &mut State) -> Outcome<()> {
+    let now = reserves(state);
+    state.k_last.set(mul(now.first, now.second)?);
+    Ok(())
+}
+
+/// New shares for what was sent here before this call.
+pub fn mint(env: &mut Env, state: &mut State, to: Address) -> Outcome<U256> {
+    lock(state)?;
+    let before = reserves(state);
+    let (first, second) = (Address::of(state.token0.get()), Address::of(state.token1.get()));
+    let (balance0, balance1) = balances(env, state, first, second)?;
+    let amount0 = sub(balance0, before.first)?;
+    let amount1 = sub(balance1, before.second)?;
+
+    let fees = mint_fee(env, state, before)?;
+    let supply = state.total_supply.get();
+    let shares = if supply == U256::ZERO {
+        let minimum = U256::from(1000);
+        let shares = sub(sqrt(mul(amount0, amount1)?), minimum)?;
+        claims::mint(env, state, Address::of(U256::ZERO), minimum)?;
+        shares
+    } else {
+        let a = div(mul(amount0, supply)?, before.first)?;
+        let b = div(mul(amount1, supply)?, before.second)?;
+        least(a, b)
+    };
+    if shares == U256::ZERO {
+        return Err(reasons::insufficient_liquidity_minted());
+    }
+    claims::mint(env, state, to, shares)?;
+
+    update(env, state, balance0, balance1, before)?;
+    if fees {
+        keep_product(state)?;
+    }
+    let caller = env.caller();
+    events::mint(env, caller, amount0, amount1);
+    unlock(state);
+    Ok(shares)
+}
+
+/// Pay out the part of both balances that the shares sent here before this call stand for.
+pub fn burn(env: &mut Env, state: &mut State, to: Address) -> Outcome<(U256, U256)> {
+    lock(state)?;
+    let before = reserves(state);
+    let (first, second) = (Address::of(state.token0.get()), Address::of(state.token1.get()));
+    let (balance0, balance1) = balances(env, state, first, second)?;
+    let this = env.this();
+    let shares = state.balance_of.at(this.bits()).get();
+
+    let fees = mint_fee(env, state, before)?;
+    let supply = state.total_supply.get();
+    let amount0 = div(mul(shares, balance0)?, supply)?;
+    let amount1 = div(mul(shares, balance1)?, supply)?;
+    if amount0 == U256::ZERO || amount1 == U256::ZERO {
+        return Err(reasons::insufficient_liquidity_burned());
+    }
+    claims::burn(env, state, this, shares)?;
+    pay(env, state, first, to, amount0)?;
+    pay(env, state, second, to, amount1)?;
+    let (balance0, balance1) = balances(env, state, first, second)?;
+
+    update(env, state, balance0, balance1, before)?;
+    if fees {
+        keep_product(state)?;
+    }
+    let caller = env.caller();
+    events::burn(env, caller, amount0, amount1, to);
+    unlock(state);
+    Ok((amount0, amount1))
+}
+
+/// How much more there is than what was left after the payment.
+fn received(balance: U256, reserve: U256, paid: U256) -> U256 {
+    let left = reserve.wrapping_sub(paid);
+    if balance > left { balance.wrapping_sub(left) } else { U256::ZERO }
+}
+
+/// The balance without the fee, in thousandths.
+fn adjusted(balance: U256, received: U256) -> Outcome<U256> {
+    sub(mul(balance, U256::from(1000))?, mul(received, U256::from(3))?)
+}
+
+/// Pay first, call the receiver if there is data for them, and then see that enough came in.
+pub fn swap(
+    env: &mut Env,
+    state: &mut State,
+    amount0_out: U256,
+    amount1_out: U256,
+    to: Address,
+    data: Bytes,
+) -> Outcome<()> {
+    lock(state)?;
+    if amount0_out == U256::ZERO && amount1_out == U256::ZERO {
+        return Err(reasons::insufficient_output_amount());
+    }
+    let before = reserves(state);
+    if amount0_out >= before.first || amount1_out >= before.second {
+        return Err(reasons::insufficient_liquidity());
+    }
+    let (first, second) = (Address::of(state.token0.get()), Address::of(state.token1.get()));
+    if to == first || to == second {
+        return Err(reasons::invalid_to());
+    }
+    if amount0_out > U256::ZERO {
+        pay(env, state, first, to, amount0_out)?;
+    }
+    if amount1_out > U256::ZERO {
+        pay(env, state, second, to, amount1_out)?;
+    }
+    let caller = env.caller();
+    if data.len() > 0 {
+        i_uniswap_v2_callee::uniswap_v2_call(env, state, to, caller, amount0_out, amount1_out, &data)?;
+    }
+    let (balance0, balance1) = balances(env, state, first, second)?;
+    let amount0_in = received(balance0, before.first, amount0_out);
+    let amount1_in = received(balance1, before.second, amount1_out);
+    if amount0_in == U256::ZERO && amount1_in == U256::ZERO {
+        return Err(reasons::insufficient_input_amount());
+    }
+    let after = mul(adjusted(balance0, amount0_in)?, adjusted(balance1, amount1_in)?)?;
+    if after < mul(mul(before.first, before.second)?, U256::from(1_000_000))? {
+        return Err(reasons::k());
+    }
+
+    update(env, state, balance0, balance1, before)?;
+    events::swap(env, caller, amount0_in, amount1_in, amount0_out, amount1_out, to);
+    unlock(state);
+    Ok(())
+}
+
+/// Pay out whatever is here beyond the reserves.
+pub fn skim(env: &mut Env, state: &mut State, to: Address) -> Outcome<()> {
+    lock(state)?;
+    let (first, second) = (Address::of(state.token0.get()), Address::of(state.token1.get()));
+    let this = env.this();
+    let balance = i_balance::balance_of(env, state, first, this)?;
+    let more = sub(balance, reserves(state).first)?;
+    pay(env, state, first, to, more)?;
+    let balance = i_balance::balance_of(env, state, second, this)?;
+    let more = sub(balance, reserves(state).second)?;
+    pay(env, state, second, to, more)?;
+    unlock(state);
+    Ok(())
+}
+
+/// Make the reserves what the balances are.
+pub fn sync(env: &mut Env, state: &mut State) -> Outcome<()> {
+    lock(state)?;
+    let (first, second) = (Address::of(state.token0.get()), Address::of(state.token1.get()));
+    let (balance0, balance1) = balances(env, state, first, second)?;
+    let before = reserves(state);
+    update(env, state, balance0, balance1, before)?;
+    unlock(state);
+    Ok(())
+}

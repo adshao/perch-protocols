@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The three ways in which shares of AToken go from one user to another, from the bytecode that Solidity makes of the
+-- original. Whoever calls can only send their own, or what they were allowed to send, and then may send that much less
+-- after it; the third way is for the pool, when it sells what a borrower had.
+from Prim.Native.Nat use ℕ
+from lifter.Cases use Step
+from lifter.Places use Facts, Known, both_true
+from lifter.Terms use Exp, Ordinary, Scene, Words, atom, empty, eval, hashed, input, num, part
+from lifter.Walk use SChain
+from lifter.World use Call, Chain, Outside
+from reading use scene
+from std.Bool use Bool, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl
+from package.proofs.Layout use ALLOWED, USERS
+from package.proofs.Moving use Moved, moved, moved-is
+from package.proofs.Orders use Both, Done, Order, Right, Runs, To, called, done, pooled, unpaid
+from package.proofs.Shares use Spent, spent, spent-is
+from package.proofs.Slots use apart, away, calling, under, user_of
+
+-- The word of the caller's own shares, and the one that says how much the caller may send for `from`.
+abbrev pub own : Exp
+own = hashed (part 32 (atom 0) (part 32 (num USERS) empty))
+abbrev pub allowance : Exp
+allowance = hashed (part 32 (atom 0) (part 32 (under ALLOWED (input (num 4))) empty))
+
+-- transfer(recipient, amount)
+abbrev pub sending : Order
+sending = record { who = input (num 4); to = num 0; amount = input (num 36); writes = own ∷ user_of (input (num 4)) ∷ [] }
+-- transferFrom(sender, recipient, amount)
+abbrev pub fetching : Order
+fetching = record { who = input (num 36); to = num 0; amount = input (num 68); writes = user_of (input (num 4)) ∷ user_of (input (num 36)) ∷ allowance ∷ [] }
+-- transferOnLiquidation(from, to, value)
+abbrev pub seizing : Order
+seizing = record { who = input (num 36); to = num 0; amount = input (num 68); writes = user_of (input (num 4)) ∷ user_of (input (num 36)) ∷ [] }
+
+abbrev SEND : ℕ
+SEND = 0xa9059cbb
+abbrev FETCH : ℕ
+FETCH = 0x23b872dd
+abbrev SEIZE : ℕ
+SEIZE = 0xf866c319
+
+-- That none of the words that these use comes close to another, but for the two users, who can be the same.
+abbrev pub sending_apart : Facts
+sending_apart = apart own ++ apart (user_of (input (num 4)))
+abbrev pub fetching_apart : Facts
+fetching_apart = (apart (user_of (input (num 4))) ++ apart (user_of (input (num 36)))) ++ (apart allowance ++ (away (user_of (input (num 4))) allowance ++ away (user_of (input (num 36))) allowance))
+abbrev pub seizing_apart : Facts
+seizing_apart = apart (user_of (input (num 4))) ++ apart (user_of (input (num 36)))
+
+abbrev from_to : Exp → Exp → Exp → Facts → List Step → SChain → Bool
+from_to u v a f p s = moved f u v a p s
+abbrev fetched : Facts → List Step → SChain → Bool
+fetched f p s = spent f allowance fetching.amount s && moved f (user_of (input (num 4))) (user_of (input (num 36))) fetching.amount p s
+
+send-right : Right (calling SEND ++ sending_apart) sending unpaid (from_to own (user_of (input (num 4))) sending.amount)
+unfolding lifter.World.binary lifter.World.unary
+send-right = (refl, refl)
+fetch-right : Right (calling FETCH ++ fetching_apart) fetching unpaid fetched
+unfolding lifter.World.binary lifter.World.unary
+fetch-right = (refl, refl)
+seize-right : Right (calling SEIZE ++ seizing_apart) seizing pooled (from_to (user_of (input (num 4))) (user_of (input (num 36))) seizing.amount)
+unfolding lifter.World.binary lifter.World.unary
+seize-right = (refl, refl)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ok : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  abbrev at : ℕ → Facts → Scene Rest
+  at s f = scene O C ok c w (calling s ++ f)
+
+  pub transfer-holds : let G : Scene Rest = at SEND sending_apart in To SEND C → Known G sending_apart →
+    Runs O C c (Done G sending unpaid (Moved O c.storage (eval G own) (eval G (user_of (input (num 4)))) (eval G sending.amount)))
+  transfer-holds to k = done O C ok c w (calling SEND ++ sending_apart) sending unpaid _ _ send-right (called (at SEND sending_apart) SEND omega sending_apart to k)
+    (λ fair t kn p w s h. moved-is (at SEND sending_apart) fair t kn own (user_of (input (num 4))) sending.amount sending p w s h)
+
+  pub transferFrom-holds : let G : Scene Rest = at FETCH fetching_apart in To FETCH C → Known G fetching_apart →
+    Runs O C c (Done G fetching unpaid (Both (Spent (eval G allowance) (eval G fetching.amount))
+      (Moved O c.storage (eval G (user_of (input (num 4)))) (eval G (user_of (input (num 36)))) (eval G fetching.amount))))
+  transferFrom-holds to k = done O C ok c w (calling FETCH ++ fetching_apart) fetching unpaid _ _ fetch-right (called G FETCH omega fetching_apart to k)
+    (λ fair t kn p w s h. let x : _ = both_true _ _ h in
+      (spent-is G fair t kn allowance fetching.amount s (x.0),
+        moved-is G fair t kn (user_of (input (num 4))) (user_of (input (num 36))) fetching.amount fetching p w s (x.1)))
+    where
+      G : Scene Rest
+      G = at FETCH fetching_apart
+
+  pub transferOnLiquidation-holds : let G : Scene Rest = at SEIZE seizing_apart in To SEIZE C → Known G seizing_apart →
+    Runs O C c (Done G seizing pooled (Moved O c.storage (eval G (user_of (input (num 4)))) (eval G (user_of (input (num 36)))) (eval G seizing.amount)))
+  transferOnLiquidation-holds to k = done O C ok c w (calling SEIZE ++ seizing_apart) seizing pooled _ _ seize-right (called (at SEIZE seizing_apart) SEIZE omega seizing_apart to k)
+    (λ fair t kn p w s h. moved-is (at SEIZE seizing_apart) fair t kn (user_of (input (num 4))) (user_of (input (num 36))) seizing.amount seizing p w s h)

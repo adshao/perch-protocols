@@ -1,0 +1,241 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Changed from morpho/proofs/src/Stretch.antt.
+-- The check of all that one stretch wrote, and that what passes it keeps to the law.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went
+from lifter.Course use None_of, Rule, only, only-is, value-is, value_at
+from lifter.Facts use binary-low, chain_of, two-is, written
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, left, less-not, more-not, none-not, numbered, right
+from lifter.Sums use affirmed, affirmed-is, balanced, balanced-is, is, is-is, or, or-is, takes, takes-is, within, within-is
+from lifter.Terms use Exp, Fair, Scene, chain_at, duo, eval, eval-small, held, num
+from lifter.Walk use SChain, two
+from lifter.World use W, binary, bit
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Checks use high, low, priced, priced-is
+from package.proofs.Market use Distinct, Even_debts, Even_shares, In, Law, Law_but_for_losses, MOST, No_loss, Sound_market, VIRTUAL, borrow_shares, borrowed, fee, low_half, sum, sum-one, sum-same, sum-two, supplied, supply_shares
+
+-- The slots that a call may write: the market's three, the shares of the fee's recipient and of the user,
+-- the word with the user's debt, and others that no market has to do with.
+pub record Slots : Type 0 where
+  pub market : Exp
+  pub taker : Exp
+  pub holder : Exp
+  pub debt : Exp
+  pub others : List Exp
+
+abbrev pub after : ℕ → Exp → Exp
+after n m = duo 1 (num n) m
+
+abbrev pub accounts : Slots → List Exp
+accounts k = k.market ∷ after 1 k.market ∷ after 2 k.market ∷ k.others
+abbrev pub all_slots : Slots → List Exp
+all_slots k = k.taker ∷ k.holder ∷ k.debt ∷ accounts k
+
+abbrev pub Pairs : Type 0
+Pairs = List (Exp × Exp)
+
+-- What to do with the last value under a key, if it is clear.
+abbrev pub with_last : Facts → ℕ → Exp → Pairs → (Exp → Bool) → Bool
+with_last f n k ws go = elim (value_at f n k ws) [ none ↦ false | some v ↦ go v ]
+
+mod _ (f : Facts) (p : List Step) (k : Slots) (n : ℕ) (ws : Pairs) where
+  abbrev old : Exp → Exp
+  old key = held n key
+
+  abbrev pub price_ok : Bool
+  price_ok = with_last f n k.market ws (λ v. priced f p (low f (old k.market)) (high f (old k.market)) (high f (old (after 2 k.market))) 6 (low f v) (high f v))
+
+  abbrev pub fee_ok : Bool
+  fee_ok = with_last f n (after 2 k.market) ws (λ v. or (is (high f v) (num 0)) (or (is (high f v) (high f (old (after 2 k.market)))) (denied f (duo 17 (high f v) (num MOST)))))
+
+  -- Whether no more is lent than there is.
+  abbrev pub lent_ok : Bool
+  lent_ok = with_last f n k.market ws (λ v. with_last f n (after 1 k.market) ws (λ b.
+    or (or (denied f (duo 17 (low f b) (low f v))) (denied f (duo 16 (low f v) (low f b)))) (within f (low f b ∷ low f (old k.market) ∷ []) (low f v ∷ low f (old (after 1 k.market)) ∷ []))))
+
+  abbrev one_changed : Exp → Exp → Bool
+  one_changed t x = only (x ∷ k.debt ∷ accounts k) ws && with_last f n x ws (λ v. balanced f (high f t ∷ old x ∷ []) (high f (old k.market) ∷ v ∷ []))
+  abbrev two_changed : Exp → Bool
+  two_changed t = only (all_slots k) ws && with_last f n k.taker ws (λ u. with_last f n k.holder ws (λ v.
+    or (denied f (duo 20 k.taker k.holder)) (denied f (duo 20 k.holder k.taker)) && balanced f (high f t ∷ old k.taker ∷ old k.holder ∷ []) (high f (old k.market) ∷ u ∷ v ∷ [])))
+
+  -- The fee goes to the user, so that both slots are one.
+  abbrev same_changed : Exp → Bool
+  same_changed t = only (all_slots k) ws && with_last f n k.holder ws (λ v.
+    or (affirmed f (duo 20 k.taker k.holder)) (affirmed f (duo 20 k.holder k.taker)) &&
+      or (balanced f (high f t ∷ old k.holder ∷ []) (high f (old k.market) ∷ v ∷ [])) (balanced f (high f t ∷ old k.taker ∷ []) (high f (old k.market) ∷ v ∷ [])))
+
+  abbrev pub shares_ok : Bool
+  shares_ok = with_last f n k.market ws (λ t. or (one_changed t k.holder) (or (one_changed t k.taker) (or (two_changed t) (same_changed t))))
+
+  abbrev pub debts_ok : Bool
+  debts_ok = only (all_slots k) ws && with_last f n (after 1 k.market) ws (λ t. with_last f n k.debt ws (λ v.
+    balanced f (high f t ∷ low f (old k.debt) ∷ []) (high f (old (after 1 k.market)) ∷ low f v ∷ [])))
+
+-- All but what a share is worth.
+abbrev pub keeps_rest : Facts → Slots → List Step → SChain → Bool
+keeps_rest f k p s = let n : ℕ = s.epoch in let ws : Pairs = s.stored in
+  (fee_ok f p k n ws && lent_ok f p k n ws) && (shares_ok f p k n ws && debts_ok f p k n ws)
+
+abbrev pub keeps_law : Facts → Slots → List Step → SChain → Bool
+keeps_law f k p s = let n : ℕ = s.epoch in let ws : Pairs = s.stored in
+  ((price_ok f p k n ws && fee_ok f p k n ws) && lent_ok f p k n ws) && (shares_ok f p k n ws && debts_ok f p k n ws)
+
+-- That these are the slots of all who hold shares of this market, and of all who owe it: they differ from
+-- each other, from the market's own and from the others, and those that the call uses are among them.
+abbrev pub Holders : {Rest : Type 0} → Scene Rest → Slots → List ℕ → List ℕ → Type 0
+Holders G k ks ds = (Distinct ks × (In (eval G k.taker) ks × In (eval G k.holder) ks)) × ((Distinct ds × In (eval G k.debt) ds)
+  × (((x : ℕ) → In x ks → None_of G x (k.debt ∷ accounts k)) × ((x : ℕ) → In x ds → None_of G x (k.taker ∷ k.holder ∷ accounts k))))
+
+abbrev pub Leaves : {Rest : Type 0} → List Exp → Scene Rest → Rule
+Leaves keys G s t = (x : ℕ) → None_of G x keys → t x ≡ s x
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  pub low-is : (e : Exp) → eval G (low f e) ≡ eval G e % 2 ^ 128
+  low-is e = two-is G fair f kn 22 (num (2 ^ 128 - 1)) e ∙ ap (λ t. binary 22 t (eval G e)) (mod-eq_of_lt {n = 2 ^ 128 - 1} {m = W} omega) ∙ binary-low 128 (eval G e)
+  pub high-is : (e : Exp) → eval G (high f e) ≡ eval G e / 2 ^ 128
+  unfolding binary
+  high-is e = two-is G fair f kn 28 (num 128) e
+
+  pub with_last-is : (n : ℕ) → (ws : Pairs) → {P : Type 0} → (key : Exp) → (go : Exp → Bool) → with_last f n key ws go ≡ true →
+    ((v : Exp) → written G (chain_at G n).storage ws (eval G key) ≡ eval G v → go v ≡ true → P) → P
+  with_last-is n ws {P = P} key go q r = found (value_at f n key ws) refl q
+    where
+      found : (o : Option Exp) → value_at f n key ws ≡ o → elim o [ none ↦ false | some v ↦ go v ] ≡ true → P
+      found none e q = absurd (grind_qf q)
+      found (some v) e q = r v (value-is G fair f kn n key ws v e) q
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (p : List Step) (w : Went G p) (k : Slots) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  mod _ (n : ℕ) (ws : Pairs) where
+    abbrev g : ℕ → ℕ
+    g = (chain_at G n).storage
+    abbrev h : ℕ → ℕ
+    h = written G g ws
+
+    abbrev m : ℕ
+    m = va k.market
+
+    price-is : fee m g ≤ MOST → price_ok f p k n ws ≡ true → No_loss m g h
+    unfolding binary
+    price-is l q = with_last-is G fair f kn n ws k.market _ q (λ v e r.
+      let a : va (low f (old f p k n ws k.market)) ≡ supplied m g = low-is G fair f kn (held n k.market) in
+      let b : va (high f (old f p k n ws k.market)) ≡ supply_shares m g = high-is G fair f kn (held n k.market) in
+      let c : va (low f v) ≡ supplied m h = low-is G fair f kn v ∙ ap (λ t. t % 2 ^ 128) (sym e) in
+      let d : va (high f v) ≡ supply_shares m h = high-is G fair f kn v ∙ ap (λ t. t / 2 ^ 128) (sym e) in
+      let o : va (high f (held n (after 2 k.market))) ≤ MOST = subst (λ t. t ≤ MOST) (sym (high-is G fair f kn (held n (after 2 k.market)))) l in
+      let x : _ = priced-is G fair f kn p w (low f (held n k.market)) (high f (held n k.market)) (high f (held n (after 2 k.market))) o 6 (low f v) (high f v) r in
+      subst (λ t. (1 + t) * (VIRTUAL + supply_shares m h) ≤ (1 + supplied m h) * (VIRTUAL + supply_shares m g)) a
+        (subst (λ t. (1 + va (low f (held n k.market))) * (VIRTUAL + supply_shares m h) ≤ (1 + supplied m h) * (VIRTUAL + t)) b
+          (subst (λ t. (1 + va (low f (held n k.market))) * (VIRTUAL + supply_shares m h) ≤ (1 + t) * (VIRTUAL + va (high f (held n k.market)))) c
+            (subst (λ t. (1 + va (low f (held n k.market))) * (VIRTUAL + t) ≤ (1 + va (low f v)) * (VIRTUAL + va (high f (held n k.market)))) d x))))
+
+    pub fee-is : fee m g ≤ MOST → fee_ok f p k n ws ≡ true → fee m h ≤ MOST
+    unfolding binary
+    fee-is l q = with_last-is G fair f kn n ws (after 2 k.market) _ q (λ v e r. let d : va (high f v) ≡ fee m h = high-is G fair f kn v ∙ ap (λ t. t / 2 ^ 128) (sym e) in
+      subst (λ t. t ≤ MOST) d (or-is (is (high f v) (num 0)) (or (is (high f v) (high f (held n (after 2 k.market)))) (denied f (duo 17 (high f v) (num MOST))))
+        (λ s. subst (λ t. t ≤ MOST) (sym (ap va (is-is (high f v) (num 0) s))) omega) (or-is (is (high f v) (high f (held n (after 2 k.market)))) (denied f (duo 17 (high f v) (num MOST)))
+        (λ s. subst (λ t. t ≤ MOST) (sym (ap va (is-is (high f v) (high f (held n (after 2 k.market))) s) ∙ high-is G fair f kn (held n (after 2 k.market)))) l)
+        (λ s. subst (λ t. va (high f v) ≤ t) (mod-eq_of_lt {n = MOST} {m = W} omega) (more-not _ _ (denied-is G fair f kn (duo 17 (high f v) (num MOST)) s)))) r))
+
+    lent-is : lent_ok f p k n ws ≡ true → borrowed m g ≤ supplied m g → borrowed m h ≤ supplied m h
+    unfolding binary
+    lent-is q l = with_last-is G fair f kn n ws k.market _ q (λ v e r. with_last-is G fair f kn n ws (after 1 k.market) _ r (λ b c s.
+      let x : va (low f v) ≡ supplied m h = low-is G fair f kn v ∙ ap (λ t. t % 2 ^ 128) (sym e) in
+      let y : va (low f b) ≡ borrowed m h = low-is G fair f kn b ∙ ap (λ t. t % 2 ^ 128) (sym c) in
+      let z : va (low f (held n k.market)) ≡ supplied m g = low-is G fair f kn (held n k.market) in
+      let u : va (low f (held n (after 1 k.market))) ≡ borrowed m g = low-is G fair f kn (held n (after 1 k.market)) in
+      let no_more : va (low f b) ≤ va (low f v) = or-is (or (denied f (duo 17 (low f b) (low f v))) (denied f (duo 16 (low f v) (low f b)))) (within f (low f b ∷ low f (held n k.market) ∷ []) (low f v ∷ low f (held n (after 1 k.market)) ∷ []))
+        (or-is _ _ (λ t. more-not _ _ (denied-is G fair f kn (duo 17 (low f b) (low f v)) t)) (λ t. less-not _ _ (denied-is G fair f kn (duo 16 (low f v) (low f b)) t)))
+        (λ t. let i : _ = within-is G fair f kn (low f b ∷ low f (held n k.market) ∷ []) (low f v ∷ low f (held n (after 1 k.market)) ∷ []) t in omega (i, z, u, l)) s in
+      omega (x, y, no_more)))
+
+    different : (x y : ℕ) → binary 20 x y ≡ 0 → x ≡ y → ⊥
+    unfolding binary
+    different x y e q = one-not (sym (ap bit ((eqb-eq-true_iff x y).1 q)) ∙ e)
+      where
+        one-not : bit true ≡ 0 → ⊥
+        one-not h = grind_qf h
+
+    mod _ (ks ds : List ℕ) (own : Holders G k ks ds) where
+      one-is : (t x : Exp) → h m ≡ va t → In (va x) ks → one_changed f p k n ws t x ≡ true → Even_shares ks m g h
+      one-is t x e i q = let u : _ = both_true _ _ q in with_last-is G fair f kn n ws x _ (u.1) (λ v c r.
+        let b : va (high f t) + (g (va x) + 0) ≡ va (high f (held n k.market)) + (va v + 0) = balanced-is G fair f kn (high f t ∷ held n x ∷ []) (high f (held n k.market) ∷ v ∷ []) r in
+        let a : va (high f t) ≡ supply_shares m h = high-is G fair f kn t ∙ ap (λ t. t / 2 ^ 128) (sym e) in
+        let d : va (high f (held n k.market)) ≡ supply_shares m g = high-is G fair f kn (held n k.market) in
+        let s : sum h ks + g (va x) ≡ sum g ks + h (va x) = sum-one g h (va x) ks (own.0.0) i (λ y j z. only-is G (x ∷ k.debt ∷ accounts k) g ws (u.0) y (z, own.1.1.0 y j)) in
+        omega (a, b, c, d, s))
+
+      two-is_ok : (t : Exp) → h m ≡ va t → two_changed f p k n ws t ≡ true → Even_shares ks m g h
+      two-is_ok t e q = let u : _ = both_true _ _ q in with_last-is G fair f kn n ws k.taker _ (u.1) (λ a ea r. with_last-is G fair f kn n ws k.holder _ r (λ b eb s.
+        let o : _ = both_true _ _ s in
+        let c : va (high f t) + (g (va k.taker) + (g (va k.holder) + 0)) ≡ va (high f (held n k.market)) + (va a + (va b + 0)) =
+          balanced-is G fair f kn (high f t ∷ held n k.taker ∷ held n k.holder ∷ []) (high f (held n k.market) ∷ a ∷ b ∷ []) (o.1) in
+        let i : va (high f t) ≡ supply_shares m h = high-is G fair f kn t ∙ ap (λ t. t / 2 ^ 128) (sym e) in
+        let d : va (high f (held n k.market)) ≡ supply_shares m g = high-is G fair f kn (held n k.market) in
+        let apart : va k.taker ≡ va k.holder → ⊥ = or-is (denied f (duo 20 k.taker k.holder)) (denied f (duo 20 k.holder k.taker))
+          (λ z. different (va k.taker) (va k.holder) (denied-is G fair f kn (duo 20 k.taker k.holder) z)) (λ z x. different (va k.holder) (va k.taker) (denied-is G fair f kn (duo 20 k.holder k.taker) z) (sym x)) (o.0) in
+        let j : sum h ks + (g (va k.taker) + g (va k.holder)) ≡ sum g ks + (h (va k.taker) + h (va k.holder)) =
+          sum-two g h (va k.taker) (va k.holder) apart ks (own.0.0) (own.0.1.0) (own.0.1.1) (λ y l z z'. only-is G (all_slots k) g ws (u.0) y (z, (z', own.1.1.0 y l))) in
+        omega (c, i, d, j, ea, eb)))
+
+      equal : (x y : ℕ) → binary 20 x y ≡ 1 → x ≡ y
+      unfolding binary
+      equal x y h = by_case (x ≡ y) (eqb x y) (λ q. (eqb-eq-true_iff x y).0 q) (λ q. absurd (zero-not (sym (ap bit q) ∙ h)))
+        where
+          zero-not : bit false ≡ 1 → ⊥
+          zero-not h = grind_qf h
+
+      same-is_ok : (t : Exp) → h m ≡ va t → same_changed f p k n ws t ≡ true → Even_shares ks m g h
+      same-is_ok t e q = let u : _ = both_true _ _ q in with_last-is G fair f kn n ws k.holder _ (u.1) (λ v c r.
+        let o : _ = both_true _ _ r in
+        let one : va k.taker ≡ va k.holder = or-is (affirmed f (duo 20 k.taker k.holder)) (affirmed f (duo 20 k.holder k.taker))
+          (λ z. equal (va k.taker) (va k.holder) (affirmed-is G fair f kn (duo 20 k.taker k.holder) z)) (λ z. sym (equal (va k.holder) (va k.taker) (affirmed-is G fair f kn (duo 20 k.holder k.taker) z))) (o.0) in
+        let b : va (high f t) + (g (va k.holder) + 0) ≡ va (high f (held n k.market)) + (va v + 0) = or-is (balanced f (high f t ∷ held n k.holder ∷ []) (high f (held n k.market) ∷ v ∷ [])) (balanced f (high f t ∷ held n k.taker ∷ []) (high f (held n k.market) ∷ v ∷ []))
+          (λ z. balanced-is G fair f kn (high f t ∷ held n k.holder ∷ []) (high f (held n k.market) ∷ v ∷ []) z)
+          (λ z. subst (λ x. va (high f t) + (g x + 0) ≡ va (high f (held n k.market)) + (va v + 0)) one (balanced-is G fair f kn (high f t ∷ held n k.taker ∷ []) (high f (held n k.market) ∷ v ∷ []) z)) (o.1) in
+        let a : va (high f t) ≡ supply_shares m h = high-is G fair f kn t ∙ ap (λ t. t / 2 ^ 128) (sym e) in
+        let d : va (high f (held n k.market)) ≡ supply_shares m g = high-is G fair f kn (held n k.market) in
+        let s : sum h ks + g (va k.holder) ≡ sum g ks + h (va k.holder) = sum-one g h (va k.holder) ks (own.0.0) (own.0.1.1)
+          (λ y j z. only-is G (all_slots k) g ws (u.0) y ((λ x. z (x ∙ one)), (z, own.1.1.0 y j))) in
+        omega (a, b, c, d, s))
+
+      pub shares-is : shares_ok f p k n ws ≡ true → Even_shares ks m g h
+      shares-is q = with_last-is G fair f kn n ws k.market _ q (λ t e r. or-is (one_changed f p k n ws t k.holder) (or (one_changed f p k n ws t k.taker) (or (two_changed f p k n ws t) (same_changed f p k n ws t)))
+        (one-is t k.holder e (own.0.1.1)) (or-is (one_changed f p k n ws t k.taker) (or (two_changed f p k n ws t) (same_changed f p k n ws t)) (one-is t k.taker e (own.0.1.0))
+          (or-is (two_changed f p k n ws t) (same_changed f p k n ws t) (two-is_ok t e) (same-is_ok t e))) r)
+
+      pub debts-is : debts_ok f p k n ws ≡ true → Even_debts ds m g h
+      unfolding binary
+      debts-is q = let u : _ = both_true _ _ q in with_last-is G fair f kn n ws (after 1 k.market) _ (u.1) (λ t e r. with_last-is G fair f kn n ws k.debt _ r (λ v c s.
+        let b : va (high f t) + (va (low f (held n k.debt)) + 0) ≡ va (high f (held n (after 1 k.market))) + (va (low f v) + 0) =
+          balanced-is G fair f kn (high f t ∷ low f (held n k.debt) ∷ []) (high f (held n (after 1 k.market)) ∷ low f v ∷ []) s in
+        let a : va (high f t) ≡ borrow_shares m h = high-is G fair f kn t ∙ ap (λ t. t / 2 ^ 128) (sym e) in
+        let d : va (high f (held n (after 1 k.market))) ≡ borrow_shares m g = high-is G fair f kn (held n (after 1 k.market)) in
+        let i : va (low f (held n k.debt)) ≡ low_half g (va k.debt) = low-is G fair f kn (held n k.debt) in
+        let j : va (low f v) ≡ low_half h (va k.debt) = low-is G fair f kn v ∙ ap (λ t. t % 2 ^ 128) (sym c) in
+        let l : sum (low_half h) ds + low_half g (va k.debt) ≡ sum (low_half g) ds + low_half h (va k.debt) = sum-one (low_half g) (low_half h) (va k.debt) ds (own.1.0.0) (own.1.0.1)
+          (λ y o z. let others : _ = own.1.1.1 y o in ap (λ t. t % 2 ^ 128) (only-is G (all_slots k) g ws (u.0) y (others.0, (others.1.0, (z, others.1.1))))) in
+        omega (a, b, d, i, j, l)))
+
+  pub keeps_law-is : (ks ds : List ℕ) → Holders G k ks ds → (s : SChain) → keeps_law f k p s ≡ true → Law ks ds (va k.market) (chain_at G s.epoch).storage (chain_of G s).storage
+  keeps_law-is ks ds own s q = let n : ℕ = s.epoch in let ws : Pairs = s.stored in
+    let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.0) in let x : _ = both_true _ _ (v.0) in let y : _ = both_true _ _ (u.1) in
+    ((λ l. (fee-is n ws l (x.1), (price-is n ws l (x.0), lent-is n ws (v.1)))), (shares-is n ws ks ds own (y.0), debts-is n ws ks ds own (y.1)))
+
+  pub keeps_rest-is : (ks ds : List ℕ) → Holders G k ks ds → (s : SChain) → keeps_rest f k p s ≡ true → Law_but_for_losses ks ds (va k.market) (chain_at G s.epoch).storage (chain_of G s).storage
+  keeps_rest-is ks ds own s q = let n : ℕ = s.epoch in let ws : Pairs = s.stored in
+    let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.0) in let y : _ = both_true _ _ (u.1) in
+    ((λ l. (fee-is n ws l (v.0), lent-is n ws (v.1))), (shares-is n ws ks ds own (y.0), debts-is n ws ks ds own (y.1)))
+
+-- Nothing but these slots is written.
+pub leaves-is : {Rest : Type 0} → (G : Scene Rest) → (keys : List Exp) → (s : SChain) → only keys s.stored ≡ true → Leaves keys G (chain_at G s.epoch).storage (chain_of G s).storage
+leaves-is G keys s q x n = only-is G keys (chain_at G s.epoch).storage s.stored q x n

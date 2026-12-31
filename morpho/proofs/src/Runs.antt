@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- From a check of what the bytecode may do to what each run of it does.
+from Prim.Native.Nat use ℕ
+from contract use code
+from lifter.Cases use End, Step, Went, ending, gave, judge, meets-fair, ordered, refused
+from lifter.Course use Course, Rule, along, along-is, only
+from lifter.Facts use chain_of
+from lifter.Machine use at, ended, run
+from lifter.Places use Facts, Known, both_true
+from lifter.Sums use told, told-is
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, chain_at, eval
+from lifter.Walk use SChain
+from lifter.World use Call, Chain, Ending, Outside, begun, evm, gives_back, reverts
+from reading use Ran, every, names, names-small, scene, tree
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+from package.proofs.Books use Book, Covered, amount, booked, booked-is, tokens_of
+from package.proofs.Calls use Entry, facts_of
+from package.proofs.Stretch use Leaves, all_slots, leaves-is
+
+-- What is met by a run for which these facts hold when it starts.
+abbrev pub scene_of : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → Facts → Scene Rest
+scene_of O C o c w f = scene O C o c w f
+
+-- The checks of a function: of each stretch between calls to others, of the books, and of the run as a whole.
+abbrev Own : Type 0
+Own = List Step → SChain → Bool
+abbrev pub all_booked : Facts → List Book → Own
+all_booked f [] p s = true
+all_booked f (b ∷ bs) p s = booked f b p s && all_booked f bs p s
+
+abbrev pub fine : Facts → List Exp → List Book → (Facts → Own) → (Facts → Own) → List Step → End → Bool
+fine f keys books own more p (gave d s) = let t : Facts = told f p in
+  along (λ s. only keys s.stored && own t p s) p s && (all_booked t books p s && more t p s)
+fine f keys books own more p (refused d) = true
+
+abbrev pub Right : Facts → List Exp → List Book → (Facts → Own) → (Facts → Own) → Type 0
+Right f keys books own more = (ordered 0 (tree f) ≡ true) × (judge (fine f keys books own more) [] (tree f) ≡ true)
+
+abbrev pub Both : Rule → Rule → Rule
+Both R Q s t = R s t × Q s t
+
+abbrev pub All_covered : {Rest : Type 0} → Scene Rest → List Book → Chain Rest → Chain Rest → Type 0
+All_covered G [] c e = Unit
+All_covered G (b ∷ bs) c e = Covered G.outside (tokens_of G b) (amount G b.plus) (amount G b.minus) c e × All_covered G bs c e
+
+-- A run comes to an end, and this holds of what it leaves, if it isn't undone.
+abbrev pub If_done : {Rest : Type 0} → (Chain Rest → Type 0) → Ending Rest → Type 0
+If_done Q (gives_back n b d) = Q d
+If_done Q (reverts n b) = Unit
+abbrev pub Runs : {Rest : Type 0} → Outside Rest → Call → Chain Rest → (Chain Rest → Type 0) → Type 0
+Runs O C c Q = (e : Ending _) × (((m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e)) × If_done Q e)
+
+-- All that it writes itself between calls to others keeps to R and is in these slots, the books are even, and there is `More`.
+abbrev pub Keeps : {Rest : Type 0} → Scene Rest → List Exp → List Book → Rule → (Chain Rest → Type 0) → Chain Rest → Type 0
+Keeps G keys books R More d = ((n : ℕ) × Course G.outside (Both (Leaves keys G) R) n G.first d) × (All_covered G books G.first d × More d)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (f : Facts) where
+  abbrev G : Scene Rest
+  G = scene_of O C o c w f
+
+  pub runs : (keys : List Exp) → (books : List Book) → (own more : Facts → Own) → (R : Rule) → (More : Chain Rest → Type 0) → Right f keys books own more → Known G f →
+    (Fair G → (p : List Step) → Went G p → Known G (told f p) → (s : SChain) → own (told f p) p s ≡ true → R (chain_at G s.epoch).storage (chain_of G s).storage) →
+    (Fair G → (p : List Step) → Went G p → Known G (told f p) → (s : SChain) → more (told f p) p s ≡ true → More (chain_of G s)) →
+    Runs O C c (Keeps G keys books R More)
+  runs keys books own more R More right kn sound sound' =
+    let fair : Fair G = meets-fair O C c names o w names-small (tree f) in
+    let r : Ran O C o c w f (fine f keys books own more) = every O C o c w f (fine f keys books own more) (right.0) (right.1) kn in
+    (ending G r.end, (r.comes, holds fair r.steps r.went r.end r.found))
+    where
+      even : (fair : Fair G) → (p : List Step) → Went G p → (t : Facts) → Known G t → (s : SChain) → (bs : List Book) → all_booked t bs p s ≡ true → All_covered G bs G.first (chain_of G s)
+      even fair p v t k s [] h = tt
+      even fair p v t k s (b ∷ bs) h = let u : _ = both_true _ _ h in (booked-is G fair t k b p s (u.0) v, even fair p v t k s bs (u.1))
+      holds : Fair G → (p : List Step) → Went G p → (x : End) → fine f keys books own more p x ≡ true → If_done (Keeps G keys books R More) (ending G x)
+      holds fair p v (refused d) h = tt
+      holds fair p v (gave d s) h = let t : Facts = told f p in let k : Known G t = told-is G fair f kn p v in let u : _ = both_true _ _ h in let u' : _ = both_true _ _ (u.1) in
+        (along-is G (Both (Leaves keys G) R) (λ s. only keys s.stored && own t p s) (λ s q. let y : _ = both_true _ _ q in (leaves-is G keys s (y.0), sound fair p v k s (y.1))) p s (u.0) v,
+          (even fair p v t k s books (u'.0), sound' fair p v k s (u'.1)))

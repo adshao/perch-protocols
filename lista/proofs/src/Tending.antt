@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- A market itself: that it is made, that its interest is added, and its fee.
+from lifter.Terms use atom
+from package.proofs.Calls use MANAGER, accrueInterest, createMarket, role_of, setFee
+from package.proofs.Rules use Right_for, anybody, with_role
+from std.Path use refl
+
+pub accrueInterest-right : Right_for anybody accrueInterest
+unfolding lifter.World.binary lifter.World.unary
+accrueInterest-right = (refl, refl)
+pub createMarket-right : Right_for anybody createMarket
+unfolding lifter.World.binary lifter.World.unary
+createMarket-right = (refl, refl)
+pub setFee-right : Right_for (with_role (role_of MANAGER (atom 0))) setFee
+unfolding lifter.World.binary lifter.World.unary
+setFee-right = (refl, refl)

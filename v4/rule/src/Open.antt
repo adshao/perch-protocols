@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- How many debts are open: how many words aren't zero, but for some that have another use.
+--
+-- It counts words and not who owes what, so it doesn't matter whether two debts are kept at the same hash. And there are fewer
+-- than 2^256 of them, so a counter of them never comes back to zero by going over.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from lifter.Entries use among
+from lifter.World use write
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub filled : ℕ → ℕ
+filled x = cond (eqb x 0) 0 1
+
+-- Of the first so many words.
+pub open_in : List ℕ → (ℕ → ℕ) → ℕ → ℕ
+open_in ks t zero = 0
+open_in ks t (suc n) = open_in ks t n + cond (among n ks) 0 (filled (t n))
+
+filled-few : (x : ℕ) → filled x ≤ 1
+filled-few x = go (eqb x 0)
+  where
+    go : (b : Bool) → cond b 0 1 ≤ 1
+    go true = omega
+    go false = omega
+
+counts-few : (b : Bool) → (x : ℕ) → cond b 0 (filled x) ≤ 1
+counts-few true x = omega
+counts-few false x = filled-few x
+
+pub open-most : (ks : List ℕ) → (t : ℕ → ℕ) → (n : ℕ) → open_in ks t n ≤ n
+unfolding open_in
+open-most ks t zero = omega
+open-most ks t (suc n) = omega (open-most ks t n, counts-few (among n ks) (t n))
+
+-- If one has another use, there are fewer.
+pub open-fewer : (ks : List ℕ) → (t : ℕ → ℕ) → (k n : ℕ) → among k ks ≡ true → k < n → open_in ks t n < n
+unfolding open_in
+open-fewer ks t k zero h l = absurd (omega l)
+open-fewer ks t k (suc n) h l = go (λ l. open-fewer ks t k n h l) (eqb n k) refl
+  where
+    go : (k < n → open_in ks t n < n) → (b : Bool) → eqb n k ≡ b → open_in ks t n + cond (among n ks) 0 (filled (t n)) < suc n
+    go rest true e = omega (open-most ks t n, ap (λ b. cond b 0 (filled (t n))) (ap (λ i. among i ks) ((eqb-eq-true_iff _ _).0 e) ∙ h))
+    go rest false e = omega (rest (omega (l, (eqb-eq-false_iff n k).0 e)), counts-few (among n ks) (t n))
+
+at_key : (t : ℕ → ℕ) → (k v i : ℕ) → (b : Bool) → eqb i k ≡ b → write t k v i ≡ cond b v (t i)
+unfolding write
+at_key t k v i b e = ap (λ b. cond b v (t i)) e
+
+-- A write to one that has another use.
+pub open-beside : (ks : List ℕ) → (t : ℕ → ℕ) → (k v : ℕ) → among k ks ≡ true → (n : ℕ) → open_in ks (write t k v) n ≡ open_in ks t n
+unfolding open_in
+open-beside ks t k v h zero = refl
+open-beside ks t k v h (suc n) = go (open-beside ks t k v h n) (eqb n k) refl
+  where
+    go : open_in ks (write t k v) n ≡ open_in ks t n → (b : Bool) → eqb n k ≡ b →
+      open_in ks (write t k v) n + cond (among n ks) 0 (filled (write t k v n)) ≡ open_in ks t n + cond (among n ks) 0 (filled (t n))
+    go rest true e = let q : among n ks ≡ true = ap (λ i. among i ks) ((eqb-eq-true_iff _ _).0 e) ∙ h in
+      omega (rest, ap (λ b. cond b 0 (filled (write t k v n))) q, ap (λ b. cond b 0 (filled (t n))) q)
+    go rest false e = omega (rest, ap (λ x. cond (among n ks) 0 (filled x)) (at_key t k v n false e))
+
+-- A write to another one.
+pub open-put : (ks : List ℕ) → (t : ℕ → ℕ) → (k v : ℕ) → among k ks ≡ false → (n : ℕ) → k < n → open_in ks (write t k v) n + filled (t k) ≡ open_in ks t n + filled v
+unfolding open_in
+open-put ks t k v h zero l = absurd (omega l)
+open-put ks t k v h (suc n) l = go (λ l. open-put ks t k v h n l) (eqb n k) refl
+  where
+    same-before : (m : ℕ) → m ≤ k → open_in ks (write t k v) m ≡ open_in ks t m
+    same-before zero l = refl
+    same-before (suc m) l = omega (same-before m (omega l), ap (λ x. cond (among m ks) 0 (filled x)) (at_key t k v m false ((eqb-eq-false_iff m k).1 (λ e. omega (e, l)))))
+    go : (k < n → open_in ks (write t k v) n + filled (t k) ≡ open_in ks t n + filled v) → (b : Bool) → eqb n k ≡ b →
+      open_in ks (write t k v) n + cond (among n ks) 0 (filled (write t k v n)) + filled (t k) ≡ open_in ks t n + cond (among n ks) 0 (filled (t n)) + filled v
+    go rest true e = let s : n ≡ k = (eqb-eq-true_iff _ _).0 e in let q : among n ks ≡ false = ap (λ i. among i ks) s ∙ h in
+      omega (same-before n (omega s), ap (λ b. cond b 0 (filled (write t k v n))) q, ap (λ b. cond b 0 (filled (t n))) q, ap filled (at_key t k v n true e), ap (λ i. filled (t i)) s)
+    go rest false e = omega (rest (omega (l, (eqb-eq-false_iff n k).0 e)), ap (λ x. cond (among n ks) 0 (filled x)) (at_key t k v n false e))
+
+-- If none is open, each is zero.
+pub none-open : (ks : List ℕ) → (t : ℕ → ℕ) → (n : ℕ) → open_in ks t n ≡ 0 → (i : ℕ) → i < n → among i ks ≡ false → t i ≡ 0
+unfolding open_in
+none-open ks t zero h i l a = absurd (omega l)
+none-open ks t (suc n) h i l a = go (none-open ks t n (omega h) i) (eqb i n) refl
+  where
+    empty : (x : ℕ) → (b : Bool) → eqb x 0 ≡ b → ◌≡◌ {A = ℕ} (cond b 0 1) 0 → x ≡ 0
+    empty x true e z = (eqb-eq-true_iff _ _).0 e
+    empty x false e z = absurd (omega z)
+    go : (i < n → among i ks ≡ false → t i ≡ 0) → (b : Bool) → eqb i n ≡ b → t i ≡ 0
+    go rest true e = let s : i ≡ n = (eqb-eq-true_iff _ _).0 e in
+      ap t s ∙ empty (t n) (eqb (t n) 0) refl (sym (ap (λ b. cond b 0 (filled (t n))) (ap (λ i. among i ks) (sym s) ∙ a)) ∙ omega h)
+    go rest false e = rest (omega (l, (eqb-eq-false_iff i n).0 e)) a
+
+-- Where all is zero, as when a transaction begins, none is.
+pub open-none : (ks : List ℕ) → (t : ℕ → ℕ) → ((i : ℕ) → t i ≡ 0) → (n : ℕ) → open_in ks t n ≡ 0
+unfolding open_in
+open-none ks t h zero = refl
+open-none ks t h (suc n) = go (among n ks) (open-none ks t h n)
+  where
+    go : (b : Bool) → open_in ks t n ≡ 0 → open_in ks t n + cond b 0 (filled (t n)) ≡ 0
+    go true q = omega q
+    go false q = omega (q, ap filled (h n))

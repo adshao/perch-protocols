@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Only the factory chooses the pair's tokens. That no other function changes them is in `Every`.
+from Prim.Native.Nat use ℕ, bit_and, ◌-◌, ◌%◌, ◌^◌
+from contract use code
+from lifter.Cases use End, Step, Went, ending, gave, judge, refused
+from lifter.Machine use at, ended, run
+from lifter.Rule use met, seen, seen-is
+from lifter.Terms use Exp, Ordinary, Scene, Words, atom, duo, held, num
+from lifter.World use Call, Chain, Ending, Outside, begun, binary, bit, evm, gives_back, reverts
+from lifter.Places use by_case
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Bool use eqb, eqb-eq-true_iff
+from reading use names, names-small
+from std.Bool use Bool, true
+from std.List use List, []
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from package.proofs.Lock use ends, facts_of, tree_with
+from package.proofs.Pair use To, calling-is
+from package.proofs.Plain use initialize, initialize-right
+
+abbrev FACTORY : Exp
+FACTORY = duo 20 (atom 0) (duo 22 (num (2 ^ 160 - 1)) (held 0 (num 5)))
+
+abbrev pub by_factory : List Step → End → Bool
+by_factory p (refused d) = true
+by_factory p (gave d c) = seen FACTORY true p
+
+checked : judge by_factory [] (tree_with (facts_of initialize)) ≡ true
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+checked = refl
+
+abbrev pub Begun_by : {Rest : Type 0} → Call → Chain Rest → Ending Rest → Type 0
+Begun_by C c (gives_back n b d) = C.caller ≡ c.storage 5 % 2 ^ 160
+Begun_by C c (reverts n b) = Unit
+
+equal : (a b : ℕ) → (binary 20 a (binary 22 (2 ^ 160 - 1) b) ≡ 0 → ⊥) → a ≡ b % 2 ^ 160
+unfolding binary
+equal a b h = by_case _ (eqb a (bit_and (2 ^ 160 - 1) b)) (λ q. (eqb-eq-true_iff _ _).0 q ∙ bit_and_comm (2 ^ 160 - 1) b ∙ bit_and-two-pow-sub-one 160 b) (λ q. absurd (h (ap bit q)))
+
+begun-is : {Rest : Type 0} → (G : Scene Rest) → (p : List Step) → Went G p → (e : End) → by_factory p e ≡ true → Begun_by G.call G.first (ending G e)
+begun-is G p w (refused d) h = tt
+begun-is G p w (gave d c) h = equal G.call.caller (G.first.storage 5) (seen-is G FACTORY true p h w)
+
+-- However a call to `initialize` goes: if it isn't undone, it came from the factory.
+pub begun-by-factory : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → To initialize.selector C →
+  (e : Ending Rest) × (((m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e)) × Begun_by C c e)
+begun-by-factory O C o c w to = let G : Scene _ = met O C o c w names names-small (tree_with (facts_of initialize)) in
+  ends O C o c w (facts_of initialize) by_factory (Begun_by C c) (initialize-right.0) checked (calling-is G initialize.selector omega to) (λ fair p v kn e h. begun-is G p v e h)

@@ -1,0 +1,792 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Morpho Blue, after `Morpho.sol`. Copyright 2023 Morpho Association.
+//!
+//! Each market lends one token against one other. Suppliers and borrowers hold shares, whose price
+//! goes up as interest accrues.
+
+use crate::abi::{Authorization, MarketParams, Signature, events, reasons};
+use crate::math::{
+    exactly_one_zero, least, mul_div_down, mul_div_up, to_assets_down, to_assets_up, to_shares_down, to_shares_up,
+    to_u128, w_div_down, w_div_up, w_mul_down, w_taylor_compounded, wad, zero_floor_sub,
+};
+use crate::i_irm::Market;
+use crate::{i_callbacks, i_irm, i_oracle, tokens};
+use evm::{Address, Bytes, Env, Halves, Map, Outcome, Slot, Stored, U256, Words};
+
+/// A share of a market's supply, and one of its debt with what stands for it.
+#[derive(Drop)]
+pub struct Position {
+    pub supply_shares: Slot,
+    /// Borrowed shares, then collateral.
+    pub debt: Halves,
+}
+
+impl Stored for Position {
+    fn empty() -> Position {
+        Position { supply_shares: Slot::empty(), debt: Halves::empty() }
+    }
+}
+
+#[derive(Drop)]
+pub struct Totals {
+    /// Assets, then shares.
+    pub supply: Halves,
+    pub borrow: Halves,
+    /// When interest last accrued, then the fee.
+    pub terms: Halves,
+}
+
+impl Stored for Totals {
+    fn empty() -> Totals {
+        Totals { supply: Halves::empty(), borrow: Halves::empty(), terms: Halves::empty() }
+    }
+}
+
+impl Totals {
+    fn all(&self) -> Market {
+        Market {
+            total_supply_assets: self.supply.first(),
+            total_supply_shares: self.supply.second(),
+            total_borrow_assets: self.borrow.first(),
+            total_borrow_shares: self.borrow.second(),
+            last_update: self.terms.first(),
+            fee: self.terms.second(),
+        }
+    }
+
+    fn supplied(&self) -> U256 {
+        U256::from(self.supply.first())
+    }
+
+    fn borrowed(&self) -> U256 {
+        U256::from(self.borrow.first())
+    }
+
+    fn exists(&self) -> Outcome<()> {
+        if self.terms.first() == 0 { Err(reasons::market_not_created()) } else { Ok(()) }
+    }
+
+    /// Whether what is lent is no more than what was supplied.
+    fn check_liquidity(&self) -> Outcome<()> {
+        if self.borrow.first() > self.supply.first() { Err(reasons::insufficient_liquidity()) } else { Ok(()) }
+    }
+}
+
+#[derive(Drop)]
+pub struct Params {
+    pub loan_token: Slot,
+    pub collateral_token: Slot,
+    pub oracle: Slot,
+    pub irm: Slot,
+    pub lltv: Slot,
+}
+
+impl Stored for Params {
+    fn empty() -> Params {
+        Params {
+            loan_token: Slot::empty(),
+            collateral_token: Slot::empty(),
+            oracle: Slot::empty(),
+            irm: Slot::empty(),
+            lltv: Slot::empty(),
+        }
+    }
+}
+
+/// In the original's slots.
+#[derive(Drop)]
+pub struct State {
+    pub owner: Slot,
+    pub fee_recipient: Slot,
+    /// By market, then holder.
+    pub position: Map<Map<Position>>,
+    pub market: Map<Totals>,
+    pub is_irm_enabled: Map<Slot>,
+    pub is_lltv_enabled: Map<Slot>,
+    /// By holder, then who may act for them.
+    pub is_authorized: Map<Map<Slot>>,
+    pub nonce: Map<Slot>,
+    pub params: Map<Params>,
+}
+
+pub fn create(env: &mut Env, state: &mut State, new_owner: Address) -> Outcome<Bytes> {
+    if new_owner.bits() == U256::ZERO {
+        return Err(reasons::zero_address());
+    }
+    let mut domain = Bytes::new(96);
+    // EIP712Domain(uint256 chainId,address verifyingContract)
+    domain.set_word(0, U256::new(0x47e79534a245952e8b16893a336b85a3, 0xd9ea9fa8c573f3d803afb92a79469218));
+    domain.set_word(32, env.chain());
+    domain.set_word(64, env.this().bits());
+    state.owner.set(new_owner.bits());
+    events::set_owner(env, new_owner);
+    // The contract keeps this after its code.
+    Ok(Bytes::of(domain.hash()))
+}
+
+// What anybody can read.
+
+pub fn domain_separator(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(env.attached(0))
+}
+
+pub fn owner(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(Address::of(state.owner.get()))
+}
+
+pub fn fee_recipient(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(Address::of(state.fee_recipient.get()))
+}
+
+pub fn position(env: &mut Env, state: &State, id: U256, user: Address) -> Outcome<(U256, u128, u128)> {
+    let position = state.position.at(id).at(user.bits());
+    Ok((position.supply_shares.get(), position.debt.first(), position.debt.second()))
+}
+
+pub fn market(env: &mut Env, state: &State, id: U256) -> Outcome<(u128, u128, u128, u128, u128, u128)> {
+    let all = state.market.at(id).all();
+    Ok((
+        all.total_supply_assets,
+        all.total_supply_shares,
+        all.total_borrow_assets,
+        all.total_borrow_shares,
+        all.last_update,
+        all.fee,
+    ))
+}
+
+pub fn is_irm_enabled(env: &mut Env, state: &State, irm: Address) -> Outcome<bool> {
+    Ok(state.is_irm_enabled.at(irm.bits()).get() != U256::ZERO)
+}
+
+pub fn is_lltv_enabled(env: &mut Env, state: &State, lltv: U256) -> Outcome<bool> {
+    Ok(state.is_lltv_enabled.at(lltv).get() != U256::ZERO)
+}
+
+pub fn is_authorized(env: &mut Env, state: &State, authorizer: Address, authorized: Address) -> Outcome<bool> {
+    Ok(state.is_authorized.at(authorizer.bits()).at(authorized.bits()).get() != U256::ZERO)
+}
+
+pub fn nonce(env: &mut Env, state: &State, authorizer: Address) -> Outcome<U256> {
+    Ok(state.nonce.at(authorizer.bits()).get())
+}
+
+pub fn id_to_market_params(
+    env: &mut Env,
+    state: &State,
+    id: U256,
+) -> Outcome<(Address, Address, Address, Address, U256)> {
+    let p = state.params.at(id);
+    Ok((
+        Address::of(p.loan_token.get()),
+        Address::of(p.collateral_token.get()),
+        Address::of(p.oracle.get()),
+        Address::of(p.irm.get()),
+        p.lltv.get(),
+    ))
+}
+
+pub fn ext_sloads(env: &mut Env, state: &State, slots: Words) -> Outcome<Words> {
+    let mut out = Words::new(slots.len());
+    let mut i = 0;
+    while i < slots.len() {
+        out.set(i, env.peek(state, slots.get(i)));
+        i += 1;
+    }
+    Ok(out)
+}
+
+// What only the owner can do.
+
+fn only_owner(env: &Env, state: &State) -> Outcome<()> {
+    if env.caller().bits() != state.owner.get() { Err(reasons::not_owner()) } else { Ok(()) }
+}
+
+pub fn set_owner(env: &mut Env, state: &mut State, new_owner: Address) -> Outcome<()> {
+    only_owner(env, state)?;
+    if new_owner.bits() == state.owner.get() {
+        return Err(reasons::already_set());
+    }
+    state.owner.set(new_owner.bits());
+    events::set_owner(env, new_owner);
+    Ok(())
+}
+
+pub fn enable_irm(env: &mut Env, state: &mut State, irm: Address) -> Outcome<()> {
+    only_owner(env, state)?;
+    let enabled = state.is_irm_enabled.at_mut(irm.bits());
+    if enabled.get() != U256::ZERO {
+        return Err(reasons::already_set());
+    }
+    enabled.set(U256::ONE);
+    events::enable_irm(env, irm);
+    Ok(())
+}
+
+pub fn enable_lltv(env: &mut Env, state: &mut State, lltv: U256) -> Outcome<()> {
+    only_owner(env, state)?;
+    let enabled = state.is_lltv_enabled.at_mut(lltv);
+    if enabled.get() != U256::ZERO {
+        return Err(reasons::already_set());
+    }
+    if lltv >= wad() {
+        return Err(reasons::max_lltv_exceeded());
+    }
+    enabled.set(U256::ONE);
+    events::enable_lltv(env, lltv);
+    Ok(())
+}
+
+pub fn set_fee(env: &mut Env, state: &mut State, params: MarketParams, new_fee: U256) -> Outcome<()> {
+    only_owner(env, state)?;
+    let id = id_of(&params);
+    let market = state.market.at(id);
+    market.exists()?;
+    if new_fee == U256::from(market.terms.second()) {
+        return Err(reasons::already_set());
+    }
+    // A quarter.
+    if new_fee > U256::from(250_000_000_000_000_000) {
+        return Err(reasons::max_fee_exceeded());
+    }
+    // Up to now, the old fee holds.
+    accrue(env, state, &params, id)?;
+    state.market.at_mut(id).terms.set_second(new_fee.low());
+    events::set_fee(env, id, new_fee);
+    Ok(())
+}
+
+pub fn set_fee_recipient(env: &mut Env, state: &mut State, new_fee_recipient: Address) -> Outcome<()> {
+    only_owner(env, state)?;
+    if new_fee_recipient.bits() == state.fee_recipient.get() {
+        return Err(reasons::already_set());
+    }
+    state.fee_recipient.set(new_fee_recipient.bits());
+    events::set_fee_recipient(env, new_fee_recipient);
+    Ok(())
+}
+
+// Markets.
+
+/// A market's number is the hash of its terms.
+fn id_of(params: &MarketParams) -> U256 {
+    let mut data = Bytes::new(160);
+    data.set_word(0, params.loan_token.bits());
+    data.set_word(32, params.collateral_token.bits());
+    data.set_word(64, params.oracle.bits());
+    data.set_word(96, params.irm.bits());
+    data.set_word(128, params.lltv);
+    data.hash()
+}
+
+pub fn create_market(env: &mut Env, state: &mut State, params: MarketParams) -> Outcome<()> {
+    let id = id_of(&params);
+    if state.is_irm_enabled.at(params.irm.bits()).get() == U256::ZERO {
+        return Err(reasons::irm_not_enabled());
+    }
+    if state.is_lltv_enabled.at(params.lltv).get() == U256::ZERO {
+        return Err(reasons::lltv_not_enabled());
+    }
+    if state.market.at(id).terms.first() != 0 {
+        return Err(reasons::market_already_created());
+    }
+    state.market.at_mut(id).terms.set_first(env.time().low());
+    let kept = state.params.at_mut(id);
+    kept.loan_token.set(params.loan_token.bits());
+    kept.collateral_token.set(params.collateral_token.bits());
+    kept.oracle.set(params.oracle.bits());
+    kept.irm.set(params.irm.bits());
+    kept.lltv.set(params.lltv);
+    events::create_market(env, id, params);
+    // It may want to know that there is a new market.
+    if params.irm.bits() != U256::ZERO {
+        let market = state.market.at(id).all();
+        i_irm::borrow_rate(env, state, params.irm, params, market)?;
+    }
+    Ok(())
+}
+
+pub fn accrue_interest(env: &mut Env, state: &mut State, params: MarketParams) -> Outcome<()> {
+    let id = id_of(&params);
+    state.market.at(id).exists()?;
+    accrue(env, state, &params, id)
+}
+
+/// Add the interest since the last time to what is owed and to what suppliers have. The fee is
+/// paid in new shares of the supply.
+fn accrue(env: &mut Env, state: &mut State, params: &MarketParams, id: U256) -> Outcome<()> {
+    let elapsed = env.time() - U256::from(state.market.at(id).terms.first());
+    if elapsed == U256::ZERO {
+        return Ok(());
+    }
+    if params.irm.bits() != U256::ZERO {
+        let before = state.market.at(id).all();
+        let rate = i_irm::borrow_rate(env, state, params.irm, *params, before)?;
+        let interest = w_mul_down(state.market.at(id).borrowed(), w_taylor_compounded(rate, elapsed));
+        let added = to_u128(interest)?;
+        let market = state.market.at_mut(id);
+        let owed = market.borrow.first() + added;
+        market.borrow.set_first(owed);
+        let supplied = market.supply.first() + added;
+        market.supply.set_first(supplied);
+        let fee = market.terms.second();
+        let mut fee_shares = U256::ZERO;
+        if fee != 0 {
+            let fee_amount = w_mul_down(interest, U256::from(fee));
+            // The supply has the whole interest already, so this takes the fee out of it.
+            fee_shares = to_shares_down(fee_amount, market.supplied() - fee_amount, market.supply.second());
+            let holder = state.fee_recipient.get();
+            let shares = &mut state.position.at_mut(id).at_mut(holder).supply_shares;
+            shares.set(shares.get() + fee_shares);
+            let market = state.market.at_mut(id);
+            let total = market.supply.second() + to_u128(fee_shares)?;
+            market.supply.set_second(total);
+        }
+        events::accrue_interest(env, id, rate, interest, fee_shares);
+    }
+    state.market.at_mut(id).terms.set_first(env.time().low());
+    Ok(())
+}
+
+// Supply.
+
+pub fn supply(
+    env: &mut Env,
+    state: &mut State,
+    params: MarketParams,
+    assets: U256,
+    shares: U256,
+    on_behalf: Address,
+    data: Bytes,
+) -> Outcome<(U256, U256)> {
+    let id = id_of(&params);
+    state.market.at(id).exists()?;
+    if !exactly_one_zero(assets, shares) {
+        return Err(reasons::inconsistent_input());
+    }
+    if on_behalf.bits() == U256::ZERO {
+        return Err(reasons::zero_address());
+    }
+    accrue(env, state, &params, id)?;
+
+    let market = state.market.at(id);
+    let (total, count) = (market.supplied(), market.supply.second());
+    let (assets, shares) = if assets > U256::ZERO {
+        (assets, to_shares_down(assets, total, count))
+    } else {
+        (to_assets_up(shares, total, count), shares)
+    };
+    let held = &mut state.position.at_mut(id).at_mut(on_behalf.bits()).supply_shares;
+    held.set(held.get() + shares);
+    let market = state.market.at_mut(id);
+    let count = market.supply.second() + to_u128(shares)?;
+    let total = market.supply.first() + to_u128(assets)?;
+    market.supply.set(total, count);
+
+    let caller = env.caller();
+    events::supply(env, id, caller, on_behalf, assets, shares);
+    if data.len() > 0 {
+        i_callbacks::on_morpho_supply(env, state, caller, assets, &data)?;
+    }
+    tokens::take(env, state, params.loan_token, caller, assets)?;
+    Ok((assets, shares))
+}
+
+pub fn withdraw(
+    env: &mut Env,
+    state: &mut State,
+    params: MarketParams,
+    assets: U256,
+    shares: U256,
+    on_behalf: Address,
+    receiver: Address,
+) -> Outcome<(U256, U256)> {
+    let id = id_of(&params);
+    state.market.at(id).exists()?;
+    if !exactly_one_zero(assets, shares) {
+        return Err(reasons::inconsistent_input());
+    }
+    if receiver.bits() == U256::ZERO {
+        return Err(reasons::zero_address());
+    }
+    check_authorized(env, state, on_behalf)?;
+    accrue(env, state, &params, id)?;
+
+    let market = state.market.at(id);
+    let (total, count) = (market.supplied(), market.supply.second());
+    let (assets, shares) = if assets > U256::ZERO {
+        (assets, to_shares_up(assets, total, count))
+    } else {
+        (to_assets_down(shares, total, count), shares)
+    };
+    let held = &mut state.position.at_mut(id).at_mut(on_behalf.bits()).supply_shares;
+    held.set(held.get() - shares);
+    let market = state.market.at_mut(id);
+    let count = market.supply.second() - to_u128(shares)?;
+    let total = market.supply.first() - to_u128(assets)?;
+    market.supply.set(total, count);
+    market.check_liquidity()?;
+
+    let caller = env.caller();
+    events::withdraw(env, id, caller, on_behalf, receiver, assets, shares);
+    tokens::send(env, state, params.loan_token, receiver, assets)?;
+    Ok((assets, shares))
+}
+
+// Debt.
+
+pub fn borrow(
+    env: &mut Env,
+    state: &mut State,
+    params: MarketParams,
+    assets: U256,
+    shares: U256,
+    on_behalf: Address,
+    receiver: Address,
+) -> Outcome<(U256, U256)> {
+    let id = id_of(&params);
+    state.market.at(id).exists()?;
+    if !exactly_one_zero(assets, shares) {
+        return Err(reasons::inconsistent_input());
+    }
+    if receiver.bits() == U256::ZERO {
+        return Err(reasons::zero_address());
+    }
+    check_authorized(env, state, on_behalf)?;
+    accrue(env, state, &params, id)?;
+
+    let market = state.market.at(id);
+    let (total, count) = (market.borrowed(), market.borrow.second());
+    let (assets, shares) = if assets > U256::ZERO {
+        (assets, to_shares_up(assets, total, count))
+    } else {
+        (to_assets_down(shares, total, count), shares)
+    };
+    let added = to_u128(shares)?;
+    let debt = &mut state.position.at_mut(id).at_mut(on_behalf.bits()).debt;
+    let owed = debt.first() + added;
+    debt.set_first(owed);
+    let market = state.market.at_mut(id);
+    let count = market.borrow.second() + added;
+    let total = market.borrow.first() + to_u128(assets)?;
+    market.borrow.set(total, count);
+    check_healthy(env, state, &params, id, on_behalf)?;
+    state.market.at(id).check_liquidity()?;
+
+    let caller = env.caller();
+    events::borrow(env, id, caller, on_behalf, receiver, assets, shares);
+    tokens::send(env, state, params.loan_token, receiver, assets)?;
+    Ok((assets, shares))
+}
+
+pub fn repay(
+    env: &mut Env,
+    state: &mut State,
+    params: MarketParams,
+    assets: U256,
+    shares: U256,
+    on_behalf: Address,
+    data: Bytes,
+) -> Outcome<(U256, U256)> {
+    let id = id_of(&params);
+    state.market.at(id).exists()?;
+    if !exactly_one_zero(assets, shares) {
+        return Err(reasons::inconsistent_input());
+    }
+    if on_behalf.bits() == U256::ZERO {
+        return Err(reasons::zero_address());
+    }
+    accrue(env, state, &params, id)?;
+
+    let market = state.market.at(id);
+    let (total, count) = (market.borrowed(), market.borrow.second());
+    let (assets, shares) = if assets > U256::ZERO {
+        (assets, to_shares_down(assets, total, count))
+    } else {
+        (to_assets_up(shares, total, count), shares)
+    };
+    // `assets` may be 1 more than all that is owed.
+    settle(state, id, on_behalf, assets, shares)?;
+
+    let caller = env.caller();
+    events::repay(env, id, caller, on_behalf, assets, shares);
+    if data.len() > 0 {
+        i_callbacks::on_morpho_repay(env, state, caller, assets, &data)?;
+    }
+    tokens::take(env, state, params.loan_token, caller, assets)?;
+    Ok((assets, shares))
+}
+
+/// Take shares of the debt off a borrower's account, and what they are worth off the market's.
+fn settle(state: &mut State, id: U256, borrower: Address, assets: U256, shares: U256) -> Outcome<()> {
+    let paid = to_u128(shares)?;
+    let debt = &mut state.position.at_mut(id).at_mut(borrower.bits()).debt;
+    let owed = debt.first() - paid;
+    debt.set_first(owed);
+    let market = state.market.at_mut(id);
+    let count = market.borrow.second() - paid;
+    let total = to_u128(zero_floor_sub(market.borrowed(), assets))?;
+    market.borrow.set(total, count);
+    Ok(())
+}
+
+// Collateral.
+
+pub fn supply_collateral(
+    env: &mut Env,
+    state: &mut State,
+    params: MarketParams,
+    assets: U256,
+    on_behalf: Address,
+    data: Bytes,
+) -> Outcome<()> {
+    let id = id_of(&params);
+    state.market.at(id).exists()?;
+    if assets == U256::ZERO {
+        return Err(reasons::zero_assets());
+    }
+    if on_behalf.bits() == U256::ZERO {
+        return Err(reasons::zero_address());
+    }
+    let added = to_u128(assets)?;
+    let debt = &mut state.position.at_mut(id).at_mut(on_behalf.bits()).debt;
+    let collateral = debt.second() + added;
+    debt.set_second(collateral);
+
+    let caller = env.caller();
+    events::supply_collateral(env, id, caller, on_behalf, assets);
+    if data.len() > 0 {
+        i_callbacks::on_morpho_supply_collateral(env, state, caller, assets, &data)?;
+    }
+    tokens::take(env, state, params.collateral_token, caller, assets)
+}
+
+pub fn withdraw_collateral(
+    env: &mut Env,
+    state: &mut State,
+    params: MarketParams,
+    assets: U256,
+    on_behalf: Address,
+    receiver: Address,
+) -> Outcome<()> {
+    let id = id_of(&params);
+    state.market.at(id).exists()?;
+    if assets == U256::ZERO {
+        return Err(reasons::zero_assets());
+    }
+    if receiver.bits() == U256::ZERO {
+        return Err(reasons::zero_address());
+    }
+    check_authorized(env, state, on_behalf)?;
+    accrue(env, state, &params, id)?;
+
+    let taken = to_u128(assets)?;
+    let debt = &mut state.position.at_mut(id).at_mut(on_behalf.bits()).debt;
+    let collateral = debt.second() - taken;
+    debt.set_second(collateral);
+    check_healthy(env, state, &params, id, on_behalf)?;
+
+    let caller = env.caller();
+    events::withdraw_collateral(env, id, caller, on_behalf, receiver, assets);
+    tokens::send(env, state, params.collateral_token, receiver, assets)
+}
+
+// Liquidation.
+
+/// How much more than the debt a liquidator gets: 1 / (1 - 0.3 * (1 - lltv)), but at most 1.15.
+fn incentive(lltv: U256) -> U256 {
+    let cursor = U256::from(300_000_000_000_000_000);
+    let most = U256::from(1_150_000_000_000_000_000);
+    least(most, w_div_down(wad(), wad() - w_mul_down(cursor, wad() - lltv)))
+}
+
+/// Oracles give prices with 36 more digits.
+fn price_scale() -> U256 {
+    U256::from(1_000_000_000_000_000_000_000_000_000_000_000_000)
+}
+
+pub fn liquidate(
+    env: &mut Env,
+    state: &mut State,
+    params: MarketParams,
+    borrower: Address,
+    seized_assets: U256,
+    repaid_shares: U256,
+    data: Bytes,
+) -> Outcome<(U256, U256)> {
+    let id = id_of(&params);
+    state.market.at(id).exists()?;
+    if !exactly_one_zero(seized_assets, repaid_shares) {
+        return Err(reasons::inconsistent_input());
+    }
+    accrue(env, state, &params, id)?;
+
+    let price = i_oracle::price(env, state, params.oracle)?;
+    if healthy_at(state, &params, id, borrower, price) {
+        return Err(reasons::healthy_position());
+    }
+    let factor = incentive(params.lltv);
+    let market = state.market.at(id);
+    let (total, count) = (market.borrowed(), market.borrow.second());
+    let (seized, shares) = if seized_assets > U256::ZERO {
+        let worth = mul_div_up(seized_assets, price, price_scale());
+        (seized_assets, to_shares_up(w_div_up(worth, factor), total, count))
+    } else {
+        let worth = w_mul_down(to_assets_down(repaid_shares, total, count), factor);
+        (mul_div_down(worth, price_scale(), price), repaid_shares)
+    };
+    // This may be 1 more than all that is owed.
+    let repaid = to_assets_up(shares, total, count);
+    settle(state, id, borrower, repaid, shares)?;
+    let taken = to_u128(seized)?;
+    let debt = &mut state.position.at_mut(id).at_mut(borrower.bits()).debt;
+    let left = debt.second() - taken;
+    debt.set_second(left);
+
+    // With no collateral left, the suppliers bear the rest of the debt.
+    let mut bad_shares = U256::ZERO;
+    let mut bad_assets = U256::ZERO;
+    if left == 0 {
+        let lost = state.position.at(id).at(borrower.bits()).debt.first();
+        bad_shares = U256::from(lost);
+        let market = state.market.at_mut(id);
+        bad_assets = least(market.borrowed(), to_assets_up(bad_shares, market.borrowed(), market.borrow.second()));
+        let gone = to_u128(bad_assets)?;
+        let total = market.borrow.first() - gone;
+        let supplied = market.supply.first() - gone;
+        market.supply.set_first(supplied);
+        let count = market.borrow.second() - lost;
+        market.borrow.set(total, count);
+        state.position.at_mut(id).at_mut(borrower.bits()).debt.set_first(0);
+    }
+
+    let caller = env.caller();
+    events::liquidate(env, id, caller, borrower, repaid, shares, seized, bad_assets, bad_shares);
+    tokens::send(env, state, params.collateral_token, caller, seized)?;
+    if data.len() > 0 {
+        i_callbacks::on_morpho_liquidate(env, state, caller, repaid, &data)?;
+    }
+    tokens::take(env, state, params.loan_token, caller, repaid)?;
+    Ok((seized, repaid))
+}
+
+/// Lend anything the contract has until the end of the call.
+pub fn flash_loan(env: &mut Env, state: &mut State, token: Address, assets: U256, data: Bytes) -> Outcome<()> {
+    if assets == U256::ZERO {
+        return Err(reasons::zero_assets());
+    }
+    let caller = env.caller();
+    events::flash_loan(env, caller, token, assets);
+    tokens::send(env, state, token, caller, assets)?;
+    i_callbacks::on_morpho_flash_loan(env, state, caller, assets, &data)?;
+    tokens::take(env, state, token, caller, assets)
+}
+
+// Who may act for whom.
+
+pub fn set_authorization(
+    env: &mut Env,
+    state: &mut State,
+    authorized: Address,
+    new_is_authorized: bool,
+) -> Outcome<()> {
+    let caller = env.caller();
+    let kept = state.is_authorized.at_mut(caller.bits()).at_mut(authorized.bits());
+    if new_is_authorized == (kept.get() != U256::ZERO) {
+        return Err(reasons::already_set());
+    }
+    kept.set(word_of(new_is_authorized));
+    events::set_authorization(env, caller, caller, authorized, new_is_authorized);
+    Ok(())
+}
+
+fn word_of(flag: bool) -> U256 {
+    if flag { U256::ONE } else { U256::ZERO }
+}
+
+/// Setting what is set already isn't refused here, since using up the number is of use too.
+pub fn set_authorization_with_sig(
+    env: &mut Env,
+    state: &mut State,
+    authorization: Authorization,
+    signature: Signature,
+) -> Outcome<()> {
+    let holder = authorization.authorizer;
+    if env.time() > authorization.deadline {
+        return Err(reasons::signature_expired());
+    }
+    let next = state.nonce.at_mut(holder.bits());
+    if authorization.nonce != next.get() {
+        return Err(reasons::invalid_nonce());
+    }
+    next.set(authorization.nonce + U256::ONE);
+
+    let mut data = Bytes::new(192);
+    // Authorization(address authorizer,address authorized,bool isAuthorized,uint256 nonce,uint256 deadline)
+    data.set_word(0, U256::new(0x81d0284fb0e2cde18d0553b06189d6f7, 0x613c96a01bb5b5e7828eade6a0dcac91));
+    data.set_word(32, holder.bits());
+    data.set_word(64, authorization.authorized.bits());
+    data.set_word(96, word_of(authorization.is_authorized));
+    data.set_word(128, authorization.nonce);
+    data.set_word(160, authorization.deadline);
+    let mut message = Bytes::new(66);
+    message.set_word(2, env.attached(0));
+    message.set_word(34, data.hash());
+    let first = message.word(0) | (U256::from(0x1901) << 240);
+    message.set_word(0, first);
+    let signer = signer(env, state, message.hash(), &signature);
+    if signer.bits() == U256::ZERO || holder != signer {
+        return Err(reasons::invalid_signature());
+    }
+
+    let caller = env.caller();
+    events::increment_nonce(env, caller, holder, authorization.nonce);
+    state.is_authorized.at_mut(holder.bits()).at_mut(authorization.authorized.bits()).set(word_of(authorization.is_authorized));
+    events::set_authorization(env, caller, holder, authorization.authorized, authorization.is_authorized);
+    Ok(())
+}
+
+/// Who signed this, or zero if nobody did.
+fn signer(env: &mut Env, state: &State, digest: U256, signature: &Signature) -> Address {
+    let mut data = Bytes::new(128);
+    data.set_word(0, digest);
+    data.set_word(32, U256::from(signature.v as u128));
+    data.set_word(64, signature.r);
+    data.set_word(96, signature.s);
+    // The contract at address 1 is part of the EVM. It gives nothing if the signature is wrong.
+    if env.look(state, Address::of(U256::ONE), &data) && env.answered() == 32 {
+        Address::of(env.answer().word(0))
+    } else {
+        Address::of(U256::ZERO)
+    }
+}
+
+fn check_authorized(env: &Env, state: &State, on_behalf: Address) -> Outcome<()> {
+    let caller = env.caller();
+    if caller == on_behalf || state.is_authorized.at(on_behalf.bits()).at(caller.bits()).get() != U256::ZERO {
+        Ok(())
+    } else {
+        Err(reasons::unauthorized())
+    }
+}
+
+// Health.
+
+fn check_healthy(env: &mut Env, state: &State, params: &MarketParams, id: U256, borrower: Address) -> Outcome<()> {
+    // Who owes nothing needs no price.
+    if state.position.at(id).at(borrower.bits()).debt.first() == 0 {
+        return Ok(());
+    }
+    let price = i_oracle::price(env, state, params.oracle)?;
+    if healthy_at(state, params, id, borrower, price) { Ok(()) } else { Err(reasons::insufficient_collateral()) }
+}
+
+/// Whether the collateral is worth enough at this price. The debt is rounded up and the most that may
+/// be borrowed down.
+fn healthy_at(state: &State, params: &MarketParams, id: U256, borrower: Address, price: U256) -> bool {
+    let debt = &state.position.at(id).at(borrower.bits()).debt;
+    let market = state.market.at(id);
+    let owed = to_assets_up(U256::from(debt.first()), market.borrowed(), market.borrow.second());
+    let most = w_mul_down(mul_div_down(U256::from(debt.second()), price, price_scale()), params.lltv);
+    most >= owed
+}

@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! The contract that holds every pool. After `PoolManager`, `ProtocolFees`, `Extsload` and `Exttload`.
+
+use crate::delta::{Delta, amount, negated, short};
+use crate::fail::{Outcome, padded, plain, silent, with, with_two};
+use crate::fees::{check, initial, is_protocol_fee};
+use crate::hooks::{Change, Trade};
+use crate::input::{Key, Span, address, bytes, fee, flag, key, list, need, price, tick};
+use crate::pool::{Order, Range};
+use crate::state::State;
+use crate::tick::word_of;
+use crate::{claims, currency, debts, fees, hooks};
+use evm::refuse::too_long;
+use evm::{Address, Bytes, Env, I256, U256};
+
+fn number(x: u32) -> U256 {
+    U256::from(x as u128)
+}
+
+fn truth(x: bool) -> U256 {
+    if x { U256::ONE } else { U256::ZERO }
+}
+
+fn done() -> Bytes {
+    Bytes::new(0)
+}
+
+fn only_unlocked(env: &Env) -> Outcome<()> {
+    if debts::is_unlocked(env) { Ok(()) } else { Err(plain(0x54e3ca0d)) }
+}
+
+/// The constructor left the contract's own address, which another contract's `delegatecall` doesn't have.
+fn no_delegate(env: &Env) -> Outcome<()> {
+    if env.this().bits() == env.attached(0) { Ok(()) } else { Err(plain(0x0d89438e)) }
+}
+
+/// Bytes as the only result: where they start, their length, and then themselves.
+fn wrap(inner: &Bytes, at: u32, len: u32) -> Bytes {
+    let mut out = Bytes::new(64 + padded(len));
+    out.set_word(0, U256::from(32));
+    out.set_word(32, number(len));
+    let mut i = 0;
+    while i + 32 <= len {
+        out.set_word(64 + i, inner.word(at + i));
+        i += 32;
+    }
+    if i < len {
+        let unused = 8 * (32 - (len - i));
+        // What comes after the end isn't part of the result.
+        let last = if at + i + 32 <= inner.len() {
+            inner.word(at + i) >> unused
+        } else {
+            inner.word(at + len - 32) & !(U256::MAX << (256 - unused))
+        };
+        out.set_word(64 + i, last << unused);
+    }
+    out
+}
+
+fn unlock(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 1)?;
+    let data = bytes(env, 0)?;
+    if debts::is_unlocked(env) {
+        return Err(plain(0x5090d6c6));
+    }
+    debts::set_unlocked(env, true);
+    let mut message = Bytes::new(68 + padded(data.len));
+    message.set_start(0x91dd7346);
+    message.set_word(4, U256::from(32));
+    message.set_word(36, number(data.len));
+    env.copy_input(data.at, data.len, &mut message, 68);
+    let caller = env.caller();
+    if !env.call(state, caller, U256::ZERO, &message) {
+        return Err(env.answer());
+    }
+    let answer = env.answer();
+    let size = answer.len();
+    if size < 32 {
+        return Err(silent());
+    }
+    let offset = answer.word(0);
+    if offset >> 32 != U256::ZERO || offset.low() + 31 >= size as u128 {
+        return Err(silent());
+    }
+    let at = offset.low() as u32;
+    if at + 32 > size {
+        // Solidity reads a length here that is partly outside. No contract that it compiles answers so.
+        return Err(silent());
+    }
+    let len = answer.word(at);
+    if len >> 64 != U256::ZERO {
+        too_long();
+    }
+    if len.low() + at as u128 + 32 > size as u128 {
+        return Err(silent());
+    }
+    let result = wrap(&answer, at + 32, len.low() as u32);
+    if debts::count(env) != U256::ZERO {
+        return Err(plain(0x5212cba1));
+    }
+    debts::set_unlocked(env, false);
+    Ok(result)
+}
+
+fn initialize(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 6)?;
+    let key = key(env)?;
+    let start = price(env, 5)?;
+    no_delegate(env)?;
+    if key.spacing > 32767 {
+        return Err(with(0xb70024f8, word_of(key.spacing)));
+    }
+    if key.spacing < 1 {
+        return Err(with(0xe9e90588, word_of(key.spacing)));
+    }
+    if key.currency0.bits() >= key.currency1.bits() {
+        return Err(with_two(0x6e6c9830, key.currency0.bits(), key.currency1.bits()));
+    }
+    if !hooks::is_valid(key.hooks, key.fee) {
+        return Err(with(0xe65af6a0, key.hooks.bits()));
+    }
+    let fee = initial(key.fee)?;
+    hooks::before_initialize(env, state, &key, start)?;
+    let id = key.id();
+    let tick = state.pools.at_mut(id).initialize(start, fee)?;
+    let event = U256::new(0xdd466e674ea557f56295e2d0218a125e, 0xa4b4f0f6f3307b95f85e6110838d6438);
+    let mut data = Bytes::new(160);
+    data.set_word(0, number(key.fee));
+    data.set_word(32, word_of(key.spacing));
+    data.set_word(64, key.hooks.bits());
+    data.set_word(96, start);
+    data.set_word(128, word_of(tick));
+    env.log4(event, id, key.currency0.bits(), key.currency1.bits(), &data);
+    hooks::after_initialize(env, state, &key, start, tick)?;
+    Ok(Bytes::of(word_of(tick)))
+}
+
+fn modify_liquidity(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 10)?;
+    let key = key(env)?;
+    let (lower, upper) = (tick(env, 5)?, tick(env, 6)?);
+    let change = Change { lower, upper, liquidity: I256::of(env.argument(7)), salt: env.argument(8) };
+    let data = bytes(env, 9)?;
+    only_unlocked(env)?;
+    no_delegate(env)?;
+    let id = key.id();
+    state.pools.at(id).check_initialized()?;
+    hooks::before_modify(env, state, &key, &change, &data)?;
+    let owner = env.caller();
+    let liquidity = short(change.liquidity)?;
+    let range = Range { owner, lower, upper, change: liquidity, spacing: key.spacing, salt: change.salt };
+    let (principal, fees) = state.pools.at_mut(id).modify(&range)?;
+    let delta = principal.plus(fees)?;
+    let event = U256::new(0xf208f4912782fd25c7f114ca3723a2d5, 0xdd6f3bcc3ac8db5af63baa85f711d5ec);
+    let mut out = Bytes::new(128);
+    out.set_word(0, word_of(lower));
+    out.set_word(32, word_of(upper));
+    out.set_word(64, change.liquidity.bits());
+    out.set_word(96, change.salt);
+    env.log3(event, id, owner.bits(), &out);
+    let (delta, part) = hooks::after_modify(env, state, &key, &change, delta, fees, &data)?;
+    if !part.is_nothing() {
+        debts::account_both(env, &key, part, key.hooks);
+    }
+    debts::account_both(env, &key, delta, owner);
+    Ok(Bytes::of_two(delta.word(), fees.word()))
+}
+
+fn swap(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 9)?;
+    let key = key(env)?;
+    let zero_for_one = flag(env, 5)?;
+    let trade = Trade { zero_for_one, amount: I256::of(env.argument(6)), limit: price(env, 7)? };
+    let data = bytes(env, 8)?;
+    only_unlocked(env)?;
+    no_delegate(env)?;
+    if trade.amount == I256::ZERO {
+        return Err(plain(0xbe8b8507));
+    }
+    let id = key.id();
+    state.pools.at(id).check_initialized()?;
+    let (amount, before, fee) = hooks::before_swap(env, state, &key, &trade, &data)?;
+    let order = Order { amount, spacing: key.spacing, zero_for_one, limit: trade.limit, fee };
+    let s = state.pools.at_mut(id).swap(&order)?;
+    if s.for_protocol != U256::ZERO {
+        let input = if zero_for_one { key.currency0 } else { key.currency1 };
+        let accrued = state.accrued.at_mut(input.bits());
+        accrued.set(accrued.get().wrapping_add(s.for_protocol));
+    }
+    let event = U256::new(0x40e9cecb9f5f1f1c5b9c97dec2917b7e, 0xe92e57ba5563708daca94dd84ad7112f);
+    let caller = env.caller();
+    let mut out = Bytes::new(192);
+    out.set_word(0, I256::from(s.delta.first).bits());
+    out.set_word(32, I256::from(s.delta.second).bits());
+    out.set_word(64, s.price);
+    out.set_word(96, U256::from(s.liquidity));
+    out.set_word(128, word_of(s.tick));
+    out.set_word(160, number(s.fee));
+    env.log3(event, id, caller.bits(), &out);
+    let (delta, part) = hooks::after_swap(env, state, &key, &trade, s.delta, &data, before)?;
+    if !part.is_nothing() {
+        debts::account_both(env, &key, part, key.hooks);
+    }
+    debts::account_both(env, &key, delta, caller);
+    Ok(Bytes::of(delta.word()))
+}
+
+fn donate(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 8)?;
+    let key = key(env)?;
+    let amounts = (env.argument(5), env.argument(6));
+    let data = bytes(env, 7)?;
+    only_unlocked(env)?;
+    no_delegate(env)?;
+    let id = key.id();
+    state.pools.at(id).check_initialized()?;
+    hooks::before_donate(env, state, &key, amounts, &data)?;
+    let delta = state.pools.at_mut(id).donate(amounts.0, amounts.1)?;
+    let caller = env.caller();
+    debts::account_both(env, &key, delta, caller);
+    let event = U256::new(0x29ef05caaff9404b7cb6d1c0e9bbae9e, 0xaa7ab2541feba1a9c4248594c08156cb);
+    env.log3(event, id, caller.bits(), &Bytes::of_two(amounts.0, amounts.1));
+    hooks::after_donate(env, state, &key, amounts, &data)?;
+    Ok(Bytes::of(delta.word()))
+}
+
+fn sync(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 1)?;
+    let token = address(env, 0)?;
+    if currency::is_native(token) {
+        debts::forget_currency(env);
+    } else {
+        let balance = currency::own_balance(env, state, token)?;
+        debts::sync(env, token, balance);
+    }
+    Ok(done())
+}
+
+fn take(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 3)?;
+    let (token, to, size) = (address(env, 0)?, address(env, 1)?, env.argument(2));
+    only_unlocked(env)?;
+    let caller = env.caller();
+    debts::account(env, token, negated(amount(size)?), caller);
+    currency::send(env, state, token, to, size)?;
+    Ok(done())
+}
+
+/// Count what came in since `sync` for this account.
+fn settle(env: &mut Env, state: &mut State, target: Address) -> Outcome<Bytes> {
+    only_unlocked(env)?;
+    let token = debts::synced_currency(env);
+    let paid = if currency::is_native(token) {
+        env.value()
+    } else {
+        if env.value() != U256::ZERO {
+            return Err(plain(0xb0ec849e));
+        }
+        let before = debts::synced_reserves(env);
+        let paid = currency::own_balance(env, state, token)? - before;
+        debts::forget_currency(env);
+        paid
+    };
+    debts::account(env, token, amount(paid)?, target);
+    Ok(Bytes::of(paid))
+}
+
+fn settle_for(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 1)?;
+    let target = address(env, 0)?;
+    settle(env, state, target)
+}
+
+/// Give up exactly what the caller could still take.
+fn clear(env: &mut Env) -> Outcome<Bytes> {
+    need(env, 2)?;
+    let (token, size) = (address(env, 0)?, env.argument(1));
+    only_unlocked(env)?;
+    let caller = env.caller();
+    let owed = debts::owed(env, token, caller);
+    let size = amount(size)?;
+    if I256::from(size) != owed {
+        return Err(plain(0xbda73abf));
+    }
+    debts::account(env, token, negated(size), caller);
+    Ok(done())
+}
+
+fn mint(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 3)?;
+    let (to, token, size) = (address(env, 0)?, Address::of(env.argument(1)), env.argument(2));
+    only_unlocked(env)?;
+    let caller = env.caller();
+    debts::account(env, token, negated(amount(size)?), caller);
+    claims::mint(env, state, to, token.bits(), size);
+    Ok(done())
+}
+
+fn burn(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 3)?;
+    let (from, token, size) = (address(env, 0)?, Address::of(env.argument(1)), env.argument(2));
+    only_unlocked(env)?;
+    let caller = env.caller();
+    debts::account(env, token, amount(size)?, caller);
+    claims::burn(env, state, from, token.bits(), size);
+    Ok(done())
+}
+
+fn update_fee(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 6)?;
+    let key = key(env)?;
+    let new = fee(env, 5)?;
+    if key.fee != fees::DYNAMIC || env.caller() != key.hooks {
+        return Err(plain(0x30d21641));
+    }
+    check(new)?;
+    state.pools.at_mut(key.id()).set_fee(new)?;
+    Ok(done())
+}
+
+fn only_controller(env: &Env, state: &State) -> Outcome<()> {
+    if env.caller().bits() == state.controller.get() { Ok(()) } else { Err(plain(0x48f5c3ed)) }
+}
+
+fn set_protocol_fee(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 6)?;
+    let key = key(env)?;
+    let new = fee(env, 5)?;
+    only_controller(env, state)?;
+    if !is_protocol_fee(new) {
+        return Err(with(0xa7abe2f7, number(new)));
+    }
+    let id = key.id();
+    state.pools.at_mut(id).set_protocol_fee(new)?;
+    let event = U256::new(0xe9c42593e71f84403b84352cd168d693, 0xe2c9fcd1fdbcc3feb21d92b43e6696f9);
+    env.log2(event, id, &Bytes::of(number(new)));
+    Ok(done())
+}
+
+fn collect(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 3)?;
+    let (to, token, asked) = (address(env, 0)?, address(env, 1)?, env.argument(2));
+    only_controller(env, state)?;
+    if !currency::is_native(token) && debts::synced_currency(env) == token {
+        return Err(plain(0xc79e5948));
+    }
+    let accrued = state.accrued.at_mut(token.bits());
+    let all = accrued.get();
+    let size = if asked == U256::ZERO { all } else { asked };
+    accrued.set(all - size);
+    currency::send(env, state, token, to, size)?;
+    Ok(Bytes::of(size))
+}
+
+/// Solidity's `Error("UNAUTHORIZED")` for everyone but the owner.
+fn only_owner(env: &Env, state: &State) -> Outcome<()> {
+    if env.caller().bits() == state.owner.get() {
+        return Ok(());
+    }
+    let mut out = Bytes::new(100);
+    out.set_start(0x08c379a0);
+    out.set_word(4, U256::from(32));
+    out.set_word(36, U256::from(12));
+    out.set_word(68, U256::from(0x554e415554484f52495a4544) << 160);
+    Err(out)
+}
+
+fn set_controller(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 1)?;
+    let new = address(env, 0)?.bits();
+    only_owner(env, state)?;
+    state.controller.set(new);
+    let event = U256::new(0xb4bd8ef53df690b9943d3318996006db, 0xb82a25f54719d8c8035b516a2a5b8acc);
+    env.log2(event, new, &done());
+    Ok(done())
+}
+
+fn log_owner(env: &mut Env, old: U256, new: U256) {
+    let event = U256::new(0x8be0079c531659141344cd1fd0a4f284, 0x19497f9722a3daafe3b4186f6b6457e0);
+    env.log3(event, old, new, &done());
+}
+
+fn transfer_ownership(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 1)?;
+    let new = address(env, 0)?.bits();
+    only_owner(env, state)?;
+    state.owner.set(new);
+    let caller = env.caller().bits();
+    log_owner(env, caller, new);
+    Ok(done())
+}
+
+fn read_one(env: &Env, state: &State, temporary: bool) -> Outcome<Bytes> {
+    need(env, 1)?;
+    Ok(Bytes::of(read(env, state, env.argument(0), temporary)))
+}
+
+fn read(env: &Env, state: &State, slot: U256, temporary: bool) -> U256 {
+    if temporary { env.temporary(slot) } else { env.peek(state, slot) }
+}
+
+/// Several slots, which follow each other or are listed in the input.
+fn read_many(env: &Env, state: &State, first: U256, listed: Option<Span>, count: u32, temporary: bool) -> Bytes {
+    let mut out = Bytes::new(64 + 32 * count);
+    out.set_word(0, U256::from(32));
+    out.set_word(32, number(count));
+    let (mut i, mut slot) = (0, first);
+    while i < count {
+        if let Some(list) = listed {
+            slot = env.word(list.at + 32 * i);
+        }
+        out.set_word(64 + 32 * i, read(env, state, slot, temporary));
+        slot = slot.wrapping_add(U256::ONE);
+        i += 1;
+    }
+    out
+}
+
+fn read_range(env: &Env, state: &State) -> Outcome<Bytes> {
+    need(env, 2)?;
+    let count = env.argument(1);
+    if count >> 24 != U256::ZERO {
+        // No block has the gas to read this many.
+        return Err(silent());
+    }
+    Ok(read_many(env, state, env.argument(0), None, count.low() as u32, false))
+}
+
+fn read_list(env: &Env, state: &State, temporary: bool) -> Outcome<Bytes> {
+    need(env, 1)?;
+    let list = list(env, 0, 32)?;
+    Ok(read_many(env, state, U256::ZERO, Some(list), list.len, temporary))
+}
+
+fn balance_of(env: &Env, state: &State) -> Outcome<Bytes> {
+    need(env, 2)?;
+    Ok(Bytes::of(state.balances.at(address(env, 0)?.bits()).at(env.argument(1)).get()))
+}
+
+fn is_operator(env: &Env, state: &State) -> Outcome<Bytes> {
+    need(env, 2)?;
+    Ok(Bytes::of(state.operators.at(address(env, 0)?.bits()).at(address(env, 1)?.bits()).get()))
+}
+
+fn allowance(env: &Env, state: &State) -> Outcome<Bytes> {
+    need(env, 3)?;
+    let of_owner = state.allowances.at(address(env, 0)?.bits());
+    Ok(Bytes::of(of_owner.at(address(env, 1)?.bits()).at(env.argument(2)).get()))
+}
+
+fn accrued(env: &Env, state: &State) -> Outcome<Bytes> {
+    need(env, 1)?;
+    Ok(Bytes::of(state.accrued.at(address(env, 0)?.bits()).get()))
+}
+
+fn supports(env: &Env) -> Outcome<Bytes> {
+    need(env, 1)?;
+    let word = env.argument(0);
+    if word << 32 != U256::ZERO {
+        return Err(silent());
+    }
+    Ok(Bytes::of(truth(claims::supports((word >> 224).low() as u32))))
+}
+
+fn transfer(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 3)?;
+    let to = address(env, 0)?;
+    let (id, size) = (env.argument(1), env.argument(2));
+    Ok(claims::transfer(env, state, to, id, size))
+}
+
+fn transfer_from(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 4)?;
+    let (from, to) = (address(env, 0)?, address(env, 1)?);
+    let (id, size) = (env.argument(2), env.argument(3));
+    Ok(claims::transfer_from(env, state, from, to, id, size))
+}
+
+fn approve(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 3)?;
+    let spender = address(env, 0)?;
+    let (id, size) = (env.argument(1), env.argument(2));
+    Ok(claims::approve(env, state, spender, id, size))
+}
+
+fn set_operator(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    need(env, 2)?;
+    let operator = address(env, 0)?;
+    let approved = flag(env, 1)?;
+    Ok(claims::set_operator(env, state, operator, approved))
+}
+
+pub fn main(env: &mut Env, state: &mut State) -> Result<Bytes, Bytes> {
+    if env.size() < 4 {
+        return Err(silent());
+    }
+    let selector = env.selector();
+    if env.value() != U256::ZERO && selector != 0x11da60b4 && selector != 0x3dd45adb {
+        return Err(silent());
+    }
+    match selector {
+        0xf3cd914c => swap(env, state),
+        0x5a6bcfda => modify_liquidity(env, state),
+        0x48c89491 => unlock(env, state),
+        0x11da60b4 => {
+            let caller = env.caller();
+            settle(env, state, caller)
+        }
+        0x3dd45adb => settle_for(env, state),
+        0xa5841194 => sync(env, state),
+        0x0b0d9c09 => take(env, state),
+        0xf135baaa => read_one(env, state, true),
+        0x9bf6645f => read_list(env, state, true),
+        0x1e2eaeaf => read_one(env, state, false),
+        0x35fd631a => read_range(env, state),
+        0xdbd035ff => read_list(env, state, false),
+        0x156e29f6 => mint(env, state),
+        0xf5298aca => burn(env, state),
+        0x80f0b44c => clear(env),
+        0x234266d7 => donate(env, state),
+        0x6276cbbe => initialize(env, state),
+        0x52759651 => update_fee(env, state),
+        0x00fdd58e => balance_of(env, state),
+        0x598af9e7 => allowance(env, state),
+        0xb6363cf2 => is_operator(env, state),
+        0x095bcdb6 => transfer(env, state),
+        0xfe99049a => transfer_from(env, state),
+        0x426a8493 => approve(env, state),
+        0x558a7297 => set_operator(env, state),
+        0x01ffc9a7 => supports(env),
+        0x97e8cd4e => accrued(env, state),
+        0x7e87ce7d => set_protocol_fee(env, state),
+        0x2d771389 => set_controller(env, state),
+        0x8161b874 => collect(env, state),
+        0xf02de3b2 => Ok(Bytes::of(state.controller.get())),
+        0x8da5cb5b => Ok(Bytes::of(state.owner.get())),
+        0xf2fde38b => transfer_ownership(env, state),
+        _ => Err(silent()),
+    }
+}
+
+/// Takes the first owner, and leaves the contract's address after its code.
+pub fn create(env: &mut Env, state: &mut State) -> Result<Bytes, Bytes> {
+    let owner = env.attached(0);
+    if env.value() != U256::ZERO || owner >> 160 != U256::ZERO {
+        return Err(silent());
+    }
+    state.owner.set(owner);
+    log_owner(env, U256::ZERO, owner);
+    Ok(Bytes::of(env.this().bits()))
+}

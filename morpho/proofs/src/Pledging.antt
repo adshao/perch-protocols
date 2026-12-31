@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The collateral.
+from package.proofs.Calls use supplyCollateral, withdrawCollateral
+from package.proofs.Rules use Right_for_all, Right_for_holder_if_healthy
+from std.Path use refl
+
+pub supplyCollateral-right : Right_for_all supplyCollateral
+unfolding lifter.World.binary lifter.World.unary
+supplyCollateral-right = (refl, refl)
+pub withdrawCollateral-right : Right_for_holder_if_healthy 196 withdrawCollateral
+unfolding lifter.World.binary lifter.World.unary
+withdrawCollateral-right = (refl, refl)

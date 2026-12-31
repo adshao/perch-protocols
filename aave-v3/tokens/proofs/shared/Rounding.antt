@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- How Aave turns an amount into shares: it rounds to the nearest, so either side may gain half a share.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Nat use mod-add-div, mod-lt
+from std.Path use ◌≡◌
+
+abbrev pub RAY : ℕ
+RAY = 1000000000000000000000000000
+
+-- That so many shares, each worth `index` / RAY, are this amount but for half a share.
+abbrev pub Fair_shares : ℕ → ℕ → ℕ → Type 0
+Fair_shares shares amount index = (2 * (shares * index) ≤ 2 * (RAY * amount) + index) × (2 * (RAY * amount) ≤ 2 * (shares * index) + index)
+
+pub nearest : (a i : ℕ) → 0 < i → Fair_shares ((i / 2 + RAY * a) / i) a i
+nearest a i p =
+  let n : ℕ = i / 2 + RAY * a in
+  let m : n % i + i * (n / i) ≡ n = mod-add-div n i in
+  let l : n % i < i = mod-lt n p in
+  let c : i * (n / i) ≡ n / i * i = grind in
+  let h : i % 2 + 2 * (i / 2) ≡ i = mod-add-div i 2 in
+  let r : i % 2 < 2 = mod-lt i omega in
+  (omega (m, c, h), omega (m, l, c, h, r))

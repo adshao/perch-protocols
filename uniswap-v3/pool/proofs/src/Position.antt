@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- A position's liquidity changes in a stretch of the pool's bytecode that has a proof of its own. What it was asked for
+-- and what it gave is known, and that the pool was shut and called nobody. How it works out what the liquidity is worth
+-- isn't.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from contract use table
+from lifter.Cases use Step, Went
+from lifter.Facts use chain_of, evals, world, written
+from lifter.Fields use field, same_bytes, same_bytes-is
+from lifter.History use Turn, turn, turn-is
+from lifter.Places use Facts, Known, both_true, right
+from lifter.Program use returned
+from lifter.Stretch use Stage
+from lifter.Sums use is, is-is
+from lifter.Terms use Data, Exp, Fair, Scene, chain_at, duo, empty, eval, eval-small, num, part, total, width
+from lifter.Trail use fates_of
+from lifter.Walk use SChain, news, resumed
+from lifter.World use Call, Chain, Outside, W, World, arg, binary
+from loops use CHANGE, LOWER, UPPER, WHO, WORTH0, WORTH1
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Slots use alike_bits, only_open-is, rests, rests_in
+from package.proofs.Sent use with_open
+
+-- From u to z by the stretch of this list, which found these words on the stack and left those. It began in the pool's
+-- storage, but shut, and all that isn't the pool's stayed as it was.
+abbrev pub Did : {Rest : Type 0} → Outside Rest → Call → List Stage → List ℕ → List ℕ → Chain Rest → Chain Rest → Type 0
+Did O C qs st gs u z = (n : ℕ) × ((l : ℕ) × ((v : World _) × ((v' : World _) × ((fates_of O C table n qs 0 st v ≡ returned (l ∷ gs) v') ×
+  (((v.chain.rest ≡ u.rest) × ((x : ℕ) → v.chain.storage x ≡ with_open 0 u.storage x)) × ((v'.chain ≡ z) × (z.rest ≡ u.rest)))))))
+
+-- That it changed the liquidity of this account's position between these ticks by so much, a number of 128 bits with a
+-- sign, and found that to be worth so much of each token: two words with a sign.
+abbrev pub Changes : {Rest : Type 0} → Outside Rest → Call → List Stage → (who lower upper change : ℕ) → (w0 w1 : ℕ) → Chain Rest → Chain Rest → Type 0
+Changes O C qs who lower upper change w0 w1 u z = (st : List ℕ) × ((gs : List ℕ) × (Did O C qs st gs u z ×
+  (((arg WHO st % 2 ^ 160 ≡ who % 2 ^ 160) × ((arg LOWER st % 2 ^ 24 ≡ lower % 2 ^ 24) × (arg UPPER st % 2 ^ 24 ≡ upper % 2 ^ 24))) × ((arg CHANGE st % 2 ^ 128 ≡ change % 2 ^ 128) × ((w0 ≡ arg WORTH0 gs) × (w1 ≡ arg WORTH1 gs))))))
+
+-- What a call gives back: two words.
+abbrev pub Two : ℕ → ℕ → ℕ → ℕ → Type 0
+Two n b x y = (n ≡ 64) × (b ≡ x * W + y)
+
+-- One of these terms.
+abbrev pub pick : ℕ → List Exp → Exp
+pick i [] = num 0
+pick zero (x ∷ xs) = x
+pick (suc i) (x ∷ xs) = pick i xs
+
+abbrev pub given_at : ℕ → Turn → Exp
+given_at i h = pick i (news (suc h.number) h.many h.below)
+
+-- Whether it was the first stretch of its list, from the pool's storage at first, but shut.
+abbrev pub from_shut : Facts → Turn → Bool
+from_shut f h = eqb h.which 0 && (eqb h.before.chain.epoch 0 && rests f false h.before.chain)
+abbrev alike_low : Facts → ℕ → Exp → Exp → Bool
+alike_low f n a b = is (field f a 0 n) (field f b 0 n)
+abbrev pub asks_for : Facts → Turn → Exp → Exp → Exp → Bool
+asks_for f h who lower upper = alike_low f 160 (pick WHO h.finds) who && (alike_low f 24 (pick LOWER h.finds) lower && alike_low f 24 (pick UPPER h.finds) upper)
+abbrev pub adds_so : Facts → Turn → Exp → Bool
+adds_so f h amount = alike_low f 128 (pick CHANGE h.finds) amount
+-- Its negative, which may have a longer sign.
+abbrev inside : Exp → Exp
+inside e = cond (is e (duo 11 (num 15) (right e))) (right e) e
+abbrev pub takes_so : Facts → Turn → Exp → Bool
+takes_so f h amount = let e : Exp = pick CHANGE h.finds in let i : Exp = inside e in alike_low f 128 e i && (is i (duo 3 (num 0) (right i)) && alike_low f 128 (right i) amount)
+
+abbrev pub two_words : Facts → Data → Exp → Exp → Bool
+two_words f d x y = same_bytes 20 f d (part 32 x (part 32 y empty))
+
+-- What a stretch of this list found and left, by the way through the tree.
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  pub pick-is : (i : ℕ) → (xs : List Exp) → arg i (evals G xs) ≡ va (pick i xs)
+  pick-is i [] = refl
+  pick-is zero (x ∷ xs) = refl
+  pick-is (suc i) (x ∷ xs) = pick-is i xs
+
+  low-is : (n : ℕ) → n ≤ 256 → (a b : Exp) → alike_low f n a b ≡ true → va a % 2 ^ n ≡ va b % 2 ^ n
+  low-is n l a b h = ap (λ t. t % 2 ^ n) (sym (native.Nat.div-one (va a))) ∙ alike_bits G fair f kn a b 0 0 n (omega l) (omega l) h ∙ ap (λ t. t % 2 ^ n) (native.Nat.div-one (va b))
+
+  -- The words and the chain after it.
+  abbrev pub left_by : Turn → List ℕ
+  left_by h = evals G (news (suc h.number) h.many h.below)
+
+  pub did-is : (n : ℕ) → (qs : List Stage) → ((k : ℕ) → (st : List ℕ) → (v : World Rest) → G.fates k st v ≡ fates_of G.outside G.call table n qs k st v) → (p : List Step) → Went G p →
+    (h : Turn) → turn p ≡ some h → from_shut f h ≡ true → Did G.outside G.call qs (evals G h.finds) (left_by h) G.first (chain_at G (suc h.number))
+  did-is n qs same p w h t k =
+    let d : _ = turn-is G p h t w in let u : _ = both_true _ _ k in let v : _ = both_true _ _ (u.1) in
+    let e : h.before.chain.epoch ≡ 0 = (eqb-eq-true_iff h.before.chain.epoch 0).0 (v.0) in
+    (n, (h.goes_to, (world G h.before, (world G (resumed h.number h.many h.before []),
+      (sym (same 0 (evals G h.finds) (world G h.before)) ∙ ap (λ k. G.fates k (evals G h.finds) (world G h.before)) (sym ((eqb-eq-true_iff h.which 0).0 (u.0))) ∙ d.0,
+        ((ap (λ n. (chain_at G n).rest) e, begins h.before.chain e (v.1)), (refl, d.1 ∙ ap (λ n. (chain_at G n).rest) e)))))))
+    where
+      begins : (s : SChain) → s.epoch ≡ 0 → rests f false s ≡ true → (x : ℕ) → (chain_of G s).storage x ≡ with_open 0 G.first.storage x
+      begins s e h x = subst (λ n. rests_in f false n s.stored ≡ true → written G (chain_at G n).storage s.stored x ≡ with_open 0 G.first.storage x) (sym e) (wrote s.stored) h
+        where
+          wrote : (ws : List (Exp × Exp)) → rests_in f false 0 ws ≡ true → written G G.first.storage ws x ≡ with_open 0 G.first.storage x
+          wrote [] h = absurd (grind_qf h)
+          wrote (y ∷ ws) h = only_open-is G fair f kn 0 0 omega (y ∷ ws) h x
+
+  pub asks_for-is : (h : Turn) → (who lower upper : Exp) → asks_for f h who lower upper ≡ true →
+    (arg WHO (evals G h.finds) % 2 ^ 160 ≡ va who % 2 ^ 160) × ((arg LOWER (evals G h.finds) % 2 ^ 24 ≡ va lower % 2 ^ 24) × (arg UPPER (evals G h.finds) % 2 ^ 24 ≡ va upper % 2 ^ 24))
+  asks_for-is h who lower upper k = let u : _ = both_true _ _ k in let v : _ = both_true _ _ (u.1) in
+    (ap (λ t. t % 2 ^ 160) (pick-is WHO h.finds) ∙ low-is 160 omega (pick WHO h.finds) who (u.0), (ap (λ t. t % 2 ^ 24) (pick-is LOWER h.finds) ∙ low-is 24 omega (pick LOWER h.finds) lower (v.0), ap (λ t. t % 2 ^ 24) (pick-is UPPER h.finds) ∙ low-is 24 omega (pick UPPER h.finds) upper (v.1)))
+
+  pub adds_so-is : (h : Turn) → (amount : Exp) → adds_so f h amount ≡ true → arg CHANGE (evals G h.finds) % 2 ^ 128 ≡ va amount % 2 ^ 128
+  adds_so-is h amount k = ap (λ t. t % 2 ^ 128) (pick-is CHANGE h.finds) ∙ low-is 128 omega (pick CHANGE h.finds) amount k
+
+  pub takes_so-is : (h : Turn) → (amount : Exp) → takes_so f h amount ≡ true → arg CHANGE (evals G h.finds) % 2 ^ 128 ≡ (2 ^ 128 - va amount % 2 ^ 128) % 2 ^ 128
+  unfolding binary
+  takes_so-is h amount k =
+    let e : Exp = pick CHANGE h.finds in let i : Exp = inside e in let u : _ = both_true _ _ k in let v : _ = both_true _ _ (u.1) in
+    ap (λ t. t % 2 ^ 128) (pick-is CHANGE h.finds) ∙ low-is 128 omega e i (u.0) ∙ ap (λ t. va t % 2 ^ 128) (is-is i (duo 3 (num 0) (right i)) (v.0)) ∙ less (va (right i)) (va amount) (eval-small G fair (right i)) (low-is 128 omega (right i) amount (v.1))
+    where
+      less : (x y : ℕ) → x < W → x % 2 ^ 128 ≡ y % 2 ^ 128 → binary 3 0 x % 2 ^ 128 ≡ (2 ^ 128 - y % 2 ^ 128) % 2 ^ 128
+      less x y l h = omega (l, h)
+
+  pub two_words-is : (d : Data) → (x y : Exp) → two_words f d x y ≡ true → Two (width G d) (total G d 0) (va x) (va y)
+  two_words-is d x y h = let u : _ = same_bytes-is G fair f kn 20 d (part 32 x (part 32 y empty)) h in (u.1, u.0 0 ∙ row (va x) (va y))
+    where
+      row : (a b : ℕ) → (0 * 256 ^ 32 + a) * 256 ^ 32 + b ≡ a * W + b
+      row a b = omega

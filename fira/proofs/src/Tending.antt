@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Changed from morpho/proofs/src/Tending.antt.
+-- A market itself: that it is made, that its interest is added, and its fee.
+from package.proofs.Calls use accrueInterest, createMarket, setFee
+from package.proofs.Rules use Right_for_all, Right_if_named
+from std.Path use refl
+
+pub accrueInterest-right : Right_for_all accrueInterest
+unfolding lifter.World.binary lifter.World.unary
+accrueInterest-right = (refl, refl)
+pub createMarket-right : Right_if_named 0 createMarket
+unfolding lifter.World.binary lifter.World.unary
+createMarket-right = (refl, refl)
+pub setFee-right : Right_if_named 0 setFee
+unfolding lifter.World.binary lifter.World.unary
+setFee-right = (refl, refl)

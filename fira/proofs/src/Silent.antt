@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- A rule for functions with a loop, leg by leg: such a call writes nothing at all to storage.
+from Prim.Native.Nat use ℕ, suc
+from lifter.Cases use judge_all, ordered, End, Step, Went, call, gave, refused, staged, test, worked, ending
+from lifter.Facts use chain_of, request_of, written
+from lifter.Kept use Among, Calls, calls-known, facts_of, own_code, start_of
+from lifter.Legs use At, scene_at, scene_first, Checks, Post, every-run, first_leg, legs_right, arrives, leg-chain, leg-order, leg_from
+from lifter.Machine use nth, Code, at, ended, run
+from lifter.Places use both_true
+from lifter.Program use Table
+from lifter.Sound use Closed, Right
+from lifter.Terms use Exp, Ordinary, Scene, Words, chain_at
+from lifter.Walk use SChain, Tree
+from lifter.World use Call, Chain, Ending, Outside, Request, World, begun, evm, gives_back, reverts
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub blank : List (Exp × Exp) → Bool
+blank [] = true
+blank (w ∷ ws) = false
+
+-- Whether nothing was written, from the start of the leg on.
+abbrev silent : ℕ → List Step → SChain → Bool
+silent b [] s = eqb s.epoch b && blank s.stored
+silent b (worked i n xs ∷ p) s = silent b p s
+silent b (staged i n xs t l g zs ∷ p) s = false
+silent b (test e t ∷ p) s = silent b p s
+silent b (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (blank s.stored && (own_code q.kind && silent b p t)) (silent b p s)
+
+abbrev silent_end : ℕ → List Step → End → Bool
+silent_end b p (gave d c) = silent b p c
+silent_end b p (refused d) = true
+
+abbrev pub checks : Checks
+checks = record { ends = λ i p x. silent_end (start_of i) p x; leaves = λ i j p xs s. silent (start_of i) p s.chain }
+
+-- That calls of others keep the word too: they can only change it by calls of this contract.
+abbrev pub Kept_by : {Rest : Type 0} → ℕ → Outside Rest → Type 0
+Kept_by k O = (r : Request) → own_code r.kind ≡ true → (c : Chain _) → (O.calls r c).chain.storage k ≡ c.storage k
+
+mod _ {Rest : Type 0} (G : Scene Rest) (k : ℕ) (others : Kept_by k G.outside) where
+  blank-is : (ws : List (Exp × Exp)) → blank ws ≡ true → (s : ℕ → ℕ) → written G s ws k ≡ s k
+  blank-is [] h s = refl
+  blank-is (w ∷ ws) h s = absurd (grind_qf h)
+
+  pub silent-is : (b : ℕ) → (p : List Step) → (s : SChain) → silent b p s ≡ true → Went G p → (chain_of G s).storage k ≡ (chain_at G b).storage k
+  silent-is b [] s h w = let u : _ = both_true _ _ h in blank-is s.stored (u.1) (chain_at G s.epoch).storage ∙ ap (λ n. (chain_at G n).storage k) ((eqb-eq-true_iff s.epoch b).0 (u.0))
+  silent-is b (worked i n xs ∷ p) s h w = silent-is b p s h (w.1)
+  silent-is b (staged i n xs t l g zs ∷ p) s h w = absurd (grind_qf h)
+  silent-is b (test e t ∷ p) s h w = silent-is b p s h (w.1)
+  silent-is b (call i q t ∷ p) s h w = go (eqb s.epoch (suc i)) refl h (λ h. silent-is b p t h (w.1)) (λ h. silent-is b p s h (w.1))
+    where
+      go : (y : Bool) → eqb s.epoch (suc i) ≡ y → cond y (blank s.stored && (own_code q.kind && silent b p t)) (silent b p s) ≡ true →
+        (silent b p t ≡ true → (chain_of G t).storage k ≡ (chain_at G b).storage k) → (silent b p s ≡ true → (chain_of G s).storage k ≡ (chain_at G b).storage k) → (chain_of G s).storage k ≡ (chain_at G b).storage k
+      go true e h f g = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+        blank-is s.stored (u.0) (chain_at G s.epoch).storage ∙ ap (λ n. (chain_at G n).storage k) ((eqb-eq-true_iff _ _).0 e) ∙ ap (λ a. a.chain.storage k) (w.0) ∙ others (request_of G q) (v.0) (chain_of G t) ∙ f (v.1)
+      go false e h f g = g h
+
+-- What a call leaves: this word of storage as it was.
+abbrev pub Leaves : {Rest : Type 0} → ℕ → Chain Rest → Ending Rest → Type 0
+Leaves k c (gives_back n b d) = d.storage k ≡ c.storage k
+Leaves k c (reverts n b) = Unit
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) (code : Code) (T : Table) (lifted : Right code T) (closed : Closed code)
+    (ps : List Post) (n k : ℕ) (legs : legs_right ps T n checks 0 ps ≡ true) (others : Kept_by k O) where
+  abbrev S0 : Calls → Scene Rest
+  S0 ns = scene_first O C ord c w code T lifted closed ps n checks legs (facts_of ns)
+  abbrev S1 : (i : ℕ) → (q : Post) → nth i ps ≡ some q → (st : List ℕ) → (v : World Rest) → At O C ord c w q st v → Scene Rest
+  S1 i q e st v here = scene_at O C ord c w code T lifted closed ps n checks legs i q e st v here
+
+  pub silent-rule : (ns : Calls) → (let t : Tree = first_leg ps T n (facts_of ns) in ordered 0 t && judge_all true (checks.ends 0) (arrives ps (checks.leaves 0)) [] t) ≡ true → Among ns C →
+    (m : ℕ) → (o : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended o → Leaves k c o
+  silent-rule ns right to =
+    every-run O C ord c w code T lifted closed ps n checks legs P (Leaves k c)
+      (λ i q e st v here p j s xs y h fair g kn. silent-is (S1 i q e st v here) k others 1 s y.chain h g ∙ first i q e st v here ∙ p)
+      (λ i q e st v here p s x h fair g. out (S1 i q e st v here) others 1 s x h g (first i q e st v here ∙ p))
+      (facts_of ns) right (calls-known (S0 ns) ord.inputs ns to)
+      (λ j s xs y h fair g kn. silent-is (S0 ns) k others 0 s y.chain h g)
+      (λ s x h fair g. out (S0 ns) others 0 s x h g refl)
+    where
+      P : ℕ → List ℕ → World Rest → Type 0
+      P i st v = v.chain.storage k ≡ c.storage k
+      first : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → (chain_at (S1 i q e st v here) 1).storage k ≡ v.chain.storage k
+      first i q e st v here = ap (λ (d : Chain Rest). d.storage k) (leg-chain O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n checks legs i q e))
+      out : (G : Scene Rest) → (others : Kept_by k G.outside) → (b : ℕ) → (s : List Step) → (x : End) → silent_end b s x ≡ true → Went G s → (chain_at G b).storage k ≡ c.storage k → Leaves k c (ending G x)
+      out G others b s (gave a y) h g e = silent-is G k others b s y h g ∙ e
+      out G others b s (refused d) h g e = tt

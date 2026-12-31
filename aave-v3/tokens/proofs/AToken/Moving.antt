@@ -1,0 +1,136 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What a transfer does to the shares of two users: the one gets what the other loses, and it is what the amount is
+-- worth at the index that the pool gives.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌%◌, ◌^◌, ◌≤◌
+from lifter.Cases use Step, Went, call, staged, test, worked
+from lifter.Course use Rule
+from lifter.Facts use binary-low, chain_of, request_of
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, none-not, some-is
+from lifter.Sums use affirmed, is, is-is, or, or-is, takes, takes-is
+from lifter.Terms use Data, Exp, Fair, Scene, chain_at, duo, empty, eval, held, num, part, reply, total, width
+from lifter.Walk use SChain, SRequest
+from lifter.World use Chain, Outside, Request, W, binary, bit, fetch
+from native.Bool use eqb, eqb-eq-true_iff
+from reading use shown
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Layout use ASSET, TOTAL
+from package.proofs.Orders use Order, POOL, address, is_data, is_data-is, same-is, shown-is
+from package.proofs.Rounding use Fair_shares
+from package.proofs.Shares use LOW, constant, cut_more_by, cut_more_by-is, fair, fair-is, from, less_by, less_by-is, low, low-is, nearest_to, shares_of, to, with_last, with_last-is
+
+-- getReserveNormalizedIncome(asset)
+abbrev INCOME : ℕ
+INCOME = 0xd15e0053
+
+-- That the pool gave this index for the token's asset when it was asked.
+abbrev pub Given : {Rest : Type 0} → Outside Rest → (ℕ → ℕ) → ℕ → Type 0
+Given O first index = (r : Request) × ((d : Chain _) ×
+  (((r.kind ≡ 250) × ((r.target ≡ POOL) × ((r.input ≡ INCOME * W + address (first ASSET)) × (r.size ≡ 36)))) × (index ≡ fetch 32 (O.calls r d).bytes 0)))
+
+-- Shares for this amount go from the user with the word u to the one with the word v, who can be the same.
+abbrev pub Moved : {Rest : Type 0} → Outside Rest → (ℕ → ℕ) → ℕ → ℕ → ℕ → Rule
+Moved O first u v a s t = (i : ℕ) × (Given O first i × ((q : ℕ) × (Fair_shares q a i × ((t TOTAL ≡ s TOTAL) × ((q ≤ shares_of u s) ×
+  (((u ≡ v) × (shares_of u t ≡ shares_of u s)) ⊎ ((u ≡ v → ⊥) × ((shares_of u t + q ≡ shares_of u s) × (shares_of v t ≡ shares_of v s + q)))))))))
+
+abbrev question : Data
+question = part 4 (num INCOME) (part 32 (shown (held 0 (num ASSET))) empty)
+abbrev asks_index : SRequest → Bool
+asks_index q = eqb q.kind 250 && (is q.target (num POOL) && is_data q.input question)
+
+-- The number of the call that asked for the index.
+abbrev index_at : List Step → Option ℕ
+index_at [] = none
+index_at (worked i n xs ∷ p) = index_at p
+index_at (staged i k xs t l g zs ∷ p) = index_at p
+index_at (test e b ∷ p) = index_at p
+index_at (call i q t ∷ p) = cond (asks_index q) (some i) (index_at p)
+
+mod _ (f : Facts) (u v a : Exp) where
+  abbrev differ : Bool
+  differ = or (denied f (duo 20 u v)) (denied f (duo 20 v u))
+  abbrev agree : Bool
+  agree = or (affirmed f (duo 20 u v)) (affirmed f (duo 20 v u))
+
+  -- The shares are taken away and given back.
+  abbrev there_and_back : Exp → Exp → Exp → Bool
+  there_and_back q x y = is x (duo 22 (num LOW) (duo 1 q (duo 3 y q))) && takes f y q
+  abbrev moved_by : Exp → SChain → Bool
+  moved_by i s = let n : ℕ = s.epoch in let q : Exp = nearest_to f a i in fair f a i && (with_last f n (num TOTAL) s.stored (λ t. is t (held n (num TOTAL))) &&
+    or (differ && with_last f n u s.stored (λ x. with_last f n v s.stored (λ y. less_by f q (low f x) (low f (held n u)) && cut_more_by f q (low f y) (low f (held n v)))))
+      (agree && with_last f n v s.stored (λ y. or (there_and_back q (low f y) (low f (held n u))) (there_and_back q (low f y) (low f (held n v))))))
+  -- Whether these writes are such a transfer. A way on which the two words are the same and not the same is none.
+  abbrev pub moved : List Step → SChain → Bool
+  moved p s = or (differ && agree) (elim (index_at p) [ none ↦ false | some i ↦ moved_by (reply i 0) s ])
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair-scene : Fair G) (f : Facts) (kn : Known G f) (u v a : Exp) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  index-is : (o : Order) → (p : List Step) → Went G p → (i : ℕ) → index_at p ≡ some i → Given G.outside G.first.storage (va (reply i 0))
+  index-is o [] w i h = absurd (none-not i h)
+  index-is o (worked j n xs ∷ p) w i h = index-is o p (w.1) i h
+  index-is o (staged j k xs t l g zs ∷ p) w i h = index-is o p (w.1) i h
+  index-is o (test e b ∷ p) w i h = index-is o p (w.1) i h
+  index-is o (call j r t ∷ p) w i h = by_case _ (asks_index r)
+    (λ y. let e : j ≡ i = some-is j i (subst (λ z. cond z (some j) (index_at p) ≡ some i) y h) in let x : _ = both_true _ _ y in let z : _ = both_true _ _ (x.1) in
+      let d : r.input ≡ question = is_data-is r.input question (z.1) in
+      (request_of G r, (chain_of G t, (((eqb-eq-true_iff r.kind 250).0 (x.0), (ap (λ z. va z % 2 ^ 160) (is-is r.target (num POOL) (z.0)) ∙ omega,
+        (ap (λ d. total G d 0) d ∙ (λ k. INCOME * W + shown-is G fair-scene f kn o (held 0 (num ASSET)) k), ap (width G) d))),
+        ap (λ k. fetch 32 (G.answers k).bytes 0) (sym e) ∙ ap (λ a. fetch 32 a.bytes 0) (w.0)))))
+    (λ y. index-is o p (w.1) i (subst (λ z. cond z (some j) (index_at p) ≡ some i) y h))
+
+  different : (x y : ℕ) → binary 20 x y ≡ 0 → x ≡ y → ⊥
+  unfolding binary
+  different x y e q = one-not (sym (ap bit ((eqb-eq-true_iff x y).1 q)) ∙ e)
+    where
+      one-not : bit true ≡ 0 → ⊥
+      one-not h = grind_qf h
+  differ-is : differ f u v a ≡ true → va u ≡ va v → ⊥
+  differ-is h = or-is _ _ (λ q. different _ _ (denied-is G fair-scene f kn (duo 20 u v) q)) (λ q e. different _ _ (denied-is G fair-scene f kn (duo 20 v u) q) (sym e)) h
+  agree-is : agree f u v a ≡ true → va u ≡ va v
+  agree-is h = or-is _ _ (λ q. same-is G fair-scene f kn u v q) (λ q. sym (same-is G fair-scene f kn v u q)) h
+
+  back-is : (q x y : Exp) → va y ≤ LOW → there_and_back f u v a q x y ≡ true → (va q ≤ va y) × (va x ≡ va y)
+  unfolding binary
+  back-is q x y l h = let z : _ = both_true _ _ h in let t : _ = takes-is G fair-scene f kn y q (z.1) in
+    (t.0, ap va (is-is x (duo 22 (num LOW) (duo 1 q (duo 3 y q))) (z.0)) ∙ ap (λ k. binary 22 k (va (duo 1 q (duo 3 y q)))) (constant G fair-scene f kn LOW omega)
+      ∙ binary-low 128 (va (duo 1 q (duo 3 y q))) ∙ ap (λ k. (va q + k) % W % 2 ^ 128) (t.1) ∙ omega (t.0, l))
+
+  moved_by-is : (i : ℕ) → (s : SChain) → Given G.outside G.first.storage (va (reply i 0)) → moved_by f u v a (reply i 0) s ≡ true → Moved G.outside G.first.storage (va u) (va v) (va a) (from G fair-scene f kn s) (to G fair-scene f kn s)
+  moved_by-is i s g h =
+    let z : _ = both_true _ _ h in let z' : _ = both_true _ _ (z.1) in let q : Exp = nearest_to f a (reply i 0) in
+    let F : ℕ → ℕ = from G fair-scene f kn s in let T : ℕ → ℕ = to G fair-scene f kn s in
+    let at : va (num TOTAL) ≡ TOTAL = constant G fair-scene f kn TOTAL omega in
+    let same_total : T TOTAL ≡ F TOTAL = with_last-is G fair-scene f kn s (num TOTAL) _ (z'.0) (λ t e r. ap T (sym at) ∙ e ∙ ap va (is-is t (held s.epoch (num TOTAL)) r) ∙ ap F at) in
+    let fu : va (low f (held s.epoch u)) ≡ shares_of (va u) F = low-is G fair-scene f kn (held s.epoch u) in
+    let fv : va (low f (held s.epoch v)) ≡ shares_of (va v) F = low-is G fair-scene f kn (held s.epoch v) in
+    let whole : (y : Exp) → (k : ℕ) → T k ≡ va y → shares_of k T ≡ va (low f y) = λ y k e. ap (λ k. k % 2 ^ 128) e ∙ sym (low-is G fair-scene f kn y) in
+    (va (reply i 0), (g, (va q, (fair-is G fair-scene f kn a (reply i 0) (z.0), (same_total,
+      or-is _ _
+        (λ c. let c' : _ = both_true _ _ c in with_last-is G fair-scene f kn s u _ (c'.1) (λ x ex r. with_last-is G fair-scene f kn s v _ r (λ y ey r.
+          let d : _ = both_true _ _ r in
+          let l : va (low f x) + va q ≡ va (low f (held s.epoch u)) = less_by-is G fair-scene f kn q (low f x) (low f (held s.epoch u)) (d.0) in
+          let m : va (low f y) ≡ va (low f (held s.epoch v)) + va q = cut_more_by-is G fair-scene f kn q (low f y) (low f (held s.epoch v)) (d.1) in
+          (omega (l, fu), inr (differ-is (c'.0), (omega (l, fu, whole x (va u) ex), omega (m, fv, whole y (va v) ey)))))))
+        (λ c. let c' : _ = both_true _ _ c in with_last-is G fair-scene f kn s v _ (c'.1) (λ y ey r. let e : va u ≡ va v = agree-is (c'.0) in
+          let fuv : shares_of (va u) F ≡ shares_of (va v) F = ap (λ k. shares_of k F) e in let tuv : shares_of (va u) T ≡ shares_of (va v) T = ap (λ k. shares_of k T) e in
+          let b : (va q ≤ shares_of (va u) F) × (va (low f y) ≡ shares_of (va u) F) = or-is _ _
+            (λ d. let b : _ = back-is q (low f y) (low f (held s.epoch u)) (small-half (F (va u)) fu) d in (omega (b.0, fu), b.1 ∙ fu))
+            (λ d. let b : _ = back-is q (low f y) (low f (held s.epoch v)) (small-half (F (va v)) fv) d in (omega (b.0, fv, fuv), b.1 ∙ fv ∙ sym fuv)) r in
+          (b.0, inl (e, tuv ∙ whole y (va v) ey ∙ b.1)))) (z'.1))))))
+    where
+      small-half : {y : ℕ} → (x : ℕ) → y ≡ x % 2 ^ 128 → y ≤ LOW
+      small-half x e = omega (e, native.Nat.mod-lt x {m = 2 ^ 128} omega)
+
+  pub moved-is : (o : Order) → (p : List Step) → Went G p → (s : SChain) → moved f u v a p s ≡ true → Moved G.outside G.first.storage (va u) (va v) (va a) (chain_at G s.epoch).storage (chain_of G s).storage
+  moved-is o p w s h = or-is (differ f u v a && agree f u v a) _ (λ q. let z : _ = both_true _ _ q in absurd (differ-is (z.0) (agree-is (z.1)))) (go (index_at p) refl_at) h
+    where
+      refl_at : index_at p ≡ index_at p
+      refl_at i = index_at p
+      go : (x : Option ℕ) → index_at p ≡ x → elim x [ none ↦ false | some i ↦ moved_by f u v a (reply i 0) s ] ≡ true → Moved G.outside G.first.storage (va u) (va v) (va a) (chain_at G s.epoch).storage (chain_of G s).storage
+      go none e h = absurd (grind_qf h)
+      go (some i) e h = moved_by-is i s (index-is o p w i e) h

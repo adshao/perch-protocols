@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- That what the two rules allow besides isn't always so. In the worlds `O0` and `O1` of the lifter, of the run of `code0` there and
+-- a proof with a post at 3, no hashes of the inputs that the rules speak of clash, and none is almost one of the words 1, 3, 4 and
+-- 5. So of this run the rules say what the contract does, and nothing else is left of them.
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
+from cooler.Backed use Keeps, Leaves, Ran, Vault
+from cooler.Lasting use Lasts, Seen, Taken, has_of
+from lifter.Entries use Addresses, None, O1, Run1, Two, addresses-apart, entry_bytes, odd_in-less, odd_in-not, ord1
+from lifter.Kept use Among, calls_to
+from lifter.Legs use In_scene, Post, Reached, T0, c0, code0, d0, hashed0, listed, post_scene, q0, w0
+from lifter.Machine use State, at, ended, nth, run
+from lifter.Terms use C0, Data, O0, ord0, same_data, total
+from lifter.World use Chain, Ending, World, begun, evm, gives_back
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub V0 : Vault
+V0 = record { mapping = 8; total = 4; safe = 3; numbers = 1 ∷ 3 ∷ 4 ∷ 5 ∷ []; puts = 0; takes = 0; quiet = []; others = []; hashes = d0 ∷ [] }
+
+-- What `hashed0` says of `O0`, of `O1`: what the run hashes there are 32 bytes of 0.
+stays : (j : ℕ) → (o : Ending Unit) → run (evm O1 C0) code0 j (ended o) ≡ ended o
+stays zero o = refl
+stays (suc j) o = stays j o
+
+abbrev label_of : State (World Unit) (Ending Unit) → ℕ
+label_of (at l st v) = l
+label_of _ = 0
+abbrev stack_of : State (World Unit) (Ending Unit) → List ℕ
+stack_of (at l st v) = st
+stack_of _ = []
+abbrev world_of : State (World Unit) (Ending Unit) → World Unit
+world_of (at l st v) = v
+world_of _ = begun O1 C0 c0
+abbrev is_at : State (World Unit) (Ending Unit) → Bool
+is_at (at l st v) = true
+is_at _ = false
+
+reached1 : (st : List ℕ) → (v : World Unit) → Reached O1 C0 ord1 c0 w0 code0 3 st v → (st ≡ []) × (v ≡ begun O1 C0 c0)
+reached1 st v r = go (r.0) (r.1)
+  where
+    go : (j : ℕ) → run (evm O1 C0) code0 j (at 0 [] (begun O1 C0 c0)) ≡ at 3 st v → (st ≡ []) × (v ≡ begun O1 C0 c0)
+    go zero e = absurd (omega (ap label_of e))
+    go (suc zero) e = absurd (omega (ap label_of e))
+    go (suc (suc zero)) e = (sym (ap stack_of e), sym (ap world_of e))
+    go (suc (suc (suc zero))) e = absurd (omega (ap label_of e))
+    go (suc (suc (suc (suc j)))) e = absurd (grind_qf (ap is_at (sym (stays j (gives_back 0 0 c0)) ∙ e)))
+
+listed-one : (d : Data) → listed d (d0 ∷ []) ≡ true → d ≡ d0
+listed-one d h = go (same_data d d0) h
+  where
+    go : (o : Option (d ≡ d0)) → elim o [ some _ ↦ true | none ↦ listed d [] ] ≡ true → d ≡ d0
+    go (some p) h = p
+    go none h = absurd (grind_qf h)
+
+some-is : (p q : Post) → some p ≡ some q → p ≡ q
+some-is p q h = ap (λ (o : Option Post). elim o [ some x ↦ x | none ↦ p ]) h
+
+pub ran1 : (s b : ℕ) → Ran O1 C0 ord1 c0 w0 code0 T0 1 V0 ((q0 ∷ [], []) ∷ []) s b → (s ≡ 32) × (b ≡ 0)
+ran1 s b (inr x) = absurd x
+ran1 s b (inl x) = inside (subst (λ y. In_scene O1 C0 ord1 c0 w0 code0 (q0 ∷ []) T0 1 [] y s b) (listed-one (x.0) (x.1.0)) (x.1.1))
+  where
+    ps : List Post
+    ps = q0 ∷ []
+    post : (i : ℕ) → (q : Post) → nth i ps ≡ some q → q0 ≡ q
+    post zero q e = some-is _ _ e
+    post (suc i) q e = absurd (grind_qf e)
+    inside : In_scene O1 C0 ord1 c0 w0 code0 ps T0 1 [] d0 s b → (s ≡ 32) × (b ≡ 0)
+    inside (inl y) = (sym (y.0), sym (y.1))
+    inside (inr y) = let q : Post = y.1.0 in let st : List ℕ = y.1.1.0 in let v : World Unit = y.1.1.1.0 in
+      let eq : q0 ≡ q = post (y.0) q (y.1.1.1.1.0) in
+      let u : (st ≡ []) × (v ≡ begun O1 C0 c0) = reached1 st v (subst (λ x. Reached O1 C0 ord1 c0 w0 code0 x.label st v) (sym eq) (y.1.1.1.1.1.0)) in
+      let t1 : total (post_scene O1 C0 ord1 c0 w0 ps T0 1 q0 st v) d0 0 ≡ b = subst (λ x. total (post_scene O1 C0 ord1 c0 w0 ps T0 1 x st v) d0 0 ≡ b) (sym eq) (y.1.1.1.1.1.1.1) in
+      let t2 : total (post_scene O1 C0 ord1 c0 w0 ps T0 1 q0 [] v) d0 0 ≡ b = subst (λ x. total (post_scene O1 C0 ord1 c0 w0 ps T0 1 q0 x v) d0 0 ≡ b) (u.0) t1 in
+      let t3 : total (post_scene O1 C0 ord1 c0 w0 ps T0 1 q0 [] (begun O1 C0 c0)) d0 0 ≡ b = subst (λ x. total (post_scene O1 C0 ord1 c0 w0 ps T0 1 q0 [] x) d0 0 ≡ b) (u.1) t2 in
+      (sym (y.1.1.1.1.1.1.0), sym t3)
+
+-- Of the first rule: nothing came apart.
+pub backed0 : (D : Unit → ℕ) → (a n m : ℕ) → (d : Chain Unit) → Leaves O1 V0 D a (Ran O1 C0 ord1 c0 w0 code0 T0 1 V0 ((q0 ∷ [], []) ∷ [])) c0 (gives_back n m d) → Keeps O1 V0 D a c0 d
+backed0 D a n m d (inl x) = absurd (addresses-apart 8 0 (odd_in-less O1 _ (Run1 8 0) (Addresses 8) (Addresses 8) (λ s b h. inr (ran1 s b h)) (λ _ _ z. z) V0.numbers x))
+backed0 D a n m d (inr y) = y
+
+-- Of the second: what the address has is no less, or the call took it out and may, or somebody else's call did.
+pub lasting0 : (E : Type 0) → (off out k a n m : ℕ) → (d : Chain Unit) → Lasts O0 V0 E C0 k out off a (Seen O0 C0 ord0 c0 w0 code0 T0 1 V0 a ((q0 ∷ [], []) ∷ [])) c0 (gives_back n m d) →
+  E ⊎ ((has_of O0 V0 a c0 ≤ has_of O0 V0 a d) ⊎ (Among (calls_to out) C0 × Taken O0 C0 c0 k (some off) a))
+lasting0 E off out k a n m d (inl (inl x)) = absurd (odd_in-not (entry_bytes 8 a) (odd_in-less O0 _ _ None None seen0 (λ _ _ z. z) V0.numbers x))
+  where
+    seen0 : (s b : ℕ) → Seen O0 C0 ord0 c0 w0 code0 T0 1 V0 a ((q0 ∷ [], []) ∷ []) s b → Two (entry_bytes 8 a) s b
+    seen0 s b (inl x) = inl x
+    seen0 s b (inr h) = inr (hashed0 s b h)
+lasting0 E off out k a n m d (inl (inr e)) = inl e
+lasting0 E off out k a n m d (inr y) = inr y

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! What an account's liquidity in a range has earned. After `Position`.
+
+use crate::fail::{Outcome, plain};
+use crate::full::mul_div;
+use crate::liquidity::changed;
+use crate::slot0::short_tick;
+use evm::{Address, Bytes, Slot, Stored, U256};
+
+#[derive(Drop)]
+pub struct Position {
+    pub liquidity: Slot,
+    /// The growth of the fees in the range when this was last updated.
+    pub inside0: Slot,
+    pub inside1: Slot,
+}
+
+impl Stored for Position {
+    fn empty() -> Position {
+        Position { liquidity: Slot::empty(), inside0: Slot::empty(), inside1: Slot::empty() }
+    }
+}
+
+/// The hash of the owner, both ticks and the salt, without room between them.
+pub fn key(owner: Address, lower: i32, upper: i32, salt: U256) -> U256 {
+    let ticks = ((short_tick(lower) as u128) << 72) | ((short_tick(upper) as u128) << 48);
+    let mut bytes = Bytes::new(58);
+    bytes.set_word(0, (owner.bits() << 96) | U256::from(ticks));
+    bytes.set_word(26, salt);
+    bytes.hash()
+}
+
+impl Position {
+    /// Change its liquidity, and give the fees that it earned since the last time.
+    pub fn update(&mut self, change: i128, inside0: U256, inside1: U256) -> Outcome<(U256, U256)> {
+        let liquidity = self.liquidity.get().low();
+        if change != 0 {
+            self.liquidity.set(U256::from(changed(liquidity, change)?));
+        } else if liquidity == 0 {
+            return Err(plain(0xaefeb924));
+        }
+        let (by, one) = (U256::from(liquidity), U256::new(1, 0));
+        let fees0 = mul_div(inside0.wrapping_sub(self.inside0.get()), by, one)?;
+        let fees1 = mul_div(inside1.wrapping_sub(self.inside1.get()), by, one)?;
+        self.inside0.set(inside0);
+        self.inside1.set(inside1);
+        Ok((fees0, fees1))
+    }
+}

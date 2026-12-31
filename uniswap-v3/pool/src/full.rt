@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT
+//! Products of 512 bits, divided by a word. After `FullMath` and `UnsafeMath`.
+
+use evm::abi::silent;
+use evm::{Outcome, U256};
+
+/// `floor(a * b / by)`, refused if that has more than 256 bits or `by` is zero.
+pub fn mul_div(a: U256, b: U256, by: U256) -> Outcome<U256> {
+    let low = a.wrapping_mul(b);
+    let around = a.mul_mod(b, U256::MAX);
+    let mut high = around.wrapping_sub(low);
+    if around < low {
+        high = high.wrapping_sub(U256::ONE);
+    }
+    if by <= high {
+        return Err(silent());
+    }
+    if high == U256::ZERO {
+        return Ok(low.over(by));
+    }
+
+    // Subtract the remainder, so that the division is exact.
+    let rest = a.mul_mod(b, by);
+    if rest > low {
+        high = high.wrapping_sub(U256::ONE);
+    }
+    let low = low.wrapping_sub(rest);
+
+    // Divide both sides by the powers of two in `by`, which leaves it odd.
+    let twos = U256::ZERO.wrapping_sub(by) & by;
+    let odd = by.over(twos);
+    let shift = U256::ZERO.wrapping_sub(twos).over(twos).wrapping_add(U256::ONE);
+    let low = low.over(twos) | high.wrapping_mul(shift);
+
+    // Its inverse modulo 2^256. Each step doubles the bits that are right, from four.
+    let two = U256::from(2);
+    let mut inverse = U256::from(3).wrapping_mul(odd) ^ two;
+    inverse = inverse.wrapping_mul(two.wrapping_sub(odd.wrapping_mul(inverse)));
+    inverse = inverse.wrapping_mul(two.wrapping_sub(odd.wrapping_mul(inverse)));
+    inverse = inverse.wrapping_mul(two.wrapping_sub(odd.wrapping_mul(inverse)));
+    inverse = inverse.wrapping_mul(two.wrapping_sub(odd.wrapping_mul(inverse)));
+    inverse = inverse.wrapping_mul(two.wrapping_sub(odd.wrapping_mul(inverse)));
+    inverse = inverse.wrapping_mul(two.wrapping_sub(odd.wrapping_mul(inverse)));
+    Ok(low.wrapping_mul(inverse))
+}
+
+/// The same, rounded up.
+pub fn mul_div_up(a: U256, b: U256, by: U256) -> Outcome<U256> {
+    let down = mul_div(a, b, by)?;
+    if a.mul_mod(b, by) == U256::ZERO {
+        return Ok(down);
+    }
+    if down == U256::MAX {
+        return Err(silent());
+    }
+    Ok(down.wrapping_add(U256::ONE))
+}
+
+/// Rounded up. A division by zero gives zero.
+pub fn div_up(a: U256, by: U256) -> U256 {
+    let down = a.over(by);
+    if a.modulo(by) == U256::ZERO { down } else { down.wrapping_add(U256::ONE) }
+}
+
+/// The place of the highest bit that is set, from 0. For zero it is 0.
+pub fn highest_bit(x: U256) -> u32 {
+    let mut x = x;
+    let mut place = 0;
+    if x > U256::from(u128::MAX) {
+        x = x >> 128;
+        place = 128;
+    }
+    let mut x = x.low();
+    if x > 0xffff_ffff_ffff_ffff {
+        x = x >> 64;
+        place += 64;
+    }
+    if x > 0xffff_ffff {
+        x = x >> 32;
+        place += 32;
+    }
+    if x > 0xffff {
+        x = x >> 16;
+        place += 16;
+    }
+    if x > 0xff {
+        x = x >> 8;
+        place += 8;
+    }
+    if x > 0xf {
+        x = x >> 4;
+        place += 4;
+    }
+    if x > 3 {
+        x = x >> 2;
+        place += 2;
+    }
+    if x > 1 { place + 1 } else { place }
+}
+
+pub fn lowest_bit(x: U256) -> u32 {
+    highest_bit(x & U256::ZERO.wrapping_sub(x))
+}

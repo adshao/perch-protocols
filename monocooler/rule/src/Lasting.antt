@@ -1,0 +1,466 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Two more rules for the contract of `Backed.antt`, about who may take an address's collateral out.
+--
+-- The first is about calls that aren't to the functions that take it out: none of them makes the number of any address less. The
+-- second is about the one that takes out what the call asks for: it is undone unless whoever calls is the address that the call
+-- names, or was let by that one, for a time that isn't over.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from cooler.Asking use Asks
+from cooler.Backed use All_so, All_true, Did, Means, Ran, So, True_in, Trust, Truth, Vault, Way, all_early, all_early-is, all_in, all_in-is, all_there, all_there-is, at_entry, did_what, did_what-is, entry_by, entry_by-is, in_stack, lowly, lowly-is, nothing, nth-word, once, once-is, other, ours, own-from, placed, placed-is, put, reads, strange, strange-is, then, to_safe, took, trace, trace-is, truth_in, truths_at, truths_from, truths_in, unowned, unowned-is, way_at
+from cooler.Lows use low
+from lifter.Cases use judge_all, ordered, End, Step, Went, call, ending, gave, refused, staged, test, worked
+from lifter.Entries use None, Odd_in, among, entries-apart_in, entry, entry_bytes, some-same
+from lifter.Facts use binary-low, chain_of, evals, written
+from lifter.Kept use Among, Calls, calls-known, calls_to, facts_of, start_of, yes
+from lifter.Legs use At, Hashed, Reached, hashed_any-of, listed, scene_at, scene_first, Checks, Post, every-run-reached, first_leg, legs_right, arrives, leg-chain, leg-order, leg-word, leg_from, word_in
+from lifter.Machine use nth, Code, at, ended, len, run
+from lifter.Places use Facts, both_true, either_true, more-not
+from lifter.Program use Table
+from lifter.Rule use seen, seen-is
+from lifter.Sound use Closed, Right
+from lifter.Sums use covers, covers-is, is, is-is, told
+from lifter.Terms use Data, Exp, Fair, Ordinary, Scene, Words, asked, atom, chain_at, duo, empty, eval, got, hashed, held, input, num, part, total, width
+from lifter.Walk use SChain, Tree
+from lifter.World use Call, Chain, Ending, Outside, Request, W, World, begun, binary, bit, evm, fetch, gives_back, reverts, write
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a call names: the address in its input at this place.
+abbrev pub named_at : Call → ℕ → ℕ
+named_at C off = fetch 32 C.input (off % W) % 2 ^ 160
+
+-- That whoever calls is this address, or was let by it until some time that TIMESTAMP hasn't passed where the call begins. The
+-- mapping `m` has for each address and for each that it lets the last moment, in 96 bits.
+abbrev pub Allowed : {Rest : Type 0} → Outside Rest → Call → Chain Rest → ℕ → ℕ → Type 0
+Allowed O C c m who = (C.caller ≡ who) ⊎ ((k : ℕ) × (O.asks 66 0 k c.rest ≤ c.storage (O.hash 64 (C.caller * 256 ^ 32 + entry O m who)) % 2 ^ 96))
+
+-- That a call takes out what is of `a`, and may: it names `a`, and whoever calls is allowed to.
+abbrev pub Taken : {Rest : Type 0} → Outside Rest → Call → Chain Rest → ℕ → Option ℕ → ℕ → Type 0
+Taken O C c m none a = ⊥
+Taken O C c m (some off) a = (a ≡ named_at C off) × Allowed O C c m (named_at C off)
+
+-- What an address has.
+abbrev pub has_of : {Rest : Type 0} → Outside Rest → Vault → ℕ → Chain Rest → ℕ
+has_of O V a c = low (c.storage (entry O V.mapping a))
+
+-- What a call leaves, where `E` is that someone else's call took something of `a` out while this one waited: what `a` has is no
+-- less than before, or this is a call of the function `out`, which names `a`, by someone who may. Or two inputs of `From` that
+-- differ have hashes that clash, or one has a hash that is almost one of the fixed words.
+abbrev pub Lasts : {Rest : Type 0} → Outside Rest → Vault → Type 0 → Call → ℕ → ℕ → ℕ → ℕ → (ℕ → ℕ → Type 0) → Chain Rest → Ending Rest → Type 0
+Lasts O V E C m out off a From c (gives_back n b d) = (Odd_in O From None V.numbers ⊎ E) ⊎ ((has_of O V a c ≤ has_of O V a d) ⊎ (Among (calls_to out) C × Taken O C c m (some off) a))
+Lasts O V E C m out off a From c (reverts n b) = Unit
+
+-- The inputs of which the proof speaks: those of the run, and the entry of the address that is asked about.
+abbrev pub Seen : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → Code → Table → ℕ → Vault → ℕ → List (List Post × Facts) → ℕ → ℕ → Type 0
+Seen O C ord c w code T n V a xs size bytes = ((size ≡ 64) × (bytes ≡ entry_bytes V.mapping a)) ⊎ Ran O C ord c w code T n V xs size bytes
+
+-- The checks.
+abbrev the_named : ℕ → Exp
+the_named off = duo 22 (num (2 ^ 160 - 1)) (input (num off))
+abbrev the_moment : ℕ → ℕ → Exp
+the_moment m off = duo 22 (num (2 ^ 96 - 1)) (held 0 (hashed (part 32 (atom 0) (part 32 (hashed (part 32 (the_named off) (part 32 (num m) empty))) empty))))
+abbrev timely : List Step → ℕ → ℕ → Exp → Bool
+timely w m off (duo o (asked t x k i) y) = seen (duo 17 (asked 66 (num 0) k 0) (the_moment m off)) false w
+timely w m off _ = false
+abbrev in_time : List Step → ℕ → ℕ → List Step → Bool
+in_time w m off [] = false
+in_time w m off (test e b ∷ p) = cond (timely w m off e) true (in_time w m off p)
+in_time w m off (call _ _ _ ∷ p) = in_time w m off p
+in_time w m off (worked _ _ _ ∷ p) = in_time w m off p
+in_time w m off (staged _ _ _ _ _ _ _ ∷ p) = in_time w m off p
+abbrev may : List Step → ℕ → Option ℕ → Bool
+may w m none = true
+may w m (some off) = cond (seen (duo 20 (atom 0) (the_named off)) true w) true (cond (seen (duo 20 (the_named off) (atom 0)) true w) true (in_time w m off w))
+
+-- Which word has the address that the call names, where a leg begins.
+abbrev pub name_at : Option ℕ → List Way → ℕ → Option Exp
+name_at none ks i = none
+name_at (some off) ks zero = some (input (num off))
+name_at (some off) ks (suc i) = elim (way_at ks i) [ none ↦ none | some k ↦ some (got (suc (suc k))) ]
+abbrev is_named : Option Exp → Exp → Bool
+is_named none x = false
+is_named (some y) x = is x (duo 22 (num (2 ^ 160 - 1)) y)
+abbrev same_name : Option Exp → Option Exp → Bool
+same_name (some y) (some x) = cond (is x y) true (is x (duo 22 (num (2 ^ 160 - 1)) y))
+same_name _ _ = false
+abbrev pub name_there : Way → Option Exp → List Exp → Bool
+name_there none y xs = true
+name_there (some k) y xs = same_name y (nth k xs)
+
+-- Whether a word's low half is no less than another's was.
+abbrev no_less_if : Bool → List Step → Vault → List Truth → Exp → Exp → Bool
+no_less_if t w V T v o = let f : _ = told [] w in let xs : _ = once t f (lowly w o ∷ []) (lowly w v ∷ []) in let ys : _ = once t f (lowly w v ∷ []) (lowly w o ∷ []) in
+  covers (all_early w V T (once t f xs ys)) (all_early w V T (once t f ys xs))
+abbrev no_less : List Step → Vault → List Truth → Exp → Exp → Bool
+no_less w V T v o = cond (no_less_if false w V T v o) true (no_less_if true w V T v o)
+abbrev no_less_than : List Step → Vault → List Truth → Exp → Option Exp → Bool
+no_less_than w V T v none = false
+no_less_than w V T v (some o) = no_less w V T v o
+abbrev by_name : List Step → Vault → List Truth → Option Exp → Option Exp → Exp → Bool
+by_name w V T y none k = unowned w V T k
+by_name w V T y (some x) k = is_named y x && ours V (some x)
+abbrev pub harmless : List Step → Vault → List Truth → Option Exp → List Step → ℕ → List (Exp × Exp) → Exp → Exp → Bool
+harmless w V T y p e ws k v = cond (by_name w V T y (entry_by T V k) k) true (no_less_than w V T v (trace w V T p e ws k))
+abbrev writes_last : List Step → Vault → List Truth → Option Exp → List Step → ℕ → List (Exp × Exp) → Bool
+writes_last w V T y p e [] = true
+writes_last w V T y p e (u ∷ ws) = writes_last w V T y p e ws && harmless w V T y p e ws u.0 u.1
+abbrev pub lasts : List Step → Vault → List Truth → Option Exp → ℕ → List Step → ℕ → List (Exp × Exp) → Bool
+lasts w V T y b [] e ws = eqb e b && writes_last w V T y [] e ws
+lasts w V T y b (call i q t ∷ p) e ws = cond (eqb e (suc i)) ((lasts w V T y b p t.epoch t.stored && yes (did_what w V T p i t q)) && writes_last w V T y (call i q t ∷ p) e ws) (lasts w V T y b p e ws)
+lasts w V T y b (test _ _ ∷ p) e ws = lasts w V T y b p e ws
+lasts w V T y b (worked _ _ _ ∷ p) e ws = lasts w V T y b p e ws
+lasts w V T y b (staged _ _ _ _ _ _ _ ∷ p) e ws = false
+
+abbrev pub may_first : ℕ → List Step → ℕ → Option ℕ → Bool
+may_first zero w m but = may w m but
+may_first (suc i) w m but = true
+
+abbrev last_end : Vault → List Truth → ℕ → Option ℕ → List Way → ℕ → List Step → End → Bool
+last_end V T m but ks i p (gave d s) = cond (strange p V T p) true (may_first i p m but && lasts p V T (name_at but ks i) (start_of i) p s.epoch s.stored)
+last_end V T m but ks i p (refused d) = true
+abbrev last_leave : Vault → List Truth → ℕ → Option ℕ → List Way → ℕ → ℕ → List Truth → List Step → List Exp → SChain → Bool
+last_leave V T m but ks i j ts p xs s = cond (strange p V T p) true ((may_first i p m but && lasts p V T (name_at but ks i) (start_of i) p s.epoch s.stored) && (name_there (way_at ks j) (name_at but ks i) xs && all_there p V T xs s ts))
+abbrev pub last_checks : Vault → ℕ → Option ℕ → List Way → List (List Truth) → Checks
+last_checks V m but ks ts = record { ends = λ i p x. last_end V (truths_from ts i) m but ks i p x; leaves = λ i j p xs s. last_leave V (truths_from ts i) m but ks i j (truths_at ts j) p xs s.chain }
+
+-- What is asked of the others besides: what a call to them takes out of the number of `a`, while this one waits, is `E`.
+abbrev pub Nested : {Rest : Type 0} → Outside Rest → Vault → Type 0 → ℕ → Type 0
+Nested O V E a = (r : Request) → (n : ℕ) → among n V.others ≡ true → Asks r n [] → (c : Chain _) → E ⊎ (has_of O V a c ≤ has_of O V a (O.calls r c).chain)
+
+off-or-on : (t : Bool) → (t ≡ true) ⊎ (t ≡ false)
+off-or-on true = inl refl
+off-or-on false = inr refl
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (w : List Step) (z : Went G w) (V : Vault) (T : List Truth) (tr : All_true G V T) (D : Rest → ℕ) (a : ℕ) (trust : Trust G.outside V D a)
+    (E : Type 0) (nested : Nested G.outside V E a) (y : Option Exp) (N : ℕ) (yn : (e : Exp) → y ≡ some e → eval G e % 2 ^ 160 ≡ N)
+    (From : ℕ → ℕ → Type 0) (seen_ : (d : Data) → listed d V.hashes ≡ true → From (width G d) (total G d 0)) (fa : From 64 (entry_bytes V.mapping a)) where
+  abbrev Bad : Type 0
+  Bad = Odd_in G.outside From None V.numbers ⊎ E
+  abbrev Good : Chain Rest → Chain Rest → Type 0
+  Good c d = Bad ⊎ ((has_of G.outside V a c ≤ has_of G.outside V a d) ⊎ (a ≡ N))
+  odd : {B : Type 0} → Odd_in G.outside From None V.numbers ⊎ B → Bad ⊎ B
+  odd (inl o) = inl (inl o)
+  odd (inr b) = inr b
+
+  good-then : (c d e : Chain Rest) → Good c d → Good d e → Good c e
+  good-then c d e (inl b) h = inl b
+  good-then c d e (inr (inr q)) h = inr (inr q)
+  good-then c d e (inr (inl l)) (inl b) = inl b
+  good-then c d e (inr (inl l)) (inr (inr q)) = inr (inr q)
+  good-then c d e (inr (inl l)) (inr (inl k)) = inr (inl (omega (l, k)))
+  same-good : (c d : Chain Rest) → d.storage (entry G.outside V.mapping a) ≡ c.storage (entry G.outside V.mapping a) → Good c d
+  same-good c d q = inr (inl (omega (ap low q)))
+
+  no_less_if-is : (t : Bool) → (v o : Exp) → no_less_if t w V T v o ≡ true → Odd_in G.outside From None V.numbers ⊎ (low (eval G o) ≤ low (eval G v))
+  no_less_if-is t v o h = let f : Facts = told [] w in let xs : List Exp = once t f (lowly w o ∷ []) (lowly w v ∷ []) in let ys : List Exp = once t f (lowly w v ∷ []) (lowly w o ∷ []) in
+    then (all_early-is G fair w z V T tr From None seen_ D a trust (once t f xs ys)) λ p. then (all_early-is G fair w z V T tr From None seen_ D a trust (once t f ys xs)) λ q.
+      inr (omega (covers-is G fair [] tt (all_early w V T (once t f xs ys)) (all_early w V T (once t f ys xs)) h, p, q, once-is G fair w z V T tr From None seen_ D a trust t xs ys,
+        once-is G fair w z V T tr From None seen_ D a trust t (lowly w o ∷ []) (lowly w v ∷ []), lowly-is G fair w z V T tr From None seen_ o, lowly-is G fair w z V T tr From None seen_ v))
+  no_less-is : (v o : Exp) → no_less w V T v o ≡ true → Odd_in G.outside From None V.numbers ⊎ (low (eval G o) ≤ low (eval G v))
+  no_less-is v o h = go (either_true _ _ h)
+    where
+      go : (no_less_if false w V T v o ≡ true) ⊎ (no_less_if true w V T v o ≡ true) → Odd_in G.outside From None V.numbers ⊎ (low (eval G o) ≤ low (eval G v))
+      go (inl h) = no_less_if-is false v o h
+      go (inr h) = no_less_if-is true v o h
+
+  abbrev upto : ℕ → List (Exp × Exp) → Chain Rest
+  upto e ws = record (chain_at G e) { storage = written G (chain_at G e).storage ws }
+
+  one-good : (p : List Step) → Went G p → (e : ℕ) → (ws : List (Exp × Exp)) → (k v : Exp) → harmless w V T y p e ws k v ≡ true → Good (upto e ws) (upto e ((k, v) ∷ ws))
+  unfolding write
+  one-good p g e ws k v h = go (off-or-on (eqb K (eval G k))) (either_true _ _ h)
+    where
+      K : ℕ
+      K = entry G.outside V.mapping a
+      s : ℕ → ℕ
+      s = written G (chain_at G e).storage ws
+      now : (t : Bool) → eqb K (eval G k) ≡ t → write s (eval G k) (eval G v) K ≡ cond t (eval G v) (s K)
+      now t q = ap (λ t. cond t (eval G v) (s K)) q
+      name-of : (e : Option Exp) → y ≡ e → (x : Exp) → is_named e x ≡ true → eval G x ≡ N
+      name-of none q x h = absurd (grind_qf h)
+      name-of (some e) q x h = ap (eval G) (is-is x _ h) ∙ binary-low 160 (eval G e) ∙ yn e q
+      named_ : (o : Option Exp) → entry_by T V k ≡ o → by_name w V T y o k ≡ true → K ≡ eval G k → Good (upto e ws) (upto e ((k, v) ∷ ws))
+      named_ none q h l = inl (inl (unowned-is G fair w z V T tr From None seen_ k h a (inl fa) l))
+      named_ (some x) q h l = by (off-or-on (eqb a (eval G x)))
+        where
+          by : (eqb a (eval G x) ≡ true) ⊎ (eqb a (eval G x) ≡ false) → Good (upto e ws) (upto e ((k, v) ∷ ws))
+          by (inl r) = inr (inr ((eqb-eq-true_iff _ _).0 r ∙ name-of y refl x ((both_true _ _ h).0)))
+          by (inr r) = inl (inl (entries-apart_in G.outside fair.hash From None V.mapping V.numbers a (eval G x) ((eqb-eq-false_iff _ _).0 r) fa (inl (own-from G fair w z V T tr From None seen_ x ((both_true _ _ h).1))) (l ∙ entry_by-is G fair w z V T tr From None seen_ k x q)))
+      less : (o : Option Exp) → trace w V T p e ws k ≡ o → no_less_than w V T v o ≡ true → eqb K (eval G k) ≡ true → Good (upto e ws) (upto e ((k, v) ∷ ws))
+      less none q h l = absurd (grind_qf h)
+      less (some o) q h l = odd (then (trace-is G fair w z V T tr From None seen_ D a trust p g e ws k o q) λ r. then (no_less-is v o h) λ m.
+        inr (inl (omega (m, ap low r, ap (λ i. low (s i)) ((eqb-eq-true_iff _ _).0 l), ap low (now true l)))))
+      go : (eqb K (eval G k) ≡ true) ⊎ (eqb K (eval G k) ≡ false) → (by_name w V T y (entry_by T V k) k ≡ true) ⊎ (no_less_than w V T v (trace w V T p e ws k) ≡ true) → Good (upto e ws) (upto e ((k, v) ∷ ws))
+      go (inr l) h = same-good (upto e ws) (upto e ((k, v) ∷ ws)) (now false l)
+      go (inl l) (inl h) = named_ (entry_by T V k) refl h ((eqb-eq-true_iff _ _).0 l)
+      go (inl l) (inr h) = less (trace w V T p e ws k) refl h l
+
+  writes-good : (p : List Step) → Went G p → (e : ℕ) → (ws : List (Exp × Exp)) → writes_last w V T y p e ws ≡ true → Good (chain_at G e) (upto e ws)
+  writes-good p g e [] h = same-good (chain_at G e) (upto e []) refl
+  writes-good p g e (u ∷ ws) h = let b : _ = both_true _ _ h in good-then (chain_at G e) (upto e ws) (upto e (u ∷ ws)) (writes-good p g e ws (b.0)) (one-good p g e ws u.0 u.1 (b.1))
+
+  call-good : (k : Did) → (c d : Chain Rest) → Means G fair w z V T tr From None seen_ D a trust k c d → Good c d
+  call-good nothing c d m = same-good c d (m.storage _)
+  call-good (put _ _) c d m = same-good c d (m.0 _)
+  call-good (took _ _) c d m = same-good c d (m.0 _)
+  call-good other c d m = go (nested (m.0) (m.1.0) (m.1.1.0) (m.1.1.1.0) c)
+    where
+      go : E ⊎ (has_of G.outside V a c ≤ has_of G.outside V a (G.outside.calls (m.0) c).chain) → Good c d
+      go (inl e) = inl (inr e)
+      go (inr l) = inr (inl (subst (λ (d : Chain Rest). has_of G.outside V a c ≤ has_of G.outside V a d) (sym (m.1.1.1.1)) l))
+
+  lasts-is : (b : ℕ) → (p : List Step) → Went G p → (e : ℕ) → (ws : List (Exp × Exp)) → lasts w V T y b p e ws ≡ true → Good (chain_at G b) (upto e ws)
+  lasts-is b [] g e ws h = let u : _ = both_true _ _ h in subst (λ n. Good (chain_at G n) (upto e ws)) ((eqb-eq-true_iff _ _).0 (u.0)) (writes-good [] tt e ws (u.1))
+  lasts-is b (test _ _ ∷ p) g e ws h = lasts-is b p (g.1) e ws h
+  lasts-is b (worked _ _ _ ∷ p) g e ws h = lasts-is b p (g.1) e ws h
+  lasts-is b (staged _ _ _ _ _ _ _ ∷ p) g e ws h = absurd (grind_qf h)
+  lasts-is b (call i q t ∷ p) g e ws h = go (eqb e (suc i)) refl (lasts-is b p (g.1) t.epoch t.stored) (lasts-is b p (g.1) e ws) h
+    where
+      B : Chain Rest
+      B = chain_at G b
+      full : (s : SChain) → Good B (upto s.epoch s.stored) → Good B (chain_of G s)
+      full s h = h
+      did : (o : Option Did) → did_what w V T p i t q ≡ o → yes o ≡ true → Good (chain_of G t) (G.answers i).chain
+      did none r h = absurd (grind_qf h)
+      did (some k) r h = more (did_what-is G fair w z V T tr From None seen_ D a trust p (g.1) i t q (g.0) k r)
+        where
+          more : Odd_in G.outside From None V.numbers ⊎ Means G fair w z V T tr From None seen_ D a trust k (chain_of G t) (G.answers i).chain → Good (chain_of G t) (G.answers i).chain
+          more (inl o) = inl (inl o)
+          more (inr m) = call-good k (chain_of G t) (G.answers i).chain m
+      go : (r : Bool) → eqb e (suc i) ≡ r → (lasts w V T y b p t.epoch t.stored ≡ true → Good B (upto t.epoch t.stored)) → (lasts w V T y b p e ws ≡ true → Good B (upto e ws)) →
+        cond r ((lasts w V T y b p t.epoch t.stored && yes (did_what w V T p i t q)) && writes_last w V T y (call i q t ∷ p) e ws) (lasts w V T y b p e ws) ≡ true → Good B (upto e ws)
+      go false r f f' h = f' h
+      go true r f f' h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+        good-then B (chain_at G e) (upto e ws) (subst (λ n. Good B (chain_at G n)) (sym ((eqb-eq-true_iff _ _).0 r))
+          (good-then B (chain_of G t) (G.answers i).chain (full t (f (v.0))) (did (did_what w V T p i t q) refl (v.1)))) (writes-good (call i q t ∷ p) g e ws (u.1))
+
+-- Whoever calls is allowed to, if a way was taken that says so.
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (w : List Step) (z : Went G w) (m off : ℕ) where
+  abbrev Fine : Type 0
+  Fine = Allowed G.outside G.call (chain_at G 0) m (named_at G.call off)
+  name-is : eval G (the_named off) ≡ named_at G.call off
+  name-is = binary-low 160 (eval G (input (num off)))
+  equal-words : (x y : Exp) → seen (duo 20 x y) true w ≡ true → eval G x ≡ eval G y
+  unfolding binary
+  equal-words x y h = go (off-or-on (eqb (eval G x) (eval G y)))
+    where
+      go : (eqb (eval G x) (eval G y) ≡ true) ⊎ (eqb (eval G x) (eval G y) ≡ false) → eval G x ≡ eval G y
+      go (inl q) = (eqb-eq-true_iff _ _).0 q
+      go (inr q) = absurd (seen-is G (duo 20 x y) true w h z (ap bit q))
+
+  moment-is : eval G (the_moment m off) ≡ (chain_at G 0).storage (G.outside.hash 64 (G.call.caller * 256 ^ 32 + entry G.outside m (named_at G.call off))) % 2 ^ 96
+  moment-is = binary-low 96 _ ∙ ap (λ n. (chain_at G 0).storage n % 2 ^ 96)
+    (ap (λ n. G.outside.hash 64 n) (inner (G.outside.hash 64) ∙ ap (λ n. G.call.caller * 256 ^ 32 + entry G.outside m n) name-is))
+    where
+      inner : (h : ℕ → ℕ) → (0 * 256 ^ 32 + G.call.caller) * 256 ^ 32 + h ((0 * 256 ^ 32 + eval G (the_named off)) * 256 ^ 32 + m % W) ≡ G.call.caller * 256 ^ 32 + h (eval G (the_named off) * 256 ^ 32 + m % W)
+      inner h = ap (λ n. (0 * 256 ^ 32 + G.call.caller) * 256 ^ 32 + h n) {x = (0 * 256 ^ 32 + eval G (the_named off)) * 256 ^ 32 + m % W} {y = eval G (the_named off) * 256 ^ 32 + m % W} omega ∙ omega
+
+  timely-is : (e : Exp) → timely w m off e ≡ true → Fine
+  timely-is (duo o (asked t x k i) y) h = inr (k + G.since, omega (more-not _ _ (seen-is G (duo 17 (asked 66 (num 0) k 0) (the_moment m off)) false w h z), moment-is))
+  timely-is _ h = absurd (grind_qf h)
+  in_time-is : (p : List Step) → in_time w m off p ≡ true → Fine
+  in_time-is [] h = absurd (grind_qf h)
+  in_time-is (test e b ∷ p) h = go (in_time-is p) (either_true _ _ h)
+    where
+      go : (in_time w m off p ≡ true → Fine) → (timely w m off e ≡ true) ⊎ (in_time w m off p ≡ true) → Fine
+      go f (inl q) = timely-is e q
+      go f (inr q) = f q
+  in_time-is (call _ _ _ ∷ p) h = in_time-is p h
+  in_time-is (worked _ _ _ ∷ p) h = in_time-is p h
+  in_time-is (staged _ _ _ _ _ _ _ ∷ p) h = in_time-is p h
+
+  may-is : may w m (some off) ≡ true → Fine
+  may-is h = one (either_true _ _ h)
+    where
+      two : (seen (duo 20 (the_named off) (atom 0)) true w ≡ true) ⊎ (in_time w m off w ≡ true) → Fine
+      two (inl h) = inl (sym (equal-words (the_named off) (atom 0) h) ∙ name-is)
+      two (inr h) = in_time-is w h
+      one : (seen (duo 20 (atom 0) (the_named off)) true w ≡ true) ⊎ (cond (seen (duo 20 (the_named off) (atom 0)) true w) true (in_time w m off w) ≡ true) → Fine
+      one (inl h) = inl (equal-words (atom 0) (the_named off) h ∙ name-is)
+      one (inr h) = two (either_true _ _ h)
+
+-- What is known of the call once its first leg is done.
+abbrev Let_so : {Rest : Type 0} → Outside Rest → Call → Chain Rest → ℕ → Option ℕ → Type 0
+Let_so O C c m none = Unit
+Let_so O C c m (some off) = Allowed O C c m (named_at C off)
+abbrev Name_so : Call → Option ℕ → Way → List ℕ → Type 0
+Name_so C but none st = Unit
+Name_so C none (some k) st = Unit
+Name_so C (some off) (some k) st = word_in st k % 2 ^ 160 ≡ named_at C off
+-- The name, or something that no address is.
+abbrev the_name : Call → Option ℕ → ℕ
+the_name C none = 2 ^ 160
+the_name C (some off) = named_at C off
+
+name_there-is : {Rest : Type 0} → (G : Scene Rest) → (but : Option ℕ) → (r : Way) → (y : Option Exp) → ((e : Exp) → y ≡ some e → eval G e % 2 ^ 160 ≡ the_name G.call but) → (xs : List Exp) → name_there r y xs ≡ true → Name_so G.call but r (evals G xs)
+name_there-is G but none y yn xs h = tt
+name_there-is G none (some k) y yn xs h = tt
+name_there-is G (some off) (some k) none yn xs h = absurd (grind_qf h)
+name_there-is G (some off) (some k) (some e) yn xs h = go (nth k xs) refl h
+  where
+    go : (o : Option Exp) → nth k xs ≡ o → same_name (some e) o ≡ true → word_in (evals G xs) k % 2 ^ 160 ≡ named_at G.call off
+    go none q h = absurd (grind_qf h)
+    go (some x) q h = ap (λ n. n % 2 ^ 160) (nth-word G k xs x q) ∙ by (either_true _ _ h)
+      where
+        by : (is x e ≡ true) ⊎ (is x (duo 22 (num (2 ^ 160 - 1)) e) ≡ true) → eval G x % 2 ^ 160 ≡ named_at G.call off
+        by (inl h) = ap (λ x. eval G x % 2 ^ 160) (is-is x e h) ∙ yn e refl
+        by (inr h) = let u : eval G x ≡ eval G e % 2 ^ 160 = ap (eval G) (is-is x _ h) ∙ binary-low 160 (eval G e) in omega (u, yn e refl)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) (code : Code) (T : Table) (lifted : Right code T) (closed : Closed code)
+    (ps : List Post) (n : ℕ) (V : Vault) (m : ℕ) (but : Option ℕ) (ks : List Way) (ts : List (List Truth)) (legs : legs_right ps T n (last_checks V m but ks ts) 0 ps ≡ true) (there : (placed ks 0 ps && all_in ts 0 ps) ≡ true)
+    (D : Rest → ℕ) (a : ℕ) (few : a < 2 ^ 160) (trust : Trust O V D a) (E : Type 0) (nested : Nested O V E a)
+    (xs_ : List (List Post × Facts)) (k_ : ℕ) where
+  abbrev From : ℕ → ℕ → Type 0
+  From = Seen O C ord c w code T n V a xs_
+  abbrev fa : From 64 (entry_bytes V.mapping a)
+  fa = inl (refl, refl)
+  abbrev In : (G : Scene Rest) → Type 0
+  In G = (d : Data) → listed d V.hashes ≡ true → From (width G d) (total G d 0)
+  abbrev S0 : Calls → Scene Rest
+  S0 fs = scene_first O C ord c w code T lifted closed ps n (last_checks V m but ks ts) legs (facts_of fs)
+  abbrev S1 : (i : ℕ) → (q : Post) → nth i ps ≡ some q → (st : List ℕ) → (v : World Rest) → At O C ord c w q st v → Scene Rest
+  S1 i q e st v here = scene_at O C ord c w code T lifted closed ps n (last_checks V m but ks ts) legs i q e st v here
+
+  abbrev Bad_so : Outside Rest → Type 0
+  Bad_so O = Odd_in O From None V.numbers ⊎ E
+  -- What `a` has by then, or that the call names it.
+  abbrev Fares : Outside Rest → Call → Chain Rest → Type 0
+  Fares O C d = (has_of O V a c ≤ has_of O V a d) ⊎ (a ≡ the_name C but)
+  abbrev P : ℕ → List ℕ → World Rest → Type 0
+  P i st v = Bad_so O ⊎ ((Name_so C but (way_at ks i) st × Let_so O C c m but) × (All_so O V st v.chain (truths_at ts i) × Fares O C v.chain))
+  -- What is known where a leg starts, besides what the call names.
+  abbrev Begins : (G : Scene Rest) → List Truth → ℕ → Type 0
+  Begins G t b = All_true G V t × Fares G.outside G.call (chain_at G b)
+
+  mod _ (i : ℕ) (q : Post) (e : nth i ps ≡ some q) (st : List ℕ) (v : World Rest) (here : At O C ord c w q st v) where
+    abbrev G1 : Scene Rest
+    G1 = S1 i q e st v here
+    word : (k : ℕ) → ltb k (len q.stack) ≡ true → eval G1 (got (suc (suc k))) ≡ word_in st k
+    word k h = leg-word O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (last_checks V m but ks ts) legs i q e) k ((ltb-eq-true_iff _ _).0 h)
+    chain-is : chain_at G1 1 ≡ v.chain
+    chain-is = leg-chain O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (last_checks V m but ks ts) legs i q e)
+    so : (t : Truth) → truth_in t q ≡ true → So O V st v.chain t → True_in G1 V t
+    so (at_entry i j) h s = let u : _ = both_true _ _ h in word i (u.0) ∙ s ∙ ap (entry O V.mapping) (sym (binary-low 160 (eval G1 (got (suc (suc j)))) ∙ ap (λ n. n % 2 ^ 160) (word j (u.1))))
+    so (reads i j) h s = let u : _ = both_true _ _ h in ap low (word i (u.0)) ∙ s ∙ (λ k. low ((sym chain-is k).storage (sym (word j (u.1)) k)))
+    so (to_safe i) h s = ap (λ n. n % 2 ^ 160) (word i h) ∙ s ∙ (λ k. (sym chain-is k).storage (V.safe % W) % 2 ^ 160)
+    all-so : (t : List Truth) → truths_in t q ≡ true → All_so O V st v.chain t → All_true G1 V t
+    all-so [] h s = tt
+    all-so (t ∷ ts) h s = let u : _ = both_true _ _ h in (so t (u.0) (s.0), all-so ts (u.1) (s.1))
+    names : (but : Option ℕ) → (r : Way) → in_stack r q ≡ true → Name_so C but r st → way_at ks i ≡ r → (e : Exp) → name_at but ks (suc i) ≡ some e → eval G1 e % 2 ^ 160 ≡ the_name C but
+    names none r h s y e g = absurd (grind_qf g)
+    names (some off) none h s y e g = absurd (grind_qf (sym (ap (λ (r : Way). elim r [ none ↦ none | some k ↦ some (got (suc (suc k))) ]) y) ∙ g))
+    names (some off) (some k) h s y e g = ap (λ e. eval G1 e % 2 ^ 160) (sym (some-same (sym (ap (λ (r : Way). elim r [ none ↦ none | some k ↦ some (got (suc (suc k))) ]) y) ∙ g))) ∙ ap (λ n. n % 2 ^ 160) (word k h) ∙ s
+    begins : All_so O V st v.chain (truths_at ts i) → Fares O C v.chain → Begins G1 (truths_at ts i) 1
+    begins s f = let y : _ = both_true _ _ there in (all-so (truths_at ts i) (ap (λ j. truths_in (truths_at ts j) q) {x = i} {y = 0 + i} omega ∙ all_in-is ts 0 ps (y.1) i q e) s, subst (λ (d : Chain Rest). Fares O C d) (sym chain-is) f)
+    there_ : in_stack (way_at ks i) q ≡ true
+    there_ = ap (λ j. in_stack (way_at ks j) q) {x = i} {y = 0 + i} omega ∙ placed-is ks 0 ps ((both_true _ _ there).0) i q e
+
+  fares : (G : Scene Rest) → (d e : Chain Rest) → Fares G.outside G.call d → (Bad_so G.outside) ⊎ ((has_of G.outside V a d ≤ has_of G.outside V a e) ⊎ (a ≡ the_name G.call but)) → Bad_so G.outside ⊎ Fares G.outside G.call e
+  fares G d e f (inl b) = inl b
+  fares G d e (inr q) (inr x) = inr (inr q)
+  fares G d e (inl l) (inr (inr q)) = inr (inr q)
+  fares G d e (inl l) (inr (inl k)) = inr (inl (omega (l, k)))
+
+  on : (G : Scene Rest) → (fair : Fair G) → In G → (p : List Step) → Went G p → Trust G.outside V D a → Nested G.outside V E a → (i : ℕ) → (j : ℕ) → (xs : List Exp) → (s : SChain) →
+    last_leave V (truths_from ts i) m but ks i j (truths_at ts j) p xs s ≡ true → (may_first i p m but ≡ true → Let_so G.outside G.call c m but) → ((e : Exp) → name_at but ks i ≡ some e → eval G e % 2 ^ 160 ≡ the_name G.call but) →
+    Begins G (truths_from ts i) (start_of i) → Bad_so G.outside ⊎ ((Name_so G.call but (way_at ks j) (evals G xs) × Let_so G.outside G.call c m but) × (All_so G.outside V (evals G xs) (chain_of G s) (truths_at ts j) × Fares G.outside G.call (chain_of G s)))
+  on G fair seen_ p g trust nested i j xs s h lt yn (tr, f) = go (either_true _ _ h)
+    where
+      t : List Truth
+      t = truths_from ts i
+      Goal : Type 0
+      Goal = Bad_so G.outside ⊎ ((Name_so G.call but (way_at ks j) (evals G xs) × Let_so G.outside G.call c m but) × (All_so G.outside V (evals G xs) (chain_of G s) (truths_at ts j) × Fares G.outside G.call (chain_of G s)))
+      go : (strange p V t p ≡ true) ⊎ (((may_first i p m but && lasts p V t (name_at but ks i) (start_of i) p s.epoch s.stored) && (name_there (way_at ks j) (name_at but ks i) xs && all_there p V t xs s (truths_at ts j))) ≡ true) → Goal
+      go (inl o) = inl (inl (strange-is G fair p g V t tr From None seen_ D a trust p o))
+      go (inr h) = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let y : _ = both_true _ _ (u.1) in
+        by (all_there-is G fair p g V t tr From None seen_ D a trust xs s (truths_at ts j) (y.1))
+          (fares G (chain_at G (start_of i)) (chain_of G s) f (lasts-is G fair p g V t tr D a trust E nested (name_at but ks i) (the_name G.call but) yn From seen_ fa (start_of i) p g s.epoch s.stored (v.1)))
+        where
+          by : Odd_in G.outside From None V.numbers ⊎ All_so G.outside V (evals G xs) (chain_of G s) (truths_at ts j) → Bad_so G.outside ⊎ Fares G.outside G.call (chain_of G s) → Goal
+          by (inl o) r = inl (inl o)
+          by (inr x) (inl b) = inl b
+          by (inr x) (inr r) = let u : _ = both_true _ _ h in inr ((name_there-is G but (way_at ks j) (name_at but ks i) yn xs ((both_true _ _ (u.1)).0), lt ((both_true _ _ (u.0)).0)), (x, r))
+
+  -- What comes out, before it is said of which function.
+  abbrev Ends_so : Outside Rest → Call → Ending Rest → Type 0
+  Ends_so O C (gives_back n b d) = Bad_so O ⊎ (Let_so O C c m but × Fares O C d)
+  Ends_so O C (reverts n b) = Unit
+
+  out : (G : Scene Rest) → (fair : Fair G) → In G → (p : List Step) → Went G p → Trust G.outside V D a → Nested G.outside V E a → (i : ℕ) → (x : End) → last_end V (truths_from ts i) m but ks i p x ≡ true →
+    (may_first i p m but ≡ true → Let_so G.outside G.call c m but) → ((e : Exp) → name_at but ks i ≡ some e → eval G e % 2 ^ 160 ≡ the_name G.call but) → Begins G (truths_from ts i) (start_of i) → Ends_so G.outside G.call (ending G x)
+  out G fair seen_ p g trust nested i (refused d) h lt yn k = tt
+  out G fair seen_ p g trust nested i (gave d s) h lt yn (tr, f) = go (either_true _ _ h)
+    where
+      t : List Truth
+      t = truths_from ts i
+      go : (strange p V t p ≡ true) ⊎ ((may_first i p m but && lasts p V t (name_at but ks i) (start_of i) p s.epoch s.stored) ≡ true) → Ends_so G.outside G.call (ending G (gave d s))
+      go (inl o) = inl (inl (strange-is G fair p g V t tr From None seen_ D a trust p o))
+      go (inr h) = let v : _ = both_true _ _ h in by (lt (v.0)) (fares G (chain_at G (start_of i)) (chain_of G s) f (lasts-is G fair p g V t tr D a trust E nested (name_at but ks i) (the_name G.call but) yn From seen_ fa (start_of i) p g s.epoch s.stored (v.1)))
+        where
+          by : Let_so G.outside G.call c m but → Bad_so G.outside ⊎ Fares G.outside G.call (chain_of G s) → Ends_so G.outside G.call (ending G (gave d s))
+          by l (inl b) = inl b
+          by l (inr r) = inr (l, r)
+
+  last-so : (fs : Calls) → (let t : Tree = first_leg ps T n (facts_of fs) in ordered 0 t && judge_all true ((last_checks V m but ks ts).ends 0) (arrives ps ((last_checks V m but ks ts).leaves 0)) [] t) ≡ true → nth k_ xs_ ≡ some (ps, facts_of fs) → Among fs C →
+    (k : ℕ) → (o : Ending Rest) → run (evm O C) code k (at 0 [] (begun O C c)) ≡ ended o → Ends_so O C o
+  last-so fs right kx to =
+    every-run-reached O C ord c w code T lifted closed ps n (last_checks V m but ks ts) legs P (Ends_so O C)
+      (λ i q e st v here r_ d j s xs y h fair g kn. after i q e st v here d (λ l r x. on (S1 i q e st v here) fair (later i q e st v here r_) s g trust nested (suc i) j xs y.chain h (λ _. l) r x))
+      (λ i q e st v here r_ d s x h fair g. ends_ i q e st v here r_ d s x h fair g)
+      (facts_of fs) right (calls-known (S0 fs) ord.inputs fs to)
+      (λ j s xs y h fair g kn. on (S0 fs) fair start s g trust nested 0 j xs y.chain h (first but s g fair) (named_ but) (tt, inl omega))
+      (λ s x h fair g. out (S0 fs) fair start s g trust nested 0 x h (first but s g fair) (named_ but) (tt, inl omega))
+    where
+      mine : (size bytes : ℕ) → Hashed O C ord c w code ps T n (facts_of fs) V.hashes size bytes → From size bytes
+      mine size bytes h = inr (hashed_any-of O C ord c w code T n V.hashes xs_ k_ ps (facts_of fs) kx size bytes h)
+      start : In (S0 fs)
+      start d l = mine _ _ (d, (l, inl (refl, refl)))
+      later : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Reached O C ord c w code q.label st v → In (S1 i q e st v here)
+      later i q e st v here r d l = mine _ _ (d, (l, inr (i, (q, (st, (v, (e, (r, (refl, refl)))))))))
+      first : (but : Option ℕ) → (p : List Step) → Went (S0 fs) p → Fair (S0 fs) → may p m but ≡ true → Let_so O C c m but
+      first none p g fair h = tt
+      first (some off) p g fair h = may-is (S0 fs) fair p g m off h
+      named_ : (but : Option ℕ) → (e : Exp) → name_at but ks 0 ≡ some e → eval (S0 fs) e % 2 ^ 160 ≡ the_name C but
+      named_ none e g = absurd (grind_qf g)
+      named_ (some off) e g = ap (λ e. eval (S0 fs) e % 2 ^ 160) (sym (some-same g))
+      after : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → P i st v → {B : Type 0} →
+        (Let_so O C c m but → ((e' : Exp) → name_at but ks (suc i) ≡ some e' → eval (S1 i q e st v here) e' % 2 ^ 160 ≡ the_name C but) → Begins (S1 i q e st v here) (truths_at ts i) 1 → Bad_so O ⊎ B) → Bad_so O ⊎ B
+      after i q e st v here (inl b) f = inl b
+      after i q e st v here (inr ((s, l), (x, r))) f = f l (names i q e st v here but (way_at ks i) (there_ i q e st v here) s refl) (begins i q e st v here x r)
+      ends_ : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Reached O C ord c w code q.label st v → P i st v → (p : List Step) → (x : End) → last_end V (truths_at ts i) m but ks (suc i) p x ≡ true →
+        Fair (S1 i q e st v here) → Went (S1 i q e st v here) p → Ends_so O C (ending (S1 i q e st v here) x)
+      ends_ i q e st v here r_ d p (refused _) h fair g = tt
+      ends_ i q e st v here r_ (inl b) p (gave _ _) h fair g = inl b
+      ends_ i q e st v here r_ (inr ((s, l), (y, r))) p (gave d' s') h fair g =
+        out (S1 i q e st v here) fair (later i q e st v here r_) p g trust nested (suc i) (gave d' s') h (λ _. l) (names i q e st v here but (way_at ks i) (there_ i q e st v here) s refl) (begins i q e st v here y r)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) (code : Code) (T : Table) (lifted : Right code T) (closed : Closed code)
+    (ps : List Post) (n : ℕ) (V : Vault) (m : ℕ) (ks : List Way) (ts : List (List Truth)) where
+  abbrev First_right : Option ℕ → Calls → Type 0
+  First_right but fs = (let t : Tree = first_leg ps T n (facts_of fs) in ordered 0 t && judge_all true ((last_checks V m but ks ts).ends 0) (arrives ps ((last_checks V m but ks ts).leaves 0)) [] t) ≡ true
+
+  -- A function that takes nothing out.
+  pub stays-rule : (legs : legs_right ps T n (last_checks V m none ks ts) 0 ps ≡ true) → (there : (placed ks 0 ps && all_in ts 0 ps) ≡ true) → (D : Rest → ℕ) → (a : ℕ) → a < 2 ^ 160 → Trust O V D a → (E : Type 0) → Nested O V E a →
+    (takes off : ℕ) → (xs : List (List Post × Facts)) → (k_ : ℕ) → (fs : Calls) → First_right none fs → nth k_ xs ≡ some (ps, facts_of fs) → Among fs C → (k : ℕ) → (o : Ending Rest) → run (evm O C) code k (at 0 [] (begun O C c)) ≡ ended o → Lasts O V E C m takes off a (Seen O C ord c w code T n V a xs) c o
+  stays-rule legs there D a few trust E nested takes off xs k_ fs right kx to k o r = go o (last-so O C ord c w code T lifted closed ps n V m none ks ts legs there D a few trust E nested xs k_ fs right kx to k o r)
+    where
+      go : (o : Ending Rest) → Ends_so O C ord c w code T lifted closed ps n V m none ks ts legs there D a few trust E nested xs k_ O C o → Lasts O V E C m takes off a (Seen O C ord c w code T n V a xs) c o
+      go (reverts n b) h = tt
+      go (gives_back n b d) (inl b') = inl b'
+      go (gives_back n b d) (inr (_, inl l)) = inr (inl l)
+      go (gives_back n b d) (inr (_, inr q)) = absurd (omega (q, few))
+
+  -- The one that takes out what the call asks for.
+  pub takes-rule : (takes off : ℕ) → (legs : legs_right ps T n (last_checks V m (some off) ks ts) 0 ps ≡ true) → (there : (placed ks 0 ps && all_in ts 0 ps) ≡ true) → (D : Rest → ℕ) → (a : ℕ) → a < 2 ^ 160 → Trust O V D a → (E : Type 0) → Nested O V E a →
+    (xs : List (List Post × Facts)) → (k_ : ℕ) → First_right (some off) (calls_to takes) → nth k_ xs ≡ some (ps, facts_of (calls_to takes)) → Among (calls_to takes) C → (k : ℕ) → (o : Ending Rest) → run (evm O C) code k (at 0 [] (begun O C c)) ≡ ended o → Lasts O V E C m takes off a (Seen O C ord c w code T n V a xs) c o
+  takes-rule takes off legs there D a few trust E nested xs k_ right kx to k o r = go o (last-so O C ord c w code T lifted closed ps n V m (some off) ks ts legs there D a few trust E nested xs k_ (calls_to takes) right kx to k o r)
+    where
+      go : (o : Ending Rest) → Ends_so O C ord c w code T lifted closed ps n V m (some off) ks ts legs there D a few trust E nested xs k_ O C o → Lasts O V E C m takes off a (Seen O C ord c w code T n V a xs) c o
+      go (reverts n b) h = tt
+      go (gives_back n b d) (inl b') = inl b'
+      go (gives_back n b d) (inr (l, inl x)) = inr (inl x)
+      go (gives_back n b d) (inr (l, inr q)) = inr (inr (to, (q, l)))

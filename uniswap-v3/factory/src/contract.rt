@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Makes the pool for each pair of tokens and fee. After `UniswapV3Factory` and `UniswapV3PoolDeployer`.
+
+use crate::abi::{codes, events};
+use evm::abi::silent;
+use evm::{Address, Bytes, Env, I256, Map, Outcome, Slot, U256};
+
+pub struct State {
+    /// What a pool asks for while it is made. `terms` has the second token, then 24 bits each of fee and spacing.
+    pub factory: Slot,
+    pub token0: Slot,
+    pub terms: Slot,
+    pub owner: Slot,
+    /// The spacing of the ticks for each fee, or zero if it can't be chosen.
+    pub spacings: Map<Slot>,
+    pub pools: Map<Map<Map<Slot>>>,
+}
+
+fn word_of(tick: i32) -> U256 {
+    I256::from(tick as i128).bits()
+}
+
+fn fee_word(fee: u32) -> U256 {
+    U256::from(fee as u128)
+}
+
+fn enable(env: &mut Env, state: &mut State, fee: u32, spacing: i32) {
+    state.spacings.at_mut(fee_word(fee)).set(word_of(spacing).part(0, 24));
+    events::fee_amount_enabled(env, fee, spacing);
+}
+
+pub fn create(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    let caller = env.caller();
+    state.owner.set(caller.bits());
+    events::owner_changed(env, Address::of(U256::ZERO), caller);
+    enable(env, state, 500, 10);
+    enable(env, state, 3000, 60);
+    enable(env, state, 10000, 200);
+    Ok(Bytes::of(env.this().bits()))
+}
+
+pub fn owner(env: &mut Env, state: &State) -> Outcome<Address> {
+    Ok(Address::of(state.owner.get()))
+}
+
+pub fn fee_amount_tick_spacing(env: &mut Env, state: &State, fee: u32) -> Outcome<i32> {
+    Ok(spacing_of(state, fee))
+}
+
+fn spacing_of(state: &State, fee: u32) -> i32 {
+    I256::part(state.spacings.at(fee_word(fee)).get(), 0, 24).low() as i32
+}
+
+pub fn get_pool(env: &mut Env, state: &State, a: Address, b: Address, fee: u32) -> Outcome<Address> {
+    Ok(Address::of(state.pools.at(a.bits()).at(b.bits()).at(fee_word(fee)).get()))
+}
+
+pub fn parameters(env: &mut Env, state: &State) -> Outcome<(Address, Address, Address, u32, i32)> {
+    let terms = state.terms.get();
+    let (factory, token0) = (Address::of(state.factory.get()), Address::of(state.token0.get()));
+    let (fee, spacing) = (terms.part(160, 24).low() as u32, I256::part(terms, 184, 24).low() as i32);
+    Ok((factory, token0, Address::of(terms), fee, spacing))
+}
+
+pub fn create_pool(env: &mut Env, state: &mut State, a: Address, b: Address, fee: u32) -> Outcome<Address> {
+    let this = env.this();
+    if this.bits() != env.attached(0) || a == b {
+        return Err(silent());
+    }
+    let (first, second) = if a.bits() < b.bits() { (a, b) } else { (b, a) };
+    let (token0, token1, rate) = (first.bits(), second.bits(), fee_word(fee));
+    let spacing = spacing_of(state, fee);
+    let known = state.pools.at(token0).at(token1).at(rate).get();
+    if token0 == U256::ZERO || spacing == 0 || known != U256::ZERO {
+        return Err(silent());
+    }
+    state.factory.set(this.bits());
+    state.token0.set(token0);
+    state.terms.set(token1.with_part(160, 24, rate).with_part(184, 24, word_of(spacing)));
+    let mut salt = Bytes::new(96);
+    salt.set_word(0, token0);
+    salt.set_word(32, token1);
+    salt.set_word(64, rate);
+    let code = codes::pool(env);
+    let pool = env.create_at(state, U256::ZERO, &code, salt.hash());
+    if pool.bits() == U256::ZERO {
+        return Err(env.answer());
+    }
+    state.factory.set(U256::ZERO);
+    state.token0.set(U256::ZERO);
+    state.terms.set(U256::ZERO);
+    state.pools.at_mut(token0).at_mut(token1).at_mut(rate).set(pool.bits());
+    state.pools.at_mut(token1).at_mut(token0).at_mut(rate).set(pool.bits());
+    events::pool_created(env, first, second, fee, spacing, pool);
+    Ok(pool)
+}
+
+fn only_owner(env: &Env, state: &State) -> Outcome<()> {
+    if env.caller().bits() != state.owner.get() { Err(silent()) } else { Ok(()) }
+}
+
+pub fn set_owner(env: &mut Env, state: &mut State, owner: Address) -> Outcome<()> {
+    only_owner(env, state)?;
+    events::owner_changed(env, Address::of(state.owner.get()), owner);
+    state.owner.set(owner.bits());
+    Ok(())
+}
+
+pub fn enable_fee_amount(env: &mut Env, state: &mut State, fee: u32, spacing: i32) -> Outcome<()> {
+    only_owner(env, state)?;
+    // With a wider spacing, the next tick in the bitmap could have more than 24 bits.
+    if fee >= 1_000_000 || spacing <= 0 || spacing >= 16384 || spacing_of(state, fee) != 0 {
+        return Err(silent());
+    }
+    enable(env, state, fee, spacing);
+    Ok(())
+}

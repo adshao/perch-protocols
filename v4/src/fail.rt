@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MIT
+//! Why a call is refused, as the data of Solidity's custom errors.
+
+use evm::{Address, Bytes, Env, U256};
+
+pub type Outcome<T> = Result<T, Bytes>;
+
+/// No data.
+pub fn silent() -> Bytes {
+    Bytes::new(0)
+}
+
+pub fn plain(selector: u32) -> Bytes {
+    let mut out = Bytes::new(4);
+    out.set_start(selector);
+    out
+}
+
+pub fn with(selector: u32, first: U256) -> Bytes {
+    let mut out = Bytes::new(36);
+    out.set_start(selector);
+    out.set_word(4, first);
+    out
+}
+
+pub fn with_two(selector: u32, first: U256, second: U256) -> Bytes {
+    let mut out = Bytes::new(68);
+    out.set_start(selector);
+    out.set_word(4, first);
+    out.set_word(36, second);
+    out
+}
+
+/// `SafeCastOverflow()`
+pub fn overflow() -> Bytes {
+    plain(0x93dafdf1)
+}
+
+/// How much room some bytes take in whole words.
+pub fn padded(len: u32) -> u32 {
+    (len + 31) & 0xffff_ffe0
+}
+
+fn at_left(selector: u32) -> U256 {
+    U256::from(selector as u128) << 224
+}
+
+/// `WrappedError(address,bytes4,bytes,bytes)` around what the last call refused with.
+pub fn wrapped(env: &Env, target: Address, function: u32, context: u32) -> Bytes {
+    let reason = env.answer();
+    let room = padded(reason.len());
+    let mut out = Bytes::new(228 + room);
+    out.set_start(0x90bfb865);
+    out.set_word(4, target.bits());
+    out.set_word(36, at_left(function));
+    out.set_word(68, U256::from(0x80));
+    out.set_word(100, U256::from(0xa0 + room as u128));
+    out.set_word(132, U256::from(reason.len() as u128));
+    out.put(164, &reason);
+    out.set_word(164 + room, U256::from(4));
+    out.set_word(196 + room, at_left(context));
+    out
+}

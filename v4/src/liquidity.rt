@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: MIT
+//! After `LiquidityMath`.
+
+use crate::fail::{Outcome, overflow};
+use evm::{I256, U256};
+
+pub fn changed(x: u128, by: i128) -> Outcome<u128> {
+    let sum = U256::from(x).wrapping_add(I256::from(by).bits());
+    if sum.high() == 0 { Ok(sum.low()) } else { Err(overflow()) }
+}

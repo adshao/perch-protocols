@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What `Booking.antt` finds of each way through a leg, for `amounts.py`, which looks for places to cut the runs at where all is
+-- booked. Nothing is proved here, and no proof rests on this.
+from Prim.Native.Nat use ℕ, suc, zero
+from booking.Checks use came_to, fine_way, second_of
+from booking.Funds use Desk
+from lifter.Cases use Step, call, staged, test, worked
+from lifter.Kept use far_data, hash_of, start_of
+from lifter.Legs use Post, find_post
+from lifter.Places use numbered
+from lifter.Terms use Data, Exp, duo
+from lifter.Walk use SChain, Sym, Tree, asking, back, clouding, fails, gives, noting, split, staging, undone, working
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+
+-- Where a way came to: the end of the call, the post with this number and label, or a place where nothing is known.
+pub data Where : Type 0 where
+  ended : Where
+  post : ℕ → ℕ → Where
+  nowhere : Where
+
+-- Whether all is booked, with the data whose hashes the proof then compares with other keys.
+pub data Then : Type 0 where
+  right : List Data → Then
+  wrong : List Step → SChain → Then
+  lost : Then
+
+abbrev pub Found : Type 0
+Found = Where × Then
+
+-- What a key is the hash of, what the second word of that is the hash of, and so on: claims are at such a key.
+abbrev nested : ℕ → Exp → List Data
+nested zero k = []
+nested (suc n) k = elim (hash_of k) [ none ↦ [] | some d ↦ d.0 ∷ nested n (second_of d.0) ]
+abbrev data_of : Exp → List Data
+data_of k = elim (hash_of k) [ none ↦ far_data k | some _ ↦ nested 3 k ]
+
+abbrev writes_data : List (Exp × Exp) → List Data
+writes_data [] = []
+writes_data (w ∷ ws) = data_of w.0 ++ writes_data ws
+abbrev chain_data : SChain → List Data
+chain_data s = writes_data s.passing ++ writes_data s.stored
+-- Of all writes on a way, and of all keys that it found to be the same.
+abbrev written_data : List Step → List Data
+written_data [] = []
+written_data (call j q t ∷ p) = chain_data t ++ written_data p
+written_data (_ ∷ p) = written_data p
+abbrev tested_data : List Step → List Data
+tested_data [] = []
+tested_data (test (duo o a b) true ∷ p) = data_of a ++ (data_of b ++ tested_data p)
+tested_data (_ ∷ p) = tested_data p
+
+abbrev with_data : Desk → List Data → Desk
+with_data D L = record { currency = D.currency; noted = D.noted; claims = D.claims; numbers = D.numbers; hashes = L }
+
+-- The tests are asked about only if the writes aren't enough, so that no more is listed than has to be.
+abbrev then_from : Desk → List ℕ → ℕ → List Step → SChain → Then
+then_from D bs i p s = let L : List Data = chain_data s ++ written_data p in let M : List Data = L ++ tested_data p in
+  let fine : List Data → Bool = λ L. fine_way (with_data D L) bs (start_of i) (came_to i) p s in
+  cond (fine []) (right []) (cond (fine L) (right L) (cond (fine M) (right M) (wrong p s)))
+
+abbrev len_of : List Post → ℕ
+len_of [] = 0
+len_of (q ∷ qs) = suc (len_of qs)
+abbrev comes : List Post → List Exp → Sym → Where
+comes ps [] s = nowhere
+comes ps (x ∷ xs) s = elim (numbered x) [ none ↦ nowhere | some l ↦ elim (find_post ps 0 l.0 xs s) [ none ↦ post (len_of ps) l.0 | some i ↦ post i l.0 ] ]
+
+-- `i` is 0 for the first leg of a call and 1 for any other.
+abbrev pub unbooked : Desk → List ℕ → List Post → ℕ → List Step → Tree → List Found
+unbooked D bs ps i p (split e t u) = unbooked D bs ps i (test e false ∷ p) t ++ unbooked D bs ps i (test e true ∷ p) u
+unbooked D bs ps i p (asking j q c t) = unbooked D bs ps i (call j q c ∷ p) t
+unbooked D bs ps i p (noting j m Z a k t) = unbooked D bs ps i p t
+unbooked D bs ps i p (clouding j e t) = unbooked D bs ps i p t
+unbooked D bs ps i p (working j k xs t) = unbooked D bs ps i (worked j k xs ∷ p) t
+unbooked D bs ps i p (staging j k xs s l h zs t) = unbooked D bs ps i (staged j k xs s l h zs ∷ p) t
+unbooked D bs ps i p (gives d c) = (ended, then_from D bs i p c) ∷ []
+unbooked D bs ps i p (undone d) = []
+unbooked D bs ps i p fails = []
+unbooked D bs ps i p (back xs s) = (comes ps xs s, then_from D bs i p s.chain) ∷ []
+unbooked D bs ps i p _ = (nowhere, lost) ∷ []

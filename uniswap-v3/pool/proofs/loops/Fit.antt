@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- How the names in `Full` fit parts of a bytecode: each function takes three words, in the order in which a compiler
+-- pushes them, and goes on in one way with its result and in another without one.
+from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌<◌
+from lifter.Flow use Part, done_by, pace, words
+from lifter.Machine use Instructions, len
+from lifter.Places use both_true
+from lifter.Program use Result
+from lifter.World use Call, Ending, W, World, bit, packed
+from native.Bool use eqb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from package.loops.Full use Order, meaning, named-is, named_by
+
+-- The same call, as one that may write.
+abbrev pub writing : Bool → Call → Call
+writing t C = record { size = C.size; input = C.input; caller = C.caller; value = C.value; self = C.self; code_size = C.code_size; code = C.code; reads = t }
+
+pub three : {A : Type 0} → (xs : List ℕ) → len xs ≡ 3 → words xs ≡ true → ((x y z : ℕ) → x < W → y < W → z < W → xs ≡ x ∷ y ∷ z ∷ [] → A) → A
+three [] h w k = absurd (omega h)
+three (x ∷ []) h w k = absurd (omega h)
+three (x ∷ y ∷ []) h w k = absurd (omega h)
+three (x ∷ y ∷ z ∷ []) h w k = let p : _ = both_true _ _ w in let q : _ = both_true _ _ (p.1) in let r : _ = both_true _ _ (q.1) in
+  k x y z ((ltb-eq-true_iff x W).0 (p.0)) ((ltb-eq-true_iff y W).0 (q.0)) ((ltb-eq-true_iff z W).0 (r.0)) refl
+three (x ∷ y ∷ z ∷ u ∷ xs) h w k = absurd (omega h)
+
+-- A function that does this is the part with this name: t is whether it has a result, and r is that.
+pub matches : {Rest : Type 0} → (I : Instructions (World Rest) (Ending Rest)) → (E : ℕ → List ℕ → World Rest → Result (World Rest) (Ending Rest)) → (o : Order) → (q : Part) →
+  (x y z r : ℕ) → (t : Bool) → x < W → y < W → z < W → (st : List ℕ) → (v : World Rest) →
+  o x y z (meaning q.name) ≡ bit t → o x y z (meaning (suc q.name)) ≡ r → (t ≡ true → r < W) →
+  cond (eqb (bit t) 0) (pace I E q.ill 0 st v) (pace I E q.well 0 (r ∷ st) v) ≡ done_by I (named_by o) q E (x ∷ y ∷ z ∷ []) st v
+matches I E o q x y z r t lx ly lz st v can gives small =
+  go t small ∙ (λ i. cond (eqb ((sym a) i) 0) (pace I E q.ill 0 st v) (pace I E q.well 0 ((sym b) i ∷ st) v))
+  where
+    bit-small : (t : Bool) → bit t % W ≡ bit t
+    bit-small true = refl
+    bit-small false = refl
+    a : named_by o q.name (packed (x ∷ y ∷ z ∷ [])) ≡ bit t
+    a = named-is o q.name x y z lx ly lz ∙ ap (λ n. n % W) can ∙ bit-small t
+    b : named_by o (suc q.name) (packed (x ∷ y ∷ z ∷ [])) ≡ r % W
+    b = named-is o (suc q.name) x y z lx ly lz ∙ ap (λ n. n % W) gives
+    go : (t : Bool) → (t ≡ true → r < W) → cond (eqb (bit t) 0) (pace I E q.ill 0 st v) (pace I E q.well 0 (r ∷ st) v) ≡ cond (eqb (bit t) 0) (pace I E q.ill 0 st v) (pace I E q.well 0 (r % W ∷ st) v)
+    go true h = ap (λ n. pace I E q.well 0 (n ∷ st) v) (sym (mod-eq_of_lt (h refl)))
+    go false h = refl

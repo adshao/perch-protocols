@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: MIT
+//! Balances that the manager keeps for others, as ERC-6909. After `ERC6909` and `ERC6909Claims`.
+
+use crate::state::State;
+use evm::{Address, Bytes, Env, U256};
+
+fn yes() -> Bytes {
+    Bytes::of(U256::ONE)
+}
+
+fn log_transfer(env: &mut Env, from: U256, to: U256, id: U256, amount: U256) {
+    let caller = env.caller().bits();
+    let event = U256::new(0x1b3d7edb2e9c0b0e7c525b20aaaef0f5, 0x940d2ed71663c7d39266ecafac728859);
+    env.log4(event, from, to, id, &Bytes::of_two(caller, amount));
+}
+
+fn add(state: &mut State, owner: Address, id: U256, amount: U256) {
+    let balance = state.balances.at_mut(owner.bits()).at_mut(id);
+    balance.set(balance.get() + amount);
+}
+
+fn subtract(state: &mut State, owner: Address, id: U256, amount: U256) {
+    let balance = state.balances.at_mut(owner.bits()).at_mut(id);
+    balance.set(balance.get() - amount);
+}
+
+/// Use the caller's allowance, unless it is the owner or an operator.
+fn spend(env: &Env, state: &mut State, owner: Address, id: U256, amount: U256) {
+    let caller = env.caller();
+    if caller == owner || state.operators.at(owner.bits()).at(caller.bits()).get() != U256::ZERO {
+        return;
+    }
+    let allowance = state.allowances.at_mut(owner.bits()).at_mut(caller.bits()).at_mut(id);
+    let allowed = allowance.get();
+    if allowed != U256::MAX {
+        allowance.set(allowed - amount);
+    }
+}
+
+pub fn mint(env: &mut Env, state: &mut State, to: Address, id: U256, amount: U256) {
+    add(state, to, id, amount);
+    log_transfer(env, U256::ZERO, to.bits(), id, amount);
+}
+
+pub fn burn(env: &mut Env, state: &mut State, from: Address, id: U256, amount: U256) {
+    spend(env, state, from, id, amount);
+    subtract(state, from, id, amount);
+    log_transfer(env, from.bits(), U256::ZERO, id, amount);
+}
+
+fn move_all(env: &mut Env, state: &mut State, from: Address, to: Address, id: U256, amount: U256) -> Bytes {
+    subtract(state, from, id, amount);
+    add(state, to, id, amount);
+    log_transfer(env, from.bits(), to.bits(), id, amount);
+    yes()
+}
+
+pub fn transfer(env: &mut Env, state: &mut State, to: Address, id: U256, amount: U256) -> Bytes {
+    move_all(env, state, env.caller(), to, id, amount)
+}
+
+pub fn transfer_from(env: &mut Env, state: &mut State, from: Address, to: Address, id: U256, amount: U256) -> Bytes {
+    spend(env, state, from, id, amount);
+    move_all(env, state, from, to, id, amount)
+}
+
+pub fn approve(env: &mut Env, state: &mut State, spender: Address, id: U256, amount: U256) -> Bytes {
+    let caller = env.caller().bits();
+    state.allowances.at_mut(caller).at_mut(spender.bits()).at_mut(id).set(amount);
+    let event = U256::new(0xb3fd5071835887567a0671151121894d, 0xdccc2842f1d10bedad13e0d17cace9a7);
+    env.log4(event, caller, spender.bits(), id, &Bytes::of(amount));
+    yes()
+}
+
+pub fn set_operator(env: &mut Env, state: &mut State, operator: Address, approved: bool) -> Bytes {
+    let caller = env.caller().bits();
+    let word = if approved { U256::ONE } else { U256::ZERO };
+    state.operators.at_mut(caller).at_mut(operator.bits()).set(word);
+    let event = U256::new(0xceb576d9f15e4e200fdb5096d64d5dfd, 0x667e16def20c1eefd14256d8e3faa267);
+    env.log3(event, caller, operator.bits(), &Bytes::of(word));
+    yes()
+}
+
+pub fn supports(interface: u32) -> bool {
+    interface == 0x01ffc9a7 || interface == 0x0f632fb3
+}

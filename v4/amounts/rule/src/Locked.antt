@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the rule says when a transaction begins and once nobody owes anything. `Funds.antt` adds 2^255 to what each address gets,
+-- which here goes away: the level is as many of these as there are addresses, and a number to hold it against.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from booking.Added use added
+from booking.Funds use Desk, EVERYBODY, Funded, View, claimed, due_at, dues, worth
+from lifter.World use Chain, Outside
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Of the first `n` addresses, of which each gets nothing.
+nothing : (f t : ℕ → ℕ) → (Bad : Type 0) → (n : ℕ) → ((a : ℕ) → a < n → Bad ⊎ (t (f a) ≡ 0)) → Bad ⊎ (added worth f t n ≡ n * 2 ^ 255)
+unfolding added
+nothing f t Bad zero h = inr refl
+nothing f t Bad (suc n) h = go (nothing f t Bad n (λ a l. h a (omega l))) (h n omega)
+  where
+    go : Bad ⊎ (added worth f t n ≡ n * 2 ^ 255) → Bad ⊎ (t (f n) ≡ 0) → Bad ⊎ (added worth f t (suc n) ≡ suc n * 2 ^ 255)
+    go (inl b) _ = inl b
+    go (inr _) (inl b) = inl b
+    go (inr q) (inr z) = inr (omega (q, ap worth z))
+
+-- By how much `dues` is moved up.
+abbrev pub MOVED : ℕ
+MOVED = EVERYBODY * 2 ^ 255
+
+below : {a : ℕ} → a < EVERYBODY → a < 2 ^ 160
+unfolding EVERYBODY
+below l = l
+
+-- `ether_or` is the currency, `wealth` how much of it the contract has, `theirs` what belongs to the pools and others, and `lack`
+-- how much of it is missing, if any.
+abbrev pub view : {Rest : Type 0} → ℕ → (Rest → ℕ) → (Rest → ℕ) → ℕ → View Rest
+view X wealth theirs lack = record { currency = X; wealth = wealth; theirs = theirs; level = MOVED + lack }
+
+mod _ {Rest : Type 0} (O : Outside Rest) (D : Desk) (X : ℕ) (wealth theirs : Rest → ℕ) (lack : ℕ) where
+  abbrev V : View Rest
+  V = view X wealth theirs lack
+
+  -- When a transaction begins all of transient storage is zero. If the contract then has all claims and what belongs to others,
+  -- and `came` on top, it has its funds.
+  pub funded-first : (c : Chain Rest) → ((i : ℕ) → c.transient i ≡ 0) → (came : ℕ) → theirs c.rest + claimed O D.claims X c.storage + came ≤ wealth c.rest + lack → Funded O D V c came
+  funded-first c h came k = go (nothing (due_at O X) c.transient ⊥ EVERYBODY (λ a _. inr (h (due_at O X a))))
+    where
+      go : ⊥ ⊎ (dues O X c.transient ≡ MOVED) → Funded O D V c came
+      go (inl b) = absurd b
+      go (inr q) = (omega (q, k), λ n e. absurd (n (sym e ∙ ap (λ i. i % 2 ^ 160) (h D.currency))))
+
+  -- Once no address gets or owes anything in this currency, the contract has all claims to it and what belongs to others.
+  pub all-there : (c : Chain Rest) → (Bad : Type 0) → ((a : ℕ) → a < 2 ^ 160 → Bad ⊎ (c.transient (due_at O X a) ≡ 0)) → Funded O D V c 0 → Bad ⊎ (theirs c.rest + claimed O D.claims X c.storage ≤ wealth c.rest + lack)
+  all-there c Bad h k = go (nothing (due_at O X) c.transient Bad EVERYBODY (λ a l. h a (below l)))
+    where
+      go : Bad ⊎ (dues O X c.transient ≡ MOVED) → Bad ⊎ (theirs c.rest + claimed O D.claims X c.storage ≤ wealth c.rest + lack)
+      go (inl b) = inl b
+      go (inr q) = inr (omega (q, k.0))
+
+  -- Both together, for whatever keeps the funds: from a chain on which a transaction begins to one on which nobody gets or owes
+  -- anything.
+  pub from-start-to-end : (c d : Chain Rest) → (Bad : Type 0) → ((i : ℕ) → c.transient i ≡ 0) → (came : ℕ) → theirs c.rest + claimed O D.claims X c.storage + came ≤ wealth c.rest + lack → (Funded O D V c came → Bad ⊎ Funded O D V d 0) →
+    ((a : ℕ) → a < 2 ^ 160 → Bad ⊎ (d.transient (due_at O X a) ≡ 0)) → Bad ⊎ (theirs d.rest + claimed O D.claims X d.storage ≤ wealth d.rest + lack)
+  from-start-to-end c d Bad empty came enough keeps none = go (keeps (funded-first c empty came enough))
+    where
+      go : Bad ⊎ Funded O D V d 0 → Bad ⊎ (theirs d.rest + claimed O D.claims X d.storage ≤ wealth d.rest + lack)
+      go (inl b) = inl b
+      go (inr k) = all-there d Bad none k

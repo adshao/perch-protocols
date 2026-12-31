@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What `Settling.antt` finds of each way through a leg, for `settling.py`, which looks for what is known at each post. Nothing is
+-- proved here, and no proof rests on this.
+from Prim.Native.Nat use ℕ, suc
+from lifter.Cases use Step, call, staged, test, worked
+from lifter.Kept use far_data
+from lifter.Legs use Post, find_post
+from lifter.Places use left, numbered, right
+from lifter.Terms use Data, Exp
+from lifter.Walk use SChain, Sym, Tree, asking, back, clouding, fails, gives, noting, split, staging, undone, working
+from native.Bool use eqb
+from settling.Settling use Desk, Mode, as_before, inside, let_in, odd_test, odd_way, special, track
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+
+-- Where a way came to: the end of the call, the post with this number and label, one more than there are if it is none of them,
+-- or a place where nothing is known.
+pub data Where : Type 0 where
+  ended : Where
+  post : ℕ → ℕ → Where
+  nowhere : Where
+
+-- What is known there, if the leg begins with each of the three modes. `never` says that no run goes this way, or that it needs
+-- a hash that nobody has ever found.
+pub data Then : Type 0 where
+  never : Then
+  now : Mode → Then
+  -- The writes that aren't right.
+  wrong : List (Exp × Exp) → Then
+
+-- Also the data whose hashes the check of this way takes for inputs of the run, with some that it may not need.
+abbrev pub Found : Type 0
+Found = Where × (List Then × List Data)
+
+-- The search lets the check take any hash. `settling.py` lists the data for the proof.
+abbrev any : Data → Bool
+any d = true
+
+abbrev writes : List Step → Desk → ℕ → Mode → List Step → SChain → List (Exp × Exp)
+writes w D b m [] s = s.passing
+writes w D b m (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (elim (track any w D b m p t) [ none ↦ writes w D b m p t | some n ↦ s.passing ]) (writes w D b m p s)
+writes w D b m (_ ∷ p) s = writes w D b m p s
+
+abbrev then_from : Desk → ℕ → List Step → SChain → Mode → Then
+then_from D b p s m = cond (odd_way any p (special D) p) never (elim (track any p D b m p s) [ some n ↦ now n | none ↦ wrong (writes p D b m p s) ])
+
+abbrev write_data : List (Exp × Exp) → List Data
+write_data [] = []
+write_data (w ∷ ws) = far_data w.0 ++ write_data ws
+abbrev chain_data : List Step → SChain → List Data
+chain_data [] s = write_data s.passing
+chain_data (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (write_data s.passing ++ chain_data p t) (chain_data p s)
+chain_data (_ ∷ p) s = chain_data p s
+abbrev odd_data : List Step → List ℕ → List Step → List Data
+odd_data w ks [] = []
+odd_data w ks (test e true ∷ p) = cond (odd_test any w ks e) (far_data (left e) ++ far_data (right e)) (odd_data w ks p)
+odd_data w ks (_ ∷ p) = odd_data w ks p
+abbrev way_data : Desk → List Step → SChain → List Data
+way_data D p s = cond (odd_way any p (special D) p) (odd_data p (special D) p) (chain_data p s)
+
+abbrev all_from : Desk → ℕ → List Step → SChain → List Then × List Data
+all_from D b p s = (then_from D b p s as_before ∷ then_from D b p s inside ∷ then_from D b p s let_in ∷ [], way_data D p s)
+
+abbrev len_of : List Post → ℕ
+len_of [] = 0
+len_of (q ∷ qs) = suc (len_of qs)
+abbrev comes : List Post → List Exp → Sym → Where
+comes ps [] s = nowhere
+comes ps (x ∷ xs) s = elim (numbered x) [ none ↦ nowhere | some l ↦ elim (find_post ps 0 l.0 xs s) [ none ↦ post (len_of ps) l.0 | some i ↦ post i l.0 ] ]
+
+abbrev pub unsettled : Desk → List Post → ℕ → List Step → Tree → List Found
+unsettled D ps b p (split e t u) = unsettled D ps b (test e false ∷ p) t ++ unsettled D ps b (test e true ∷ p) u
+unsettled D ps b p (asking i q c t) = unsettled D ps b (call i q c ∷ p) t
+unsettled D ps b p (noting i m Z a k t) = unsettled D ps b p t
+unsettled D ps b p (clouding i e t) = unsettled D ps b p t
+unsettled D ps b p (working i k xs t) = unsettled D ps b (worked i k xs ∷ p) t
+unsettled D ps b p (staging i k xs s l h zs t) = unsettled D ps b (staged i k xs s l h zs ∷ p) t
+unsettled D ps b p (gives d c) = (ended, all_from D b p c) ∷ []
+unsettled D ps b p (undone d) = []
+unsettled D ps b p fails = []
+unsettled D ps b p (back xs s) = (comes ps xs s, all_from D b p s.chain) ∷ []
+unsettled D ps b p _ = (nowhere, ([], [])) ∷ []

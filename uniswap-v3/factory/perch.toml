@@ -1,0 +1,5 @@
+name = "factory"
+interface = "interface/IUniswapV3Factory.sol"
+contract = "IUniswapV3Factory"
+creates = { pool = "../pool" }
+loose = true

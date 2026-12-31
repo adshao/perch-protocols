@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! After `SafeMath` and `Math` of Uniswap v2.
+
+use crate::abi::reasons;
+use evm::abi::silent;
+use evm::{Outcome, U256};
+
+pub fn add(x: U256, y: U256) -> Outcome<U256> {
+    let z = x.wrapping_add(y);
+    if z < x { Err(reasons::add_overflow()) } else { Ok(z) }
+}
+
+pub fn sub(x: U256, y: U256) -> Outcome<U256> {
+    if y > x { Err(reasons::sub_underflow()) } else { Ok(x.wrapping_sub(y)) }
+}
+
+pub fn mul(x: U256, y: U256) -> Outcome<U256> {
+    let z = x.wrapping_mul(y);
+    if y != U256::ZERO && z.over(y) != x { Err(reasons::mul_overflow()) } else { Ok(z) }
+}
+
+/// Before 0.8, Solidity gave no reason for a division by zero.
+pub fn div(x: U256, y: U256) -> Outcome<U256> {
+    if y == U256::ZERO { Err(silent()) } else { Ok(x.over(y)) }
+}
+
+pub fn least(x: U256, y: U256) -> U256 {
+    if x < y { x } else { y }
+}
+
+/// Rounded down.
+pub fn sqrt(y: U256) -> U256 {
+    if y <= U256::from(3) {
+        return if y == U256::ZERO { y } else { U256::ONE };
+    }
+    let mut z = y;
+    let mut x = (y >> 1).wrapping_add(U256::ONE);
+    while x < z {
+        z = x;
+        x = y.over(x).wrapping_add(x) >> 1;
+    }
+    z
+}

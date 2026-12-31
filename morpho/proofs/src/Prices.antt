@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What a share is worth. Rounding is always against who adds or takes, so it never costs the others anything.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Nat use add-mul, le_of_mul-le-mul_right, le_refl, mod-add-div, mod-lt, mul-le-mul
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- All of these are of numbers of assets with 1 added, and of shares with a million added.
+pub chained : (a0 s0 a1 s1 a s : ℕ) → 0 < s1 → a0 * s1 ≤ a1 * s0 → a1 * s ≤ a * s1 → a0 * s ≤ a * s0
+chained a0 s0 a1 s1 a s p h k =
+  let x : a0 * s1 * s ≤ a1 * s0 * s = mul-le-mul h (le_refl s) in
+  let y : a1 * s * s0 ≤ a * s1 * s0 = mul-le-mul k (le_refl s0) in
+  let u : a0 * s * s1 ≡ a0 * s1 * s = grind in let v : a1 * s0 * s ≡ a1 * s * s0 = grind in let w : a * s0 * s1 ≡ a * s1 * s0 = grind in
+  le_of_mul-le-mul_right (omega (x, y, u, v, w)) p
+
+pub floor : (n d : ℕ) → n / d * d ≤ n
+floor n d = let m : n % d + d * (n / d) ≡ n = mod-add-div n d in let c : n / d * d ≡ d * (n / d) = grind in omega (m, c)
+
+pub ceiling : (n d : ℕ) → 1 ≤ d → n ≤ (n + (d - 1)) / d * d
+ceiling n d p = let k : ℕ = n + (d - 1) in let m : k % d + d * (k / d) ≡ k = mod-add-div k d in let c : k / d * d ≡ d * (k / d) = grind in
+  let l : k % d < d = mod-lt k p in omega (m, c, l, p)
+
+-- `a` assets come in for `q` shares.
+pub joining : (A S v a q : ℕ) → q * (1 + A) ≤ a * (v + S) → (1 + A) * (v + (S + q)) ≤ (1 + (A + a)) * (v + S)
+joining A S v a q h =
+  let x : (1 + A) * (v + (S + q)) ≡ (1 + A) * (v + S) + q * (1 + A) = grind in
+  let y : (1 + (A + a)) * (v + S) ≡ (1 + A) * (v + S) + a * (v + S) = grind in omega (x, y, h)
+
+-- `a` assets go out for `q` shares.
+pub leaving : (A S v a q : ℕ) → a ≤ A → q ≤ S → a * (v + S) ≤ q * (1 + A) → (1 + A) * (v + (S - q)) ≤ (1 + (A - a)) * (v + S)
+leaving A S v a q la lq h =
+  let x : (1 + A) * (v + (S - q)) + q * (1 + A) ≡ (1 + A) * (v + S) = grind-free (1 + A) (v + (S - q)) q ∙ ap (λ t. (1 + A) * t) {x = v + (S - q) + q} {y = v + S} (omega lq) in
+  let y : (1 + (A - a)) * (v + S) + a * (v + S) ≡ (1 + A) * (v + S) = sym (add-mul (1 + (A - a)) a (v + S)) ∙ ap (λ t. t * (v + S)) {x = 1 + (A - a) + a} {y = 1 + A} (omega la) in
+  omega (x, y, h)
+  where
+    grind-free : (k m q : ℕ) → k * m + q * k ≡ k * (m + q)
+    grind-free k m q = grind
+
+-- The same for a debt: `a` assets are lent for `q` shares of it, or pay them off. None of it gets dearer.
+pub lending : (A S v a q : ℕ) → a * (v + S) ≤ q * (1 + A) → (1 + (A + a)) * (v + S) ≤ (1 + A) * (v + (S + q))
+lending A S v a q h =
+  let x : (1 + A) * (v + (S + q)) ≡ (1 + A) * (v + S) + q * (1 + A) = grind in
+  let y : (1 + (A + a)) * (v + S) ≡ (1 + A) * (v + S) + a * (v + S) = grind in omega (x, y, h)
+pub paying : (A S v a q : ℕ) → a ≤ A → q ≤ S → q * (1 + A) ≤ a * (v + S) → (1 + (A - a)) * (v + S) ≤ (1 + A) * (v + (S - q))
+paying A S v a q la lq h =
+  let x : (1 + A) * (v + (S - q)) + q * (1 + A) ≡ (1 + A) * (v + S) = spread (1 + A) (v + (S - q)) q ∙ ap (λ t. (1 + A) * t) {x = v + (S - q) + q} {y = v + S} (omega lq) in
+  let y : (1 + (A - a)) * (v + S) + a * (v + S) ≡ (1 + A) * (v + S) = sym (add-mul (1 + (A - a)) a (v + S)) ∙ ap (λ t. t * (v + S)) {x = 1 + (A - a) + a} {y = 1 + A} (omega la) in
+  omega (x, y, h)
+  where
+    spread : (k m q : ℕ) → k * m + q * k ≡ k * (m + q)
+    spread k m q = grind
+
+pub growing : (A S v x : ℕ) → (1 + A) * (v + S) ≤ (1 + (A + x)) * (v + S)
+growing A S v x = mul-le-mul {n₁ = 1 + A} {n₂ = 1 + (A + x)} omega (le_refl (v + S))
+
+-- Of the interest `x`, `g` is the fee. It is paid in `f` shares, at the price that leaves it out.
+pub feeing : (A S v x g f : ℕ) → g ≤ x → f * (1 + (A + x - g)) ≤ g * (v + S) → (1 + A) * (v + (S + f)) ≤ (1 + (A + x)) * (v + S)
+feeing A S v x g f l h =
+  let a : f * (1 + A) ≤ f * (1 + (A + x - g)) = mul-le-mul (le_refl f) (omega l) in
+  let b : g * (v + S) ≤ x * (v + S) = mul-le-mul l (le_refl (v + S)) in
+  joining A S v x f (omega (a, b, h))

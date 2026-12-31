@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What is paid back.
+from package.proofs.Calls use BROKER, repay
+from package.proofs.Rules use Right_for, _and, _or, if_none, if_open, the_one
+from std.Path use refl
+
+pub repay-right : Right_for (_and if_open (_or (the_one BROKER) (if_none BROKER))) repay
+unfolding lifter.World.binary lifter.World.unary
+repay-right = (refl, refl)

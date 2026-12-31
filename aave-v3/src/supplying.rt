@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MIT
+//! After `SupplyLogic`.
+
+use crate::abi::events;
+use crate::checks::{becomes_collateral, can_be_collateral, check_leaving, check_not_frozen, check_open};
+use crate::contract::{State, measure};
+use crate::i_deposit_token;
+use crate::i_token;
+use crate::math::{ray_mul, whole_unit};
+use crate::refusal::*;
+use crate::reserve::{Cache, Reserve, Terms, open, set_rates};
+use crate::tokens;
+use crate::user::{borrows_any, is_collateral, set_collateral};
+use evm::{Address, Env, Outcome, U256};
+
+pub fn check_supply(env: &mut Env, reserve: &Reserve, cache: &Cache, amount: U256) -> Outcome<()> {
+    require(amount != U256::ZERO, INVALID_AMOUNT)?;
+    check_not_frozen(cache.terms)?;
+    let cap = cache.terms.supply_cap();
+    if cap == U256::ZERO {
+        return Ok(());
+    }
+    let scaled = i_deposit_token::scaled_total_supply(env, reserve, cache.a_token)?;
+    let total = ray_mul(scaled + U256::from(reserve.claims.first()), cache.next_income)? + amount;
+    require(total <= cap * whole_unit(cache.terms.decimals()), SUPPLY_CAP_EXCEEDED)
+}
+
+/// Write down whether this is the user's collateral, and say so.
+fn mark(env: &mut Env, state: &mut State, asset: Address, user: Address, on: bool) -> Outcome<()> {
+    let id = state.reserve(asset).id();
+    set_collateral(state.uses.at_mut(user.bits()), id, on)?;
+    if on {
+        events::reserve_used_as_collateral_enabled(env, asset, user);
+    } else {
+        events::reserve_used_as_collateral_disabled(env, asset, user);
+    }
+    Ok(())
+}
+
+/// Make this the collateral of a user who had none of it, if it can be.
+pub fn start(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    user: Address,
+    terms: Terms,
+    a_token: Address,
+) -> Outcome<()> {
+    if becomes_collateral(env, state, user, terms, a_token)? { mark(env, state, asset, user, true) } else { Ok(()) }
+}
+
+pub fn stop(env: &mut Env, state: &mut State, asset: Address, user: Address) -> Outcome<()> {
+    mark(env, state, asset, user, false)
+}
+
+/// Give a user tokens for a deposit.
+pub fn mint(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    user: Address,
+    amount: U256,
+    cache: &Cache,
+) -> Outcome<()> {
+    let caller = env.caller();
+    if i_deposit_token::mint(env, state, cache.a_token, caller, user, amount, cache.next_income)? {
+        start(env, state, asset, user, cache.terms, cache.a_token)?;
+    }
+    Ok(())
+}
+
+pub fn supply(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    amount: U256,
+    on_behalf_of: Address,
+    referral_code: u32,
+) -> Outcome<()> {
+    let reserve = state.reserve_mut(asset);
+    let cache = open(env, reserve)?;
+    check_supply(env, reserve, &cache, amount)?;
+    set_rates(env, reserve, &cache, asset, amount, U256::ZERO)?;
+    let caller = env.caller();
+    tokens::take(env, state, asset, caller, cache.a_token, amount)?;
+    mint(env, state, asset, on_behalf_of, amount, &cache)?;
+    events::supply(env, asset, caller, on_behalf_of, amount, referral_code);
+    Ok(())
+}
+
+pub fn withdraw(env: &mut Env, state: &mut State, asset: Address, asked: U256, to: Address) -> Outcome<U256> {
+    let caller = env.caller();
+    let by = measure(env, state, caller)?;
+    let reserve = state.reserve_mut(asset);
+    let cache = open(env, reserve)?;
+    let scaled = i_deposit_token::scaled_balance_of(env, reserve, cache.a_token, caller)?;
+    let balance = ray_mul(scaled, cache.next_income)?;
+    let amount = if asked == U256::MAX { balance } else { asked };
+    require(amount != U256::ZERO, INVALID_AMOUNT)?;
+    require(amount <= balance, NOT_ENOUGH_AVAILABLE_USER_BALANCE)?;
+    check_open(cache.terms)?;
+    set_rates(env, reserve, &cache, asset, U256::ZERO, amount)?;
+    let was_collateral = is_collateral(state.uses_of(caller), state.reserve(asset).id())?;
+    if was_collateral && amount == balance {
+        stop(env, state, asset, caller)?;
+    }
+    i_deposit_token::burn(env, state, cache.a_token, caller, to, amount, cache.next_income)?;
+    if was_collateral && borrows_any(state.uses_of(caller)) {
+        check_leaving(env, state, asset, caller, &by)?;
+    }
+    events::withdraw(env, asset, caller, to, amount);
+    Ok(amount)
+}
+
+/// Somebody gave their tokens to somebody else.
+pub fn finish_transfer(
+    env: &mut Env,
+    state: &mut State,
+    asset: Address,
+    from: Address,
+    to: Address,
+    amount: U256,
+    from_before: U256,
+    to_before: U256,
+) -> Outcome<()> {
+    let by = measure(env, state, from)?;
+    let reserve = state.reserve(asset);
+    let (terms, a_token) = (reserve.terms(), Address::of(reserve.a_token.get()));
+    require(!terms.is_paused(), RESERVE_PAUSED)?;
+    if from == to || amount == U256::ZERO {
+        return Ok(());
+    }
+    let uses = state.uses_of(from);
+    if is_collateral(uses, reserve.id())? {
+        if borrows_any(uses) {
+            check_leaving(env, state, asset, from, &by)?;
+        }
+        if from_before == amount {
+            stop(env, state, asset, from)?;
+        }
+    }
+    if to_before == U256::ZERO {
+        start(env, state, asset, to, terms, a_token)?;
+    }
+    Ok(())
+}
+
+pub fn use_as_collateral(env: &mut Env, state: &mut State, asset: Address, on: bool) -> Outcome<()> {
+    let caller = env.caller();
+    let by = measure(env, state, caller)?;
+    let reserve = state.reserve(asset);
+    let (terms, id) = (reserve.terms(), reserve.id());
+    let balance = i_token::balance_of(env, state, Address::of(reserve.a_token.get()), caller)?;
+    require(balance != U256::ZERO, UNDERLYING_BALANCE_ZERO)?;
+    check_open(terms)?;
+    let uses = state.uses_of(caller);
+    if on == is_collateral(uses, id)? {
+        return Ok(());
+    }
+    if on {
+        require(can_be_collateral(state, uses, terms), USER_IN_ISOLATION_MODE_OR_LTV_ZERO)?;
+        return mark(env, state, asset, caller, true);
+    }
+    set_collateral(state.uses.at_mut(caller.bits()), id, false)?;
+    check_leaving(env, state, asset, caller, &by)?;
+    events::reserve_used_as_collateral_disabled(env, asset, caller);
+    Ok(())
+}

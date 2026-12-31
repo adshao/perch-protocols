@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- The same of the other functions that use the lock.
+from Prim.Native.Nat use ◌-◌, ◌^◌
+from package.proofs.Lock use balance, Entry, facts_of, Right
+from lifter.Terms use atom, duo, num, reply
+from std.List use [], ◌∷◌
+from std.Path use refl
+
+abbrev pub burn : Entry
+burn = record { selector = 0x89afcb44; keys = balance (atom 2) ∷ balance (duo 22 (num (2 ^ 160 - 1)) (reply 2 0)) ∷ []; leaves = [] }
+pub burn-right : Right (facts_of burn) burn.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+burn-right = (refl, refl)
+
+abbrev pub swap : Entry
+swap = record { selector = 0x022c0d9f; keys = []; leaves = 0 ∷ 11 ∷ [] }
+pub swap-right : Right (facts_of swap) swap.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+swap-right = (refl, refl)
+
+abbrev pub skim : Entry
+skim = record { selector = 0xbc25cf77; keys = []; leaves = 0 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ [] }
+pub skim-right : Right (facts_of skim) skim.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+skim-right = (refl, refl)
+
+abbrev pub sync : Entry
+sync = record { selector = 0xfff6cae9; keys = []; leaves = 0 ∷ 11 ∷ [] }
+pub sync-right : Right (facts_of sync) sync.leaves
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+sync-right = (refl, refl)

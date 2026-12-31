@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! What the manager keeps between transactions, in the original's slots.
+
+use crate::pool::Pool;
+use evm::{Map, Slot, Stored};
+
+#[derive(Drop)]
+pub struct State {
+    pub owner: Slot,
+    /// The protocol's fees that nobody has collected, by currency.
+    pub accrued: Map<Slot>,
+    pub controller: Slot,
+    /// By the owner of the claims, then who may move all of them.
+    pub operators: Map<Map<Slot>>,
+    /// By owner, then currency.
+    pub balances: Map<Map<Slot>>,
+    /// By owner, then who may move them, then currency.
+    pub allowances: Map<Map<Map<Slot>>>,
+    pub pools: Map<Pool>,
+}
+
+impl Stored for State {
+    fn empty() -> State {
+        State {
+            owner: Slot::empty(),
+            accrued: Map::empty(),
+            controller: Slot::empty(),
+            operators: Map::empty(),
+            balances: Map::empty(),
+            allowances: Map::empty(),
+            pools: Map::empty(),
+        }
+    }
+}

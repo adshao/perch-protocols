@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: MIT
+//! After `GPv2SafeERC20`: tokens that give nothing back are as good as those that give `true`.
+
+use crate::abi::reasons;
+use evm::{Address, Bytes, Env, Outcome, U256};
+
+/// Whether a token did as it was told.
+fn agreed(env: &Env, token: Address) -> Outcome<bool> {
+    match env.answered() {
+        0 => if env.code_size(token) == 0 { Err(reasons::no_token()) } else { Ok(true) },
+        32 => Ok(env.answer().word(0) != U256::ZERO),
+        _ => Err(reasons::odd_token()),
+    }
+}
+
+pub fn send<S>(env: &mut Env, state: &mut S, token: Address, to: Address, value: U256) -> Outcome<()> {
+    let mut data = Bytes::new(68);
+    data.set_start(0xa9059cbb);
+    data.set_word(4, to.bits());
+    data.set_word(36, value);
+    if !env.call(state, token, U256::ZERO, &data) {
+        return Err(env.answer());
+    }
+    if agreed(env, token)? { Ok(()) } else { Err(reasons::not_sent()) }
+}
+
+pub fn take<S>(env: &mut Env, state: &mut S, token: Address, from: Address, to: Address, value: U256) -> Outcome<()> {
+    let mut data = Bytes::new(100);
+    data.set_start(0x23b872dd);
+    data.set_word(4, from.bits());
+    data.set_word(36, to.bits());
+    data.set_word(68, value);
+    if !env.call(state, token, U256::ZERO, &data) {
+        return Err(env.answer());
+    }
+    if agreed(env, token)? { Ok(()) } else { Err(reasons::not_taken()) }
+}

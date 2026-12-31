@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The pool's storage and its functions, and how a check of a tree says what any run ends with.
+from Prim.Native.Nat use ℕ, suc, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from contract use code, table
+from lifter.Cases use End, Step, Went, ending, judge, meets-fair, ordered
+from lifter.Machine use at, ended, run
+from lifter.Places use Facts, Known
+from lifter.Rule use met
+from lifter.Stretch use LONG, Stage, all_proper
+from lifter.Terms use Fair, Ordinary, Scene, Words, atom, duo, input, num
+from lifter.World use Call, Chain, Ending, Outside, W, begun, binary, bit, evm, fetch, reverts
+from native.Bool use ltb-eq-false_iff
+from native.Nat use mod-eq_of_lt
+from reading use Over, Ran, every, every_over, names, names-small, scene_over, scene_over-fair, tree, tree_over
+from std.Bool use Bool, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- Slot 0 has the price in its first 160 bits. Slot 1 has the protocol's two parts of the fees in its first 32 bits, and in
+-- the byte after them whether the pool is open: 0 while one of its functions runs.
+abbrev pub price : (ℕ → ℕ) → ℕ
+price s = s 0 % 2 ^ 160
+abbrev pub open_byte : (ℕ → ℕ) → ℕ
+open_byte s = s 1 / 2 ^ 32 % 2 ^ 8
+
+-- The slot that says who is told of the trades: `lmPool`.
+abbrev pub LM_POOL : ℕ
+LM_POOL = 65544
+
+-- What is known of a call to the function with this selector.
+abbrev pub calling : ℕ → Facts
+calling s = (duo 28 (num 224) (input (num 0)), s) ∷ (duo 16 (atom 3) (num 4), 0) ∷ []
+
+-- Whether the call is one to the function with this selector.
+abbrev pub called : Call → ℕ
+called C = fetch 32 C.input 0 / 2 ^ 224
+abbrev pub To : ℕ → Call → Type 0
+To s C = (4 ≤ C.size) × (called C ≡ s)
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  pub calling-is : (s : ℕ) → s < 2 ^ 32 → To s G.call → Known G (calling s)
+  unfolding binary
+  calling-is s l to = (to.1 ∙ sym (mod-eq_of_lt {n = s} {m = W} (omega l)), (ap bit ((ltb-eq-false_iff G.call.size 4).1 (to.0)), tt))
+
+pub joined : {Rest : Type 0} → (G : Scene Rest) → (f g : Facts) → Known G f → Known G g → Known G (f ++ g)
+joined G [] g h k = k
+joined G (p ∷ f) g h k = (h.0, joined G f g (h.1) k)
+
+abbrev pub scene : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → Facts → Scene Rest
+scene O C o c w f = met O C o c w names names-small (tree f)
+
+-- That every way through the tree passes this check.
+abbrev pub Passes : Facts → (List Step → End → Bool) → Type 0
+Passes f check = (ordered 0 (tree f) ≡ true) × (judge check [] (tree f) ≡ true)
+
+-- However the call goes, it ends, and this holds of its end.
+abbrev pub Ends : {Rest : Type 0} → Outside Rest → Call → Chain Rest → (Ending Rest → Type 0) → Type 0
+Ends O C c Fine = (e : Ending _) × (((m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e)) × Fine e)
+
+pub ends : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → (f : Facts) → (check : List Step → End → Bool) → (Fine : Ending Rest → Type 0) →
+  let G : Scene Rest = scene O C o c w f in Passes f check → Known G f →
+  (Fair G → (p : List Step) → Went G p → (e : End) → check p e ≡ true → Fine (ending G e)) → Ends O C c Fine
+ends O C o c w f check Fine right kn sound =
+  let G : Scene _ = scene O C o c w f in
+  let r : Ran O C o c w f check = every O C o c w f check (right.0) (right.1) kn in
+  (ending G r.end, (r.comes, sound (meets-fair O C c names o w names-small (tree f)) r.steps r.went r.end r.found))
+
+-- Where some stretches have a proof of their own, nothing is said of whether a run ends. This holds of the end of each
+-- one that does, within fewer than 2^23 instructions.
+abbrev pub Keeps : {Rest : Type 0} → Outside Rest → Call → Chain Rest → (Ending Rest → Type 0) → Type 0
+Keeps O C c Fine = (m : ℕ) → suc m < LONG → (e : Ending _) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e → Fine e
+
+pub keeps : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → (qs : List Stage) → (good : all_proper table qs ≡ true) → (f : Facts) →
+  (check : List Step → End → Bool) → (Fine : Ending Rest → Type 0) → (ordered 0 (tree_over qs f) ≡ true) × (judge check [] (tree_over qs f) ≡ true) → ((n b : ℕ) → Fine (reverts n b)) →
+  ((m : ℕ) → (less : suc m < LONG) → let G : Scene Rest = scene_over O C o c w qs good f m less in Known G f × (Fair G → (p : List Step) → Went G p → (e : End) → check p e ≡ true → Fine (ending G e))) →
+  Keeps O C c Fine
+keeps O C o c w qs good f check Fine right undone sound m less e h =
+  let s : _ = sound m less in go (every_over O C o c w qs good f m less check (right.0) (right.1) (s.0) e h)
+  where
+    go : ((n : ℕ) × ((b : ℕ) × (e ≡ reverts n b))) ⊎ Over O C o c w qs good f m less check e → Fine e
+    go (inl q) = subst Fine (sym (q.1.1)) (undone (q.0) (q.1.0))
+    go (inr r) = subst Fine (sym (r.comes)) ((sound m less).1 (scene_over-fair O C o c w qs good f m less) r.steps r.went r.end r.found)

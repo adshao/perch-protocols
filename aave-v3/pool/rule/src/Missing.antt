@@ -1,0 +1,132 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What `Rising.antt` finds wrong with a leg, for `rising.py`, which looks for what posts have to say. Nothing is proved here,
+-- and no proof rests on this.
+from Prim.Native.Nat use ℕ, suc
+from rising.Rising use Growth, LOW, Ties, brings, entry_data, entry_in, found_at, grown, kind_of, no_less, off_it, right_call, ties_at, word_of
+from lifter.Cases use Step, call, staged, test, worked
+from lifter.Legs use Post, find_post
+from lifter.Machine use nth
+from lifter.Places use Facts, numbered, right
+from lifter.Sums use told
+from lifter.Terms use Data, Exp, empty, fill, num, part, slice
+from lifter.Walk use SChain, SRequest, Sym, Tree, asking, back, clouding, fails, gives, noting, split, staging, two, undone, working
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- A write that may make the word less, with what was there before if that is known, a tie that doesn't hold at that post, a
+-- call that may do anything, or something that no leg has.
+pub data Bad : Type 0 where
+  writes : Exp → Exp → Option Exp → Bad
+  unties : ℕ → ℕ × Exp → Option Exp → Option Exp → Bad
+  calls : SRequest → Bad
+  odd : Bad
+
+-- What a word on the stack is when it's left at a post: a pointer for sure, the same as one that the leg began with, or neither.
+pub data Comes : Type 0 where
+  fixed : Bool → Comes
+  from_word : ℕ → Comes
+  nowhere : Comes
+
+-- Where a leg came to, the number of the post and its label: one more than there are if it is none of them.
+pub record Came : Type 0 where
+  pub post : ℕ
+  pub label : ℕ
+  pub words : List Exp
+  pub points : List Comes
+  pub untied : List Bad
+
+-- What there is of one way through a leg: what is wrong, where it comes, the data hashed for entries that it speaks of, and the
+-- calls that it makes, each with the chain as it is then.
+pub record Found : Type 0 where
+  pub bads : List Bad
+  pub to : List Came
+  pub hashes : List Data
+  pub calls : List (SRequest × SChain)
+
+-- The data that `kind_of` may ask of the list, of a word, of a key, and of a call's input.
+abbrev word_data : Exp → List Data
+word_data e = elim (entry_in e) [ none ↦ [] | some x ↦ entry_data x.0 (x.1.0) ∷ [] ]
+abbrev words_data : List Exp → List Data
+words_data [] = []
+words_data (x ∷ xs) = word_data x ++ words_data xs
+abbrev writes_data : List (Exp × Exp) → List Data
+writes_data [] = []
+writes_data (w ∷ ws) = word_data w.0 ++ (word_data (right w.0) ++ writes_data ws)
+abbrev input_data : Data → List Data
+input_data empty = []
+input_data (part n x d) = word_data x ++ input_data d
+input_data (slice r x n d) = input_data d
+input_data (fill n d) = input_data d
+abbrev way_data : List Step → SChain → List Data
+way_data [] s = writes_data s.stored
+way_data (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (writes_data s.stored ++ (input_data q.input ++ way_data p t)) (way_data p s)
+way_data (_ ∷ p) s = way_data p s
+abbrev way_calls : List Step → SChain → List (SRequest × SChain)
+way_calls [] s = []
+way_calls (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) ((q, t) ∷ way_calls p t) (way_calls p s)
+way_calls (_ ∷ p) s = way_calls p s
+
+-- The rule with these data and calls listed.
+abbrev with_lists : Growth → List Data → List (SRequest × SChain) → Growth
+with_lists S L Q = record { slot = S.slot; behind = S.behind; args = S.args; libraries = S.libraries; parts = S.parts; hashes = L; calls = Q }
+
+mod _ (S : Growth) (gs : List (ℕ × Bool)) (ls : List (ℕ × Exp)) where
+  abbrev bad_writes : Facts → ℕ → List (Exp × Exp) → List Bad
+  bad_writes f n [] = []
+  bad_writes f n (w ∷ ws) = cond (cond (off_it S gs ls w.0) true (elim (found_at f n w.0 ws) [ none ↦ false | some o ↦ grown S gs ls f w.1 o ])) (bad_writes f n ws)
+    (writes w.0 w.1 (found_at f n w.0 ws) ∷ bad_writes f n ws)
+
+  abbrev bad : Facts → ℕ → List Step → SChain → List Bad
+  bad f b [] s = bad_writes f s.epoch s.stored ++ cond (eqb s.epoch b) [] (odd ∷ [])
+  bad f b (worked i n xs ∷ p) s = bad f b p s
+  bad f b (staged i n xs t l g zs ∷ p) s = odd ∷ []
+  bad f b (test e t ∷ p) s = bad f b p s
+  bad f b (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (bad_writes f s.epoch s.stored ++ (cond (right_call S gs ls q) [] (calls q ∷ []) ++ bad f b p t)) (bad f b p s)
+
+  abbrev comes_as : Exp → Comes
+  comes_as x = elim (word_of x) [ some k ↦ from_word k.0 | none ↦ elim (kind_of S gs ls x) [ none ↦ nowhere | some b ↦ fixed b ] ]
+  abbrev all_come : List Exp → List Comes
+  all_come [] = []
+  all_come (x ∷ xs) = comes_as x ∷ all_come xs
+
+  abbrev stored_at : Facts → Sym → Option Exp → Option Exp
+  stored_at f s none = none
+  stored_at f s (some x) = found_at f s.chain.epoch (two f 1 (num S.behind) x) s.chain.stored
+  abbrev fine : Facts → Option Exp → Option Exp → Bool
+  fine f (some o) (some v) = no_less S gs ls f v (two f 22 (num LOW) o)
+  fine f _ _ = false
+  abbrev untied : ℕ → Facts → List Exp → Sym → List (ℕ × Exp) → List Bad
+  untied i f xs s [] = []
+  untied i f xs s (l ∷ ms) = let o : Option Exp = stored_at f s (nth l.0 xs) in let v : Option Exp = brings f xs s.mem l.1 in
+    cond (fine f o v) (untied i f xs s ms) (unties i l o v ∷ untied i f xs s ms)
+
+  mod _ (ps : List Post) (lss : Ties) where
+    abbrev len_of : List Post → ℕ
+    len_of [] = 0
+    len_of (q ∷ qs) = suc (len_of qs)
+    abbrev came : List Exp → Sym → List Came
+    came [] s = []
+    came (x ∷ xs) s = elim (numbered x) [ none ↦ [] | some l ↦ elim (find_post ps 0 l.0 xs s) [
+        none ↦ record { post = suc (len_of ps); label = l.0; words = xs; points = all_come xs; untied = [] } ∷ []
+      | some i ↦ record { post = i; label = l.0; words = xs; points = all_come xs; untied = untied i s.facts xs s (ties_at lss i) } ∷ [] ] ]
+
+mod _ (S : Growth) (gs : List (ℕ × Bool)) (ls : List (ℕ × Exp)) (ps : List Post) (lss : Ties) where
+  abbrev at_end : ℕ → List Step → SChain → List Data → List (SRequest × SChain) → Found
+  at_end b p c L Q = record { bads = bad (with_lists S L Q) gs ls (told [] p) b p c; to = []; hashes = L; calls = Q }
+  abbrev at_post : ℕ → List Step → List Exp → Sym → List Data → List (SRequest × SChain) → Found
+  at_post b p xs s L Q = record { bads = bad (with_lists S L Q) gs ls s.facts b p s.chain; to = came (with_lists S L Q) gs ls ps lss xs s; hashes = L; calls = Q }
+
+  abbrev pub missing : ℕ → List Step → Tree → List Found
+  missing b p (split e t u) = missing b (Step.test e false ∷ p) t ++ missing b (Step.test e true ∷ p) u
+  missing b p (asking i q c t) = missing b (call i q c ∷ p) t
+  missing b p (noting i m Z a k t) = missing b p t
+  missing b p (clouding i e t) = missing b p t
+  missing b p (working i k xs t) = missing b (Step.worked i k xs ∷ p) t
+  missing b p (staging i k xs s l h zs t) = missing b (Step.staged i k xs s l h zs ∷ p) t
+  missing b p (gives d c) = at_end b p c (way_data p c) (way_calls p c) ∷ []
+  missing b p (undone d) = []
+  missing b p fails = []
+  missing b p (back xs s) = at_post b p xs s (words_data xs ++ way_data p s.chain) (way_calls p s.chain) ∷ []
+  missing b p _ = record { bads = odd ∷ []; to = []; hashes = []; calls = [] } ∷ []

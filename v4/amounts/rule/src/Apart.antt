@@ -1,0 +1,296 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- That the exception in what `Booking.antt` proves isn't always so, and neither is the rest. No proof about a contract rests on this.
+--
+-- In a world whose hash takes the inputs of `Everybody` to numbers of their own, all of them 2^65 apart, a run hashes where an
+-- address `who` has what it gets in the currency `X`, where its claims are, and where among them those to `X` are, and also 32 bytes of
+-- 0. Of these no two clash, none clashes with one of the 3 * 2^160 of `Everybody`, and none of all these is almost one of the eight
+-- numbers of the desk with which Uniswap's manager is proved.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from booking.Booking use Leaves, Seen
+from booking.Checks use two_words
+from booking.Funds use Desk, Everybody, Funded, claimed
+from booking.Locked use all-there, view
+from lifter.Entries use Clash, Clash_in, Either, Odd_in, Pair_from, entry, entry_bytes, some-same
+from lifter.Kept use NEAR, Rare_in
+from lifter.Legs use In_scene, Post, Reached, T0, c0, code0, d0, first_scene, listed, post_scene, q0, w0
+from lifter.Machine use State, at, ended, nth, run
+from lifter.Terms use C0, Data, Ordinary, Scene, hashed, num, same_data, total, width
+from lifter.World use Chain, Ending, Outside, W, World, begun, evm, gives_back
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The numbers of Uniswap's desk: words 0, 2, 4 and 6 of storage, and four of transient storage. The claims are in mapping 4.
+abbrev pub fixed : List ℕ
+fixed = 0 ∷ 2 ∷ 4 ∷ 6 ∷ 56671960505278111519104690822132496699113179860588238901689140059013086026251 ∷ 87100234046427240614499661373387320107015461065347489303548037305558901893923
+  ∷ 13582234132832961652756477188584847927179359657859594952372729441197434191253 ∷ 18037029214425852597980496522548842536420057720408124260691716999909707453369 ∷ []
+
+-- The hash of 64 bytes, which are the words `hi` and `lo`.
+abbrev of_two : ℕ → ℕ → ℕ
+of_two hi lo = cond (ltb lo (2 ^ 160)) (cond (eqb lo 4) ((2 ^ 160 + hi + 1) * 2 ^ 65) ((hi + 1) * 2 ^ 65)) ((2 ^ 226 + lo) % W)
+abbrev pub O2 : Outside Unit
+O2 = record { hash = λ n x. cond (eqb n 64) (cond (ltb (x / W) (2 ^ 160)) (of_two (x / W) (x % W)) (2 ^ 250)) (2 ^ 250); calls = λ r c. record { result = 0; size = 0; bytes = λ _. 0; chain = c }; asks = λ _ _ _ _. 0 }
+
+hash2 : (n x : ℕ) → O2.hash n x < W
+hash2 n x = go (eqb n 64) (ltb (x / W) (2 ^ 160)) refl (ltb (x % W) (2 ^ 160)) (eqb (x % W) 4)
+  where
+    go : (t u : Bool) → ltb (x / W) (2 ^ 160) ≡ u → (v z : Bool) → cond t (cond u (cond v (cond z ((2 ^ 160 + x / W + 1) * 2 ^ 65) ((x / W + 1) * 2 ^ 65)) ((2 ^ 226 + x % W) % W)) (2 ^ 250)) (2 ^ 250) < W
+    go true true e true true = omega ((ltb-eq-true_iff _ _).0 e)
+    go true true e true false = omega ((ltb-eq-true_iff _ _).0 e)
+    go true true e false z = mod-lt _ omega
+    go true false e v z = omega
+    go false u e v z = omega
+
+pub ord2 : Ordinary O2 C0
+ord2 = record { caller = omega; value = omega; self = omega; size = omega; code_size = omega; inputs = λ i. omega; codes = λ i. omega; writes = refl;
+  hash = hash2; asks = λ o a k r. omega; results = λ r c. omega; sizes = λ r c. omega; replies = λ r c i. omega; chains = λ r c w. w; static = λ r c e. refl }
+
+high : (hi lo : ℕ) → lo < W → (hi * 256 ^ 32 + lo) / W ≡ hi
+high hi lo l = omega l
+low : (hi lo : ℕ) → lo < W → (hi * 256 ^ 32 + lo) % W ≡ lo
+low hi lo l = omega l
+
+two-is : (hi lo : ℕ) → hi < 2 ^ 160 → lo < W → O2.hash 64 (hi * 256 ^ 32 + lo) ≡ of_two hi lo
+two-is hi lo l s = ap (λ t. cond t (of_two ((hi * 256 ^ 32 + lo) / W) ((hi * 256 ^ 32 + lo) % W)) (2 ^ 250)) ((ltb-eq-true_iff _ _).1 (omega (high hi lo s, l)))
+  ∙ (λ i. of_two (high hi lo s i) (low hi lo s i))
+
+small-lo : (hi lo : ℕ) → lo < 2 ^ 160 → (t : Bool) → eqb lo 4 ≡ t → of_two hi lo ≡ cond t ((2 ^ 160 + hi + 1) * 2 ^ 65) ((hi + 1) * 2 ^ 65)
+small-lo hi lo l t e = ap (λ b. cond b (cond (eqb lo 4) ((2 ^ 160 + hi + 1) * 2 ^ 65) ((hi + 1) * 2 ^ 65)) ((2 ^ 226 + lo) % W)) ((ltb-eq-true_iff _ _).1 l) ∙ ap (λ b. cond b ((2 ^ 160 + hi + 1) * 2 ^ 65) ((hi + 1) * 2 ^ 65)) e
+
+large-lo : (hi lo : ℕ) → 2 ^ 160 ≤ lo → of_two hi lo ≡ (2 ^ 226 + lo) % W
+large-lo hi lo l = ap (λ b. cond b (cond (eqb lo 4) ((2 ^ 160 + hi + 1) * 2 ^ 65) ((hi + 1) * 2 ^ 65)) ((2 ^ 226 + lo) % W)) ((ltb-eq-false_iff _ _).1 l)
+
+-- The three inputs of an address, and what the hash makes of them.
+owner2 : (a : ℕ) → a < 2 ^ 160 → O2.hash 64 (entry_bytes 4 a) ≡ (2 ^ 160 + a + 1) * 2 ^ 65
+owner2 a l = two-is a (4 % W) l omega ∙ small-lo a 4 omega true refl
+
+-- Which bytes are the ones that the hash takes to `(t + 1) * 2^65`.
+abbrev bytes_of : ℕ → ℕ → ℕ
+bytes_of X t = cond (ltb t (2 ^ 160)) (t * 256 ^ 32 + X) (cond (ltb t (2 ^ 161)) ((t - 2 ^ 160) * 256 ^ 32 + 4) (X * 256 ^ 32 + (t + 1 - 2 ^ 161) * 2 ^ 65))
+
+at-first : (X t : ℕ) → t < 2 ^ 160 → bytes_of X t ≡ t * 256 ^ 32 + X
+at-first X t l = ap (λ b. cond b (t * 256 ^ 32 + X) (cond (ltb t (2 ^ 161)) ((t - 2 ^ 160) * 256 ^ 32 + 4) (X * 256 ^ 32 + (t + 1 - 2 ^ 161) * 2 ^ 65))) ((ltb-eq-true_iff _ _).1 l)
+at-second : (X t : ℕ) → 2 ^ 160 ≤ t → t < 2 ^ 161 → bytes_of X t ≡ (t - 2 ^ 160) * 256 ^ 32 + 4
+at-second X t f l = ap (λ b. cond b (t * 256 ^ 32 + X) (cond (ltb t (2 ^ 161)) ((t - 2 ^ 160) * 256 ^ 32 + 4) (X * 256 ^ 32 + (t + 1 - 2 ^ 161) * 2 ^ 65))) ((ltb-eq-false_iff _ _).1 f)
+  ∙ ap (λ b. cond b ((t - 2 ^ 160) * 256 ^ 32 + 4) (X * 256 ^ 32 + (t + 1 - 2 ^ 161) * 2 ^ 65)) ((ltb-eq-true_iff _ _).1 l)
+at-third : (X t : ℕ) → 2 ^ 161 ≤ t → bytes_of X t ≡ X * 256 ^ 32 + (t + 1 - 2 ^ 161) * 2 ^ 65
+at-third X t f = ap (λ b. cond b (t * 256 ^ 32 + X) (cond (ltb t (2 ^ 161)) ((t - 2 ^ 160) * 256 ^ 32 + 4) (X * 256 ^ 32 + (t + 1 - 2 ^ 161) * 2 ^ 65))) ((ltb-eq-false_iff _ _).1 (omega f))
+  ∙ ap (λ b. cond b ((t - 2 ^ 160) * 256 ^ 32 + 4) (X * 256 ^ 32 + (t + 1 - 2 ^ 161) * 2 ^ 65)) ((ltb-eq-false_iff _ _).1 f)
+
+-- An input of one of these, or 32 bytes of 0.
+abbrev Known : ℕ → ℕ → ℕ → Type 0
+Known X s b = ((s ≡ 64) × ((t : ℕ) × ((t < 2 ^ 162) × ((b ≡ bytes_of X t) × (O2.hash s b ≡ (t + 1) * 2 ^ 65))))) ⊎ ((s ≡ 32) × ((b ≡ 0) × (O2.hash s b ≡ 2 ^ 250)))
+
+known : (X s b t : ℕ) → s ≡ 64 → t < 2 ^ 162 → b ≡ bytes_of X t → O2.hash 64 b ≡ (t + 1) * 2 ^ 65 → Known X s b
+known X s b t e l q h = inl (e, (t, (l, (q, ap (λ n. O2.hash n b) e ∙ h))))
+
+owner-known : (X s b a : ℕ) → a < 2 ^ 160 → s ≡ 64 → b ≡ entry_bytes 4 a → Known X s b
+owner-known X s b a l e q = known X s b (2 ^ 160 + a) e (omega l) (q ∙ same a l ∙ sym (at-second X (2 ^ 160 + a) omega (omega l))) (ap (O2.hash 64) q ∙ owner2 a l)
+  where
+    same : (a : ℕ) → a < 2 ^ 160 → a * 256 ^ 32 + 4 % W ≡ (2 ^ 160 + a - 2 ^ 160) * 256 ^ 32 + 4
+    same a l = ap (λ t. t * 256 ^ 32 + 4) {x = a} {y = 2 ^ 160 + a - 2 ^ 160} omega
+
+due-known : (X s b a : ℕ) → X < 2 ^ 160 → a < 2 ^ 160 → s ≡ 64 → b ≡ entry_bytes X a → Known X s b
+due-known X s b a xs l e q = go (eqb X 4) refl
+  where
+    full : X % W ≡ X
+    full = mod-eq_of_lt (omega xs)
+    go : (t : Bool) → eqb X 4 ≡ t → Known X s b
+    go true u = owner-known X s b a l e (q ∙ ap (λ m. a * 256 ^ 32 + m % W) ((eqb-eq-true_iff _ _).0 u))
+    go false u = known X s b a e (omega l) (q ∙ ap (λ m. a * 256 ^ 32 + m) full ∙ sym (at-first X a l))
+      (ap (O2.hash 64) (q ∙ ap (λ m. a * 256 ^ 32 + m) full) ∙ two-is a X l (omega xs) ∙ small-lo a X xs false u)
+
+claim-known : (X s b a : ℕ) → X < 2 ^ 160 → a < 2 ^ 160 → s ≡ 64 → b ≡ entry_bytes (entry O2 4 a) X → Known X s b
+claim-known X s b a xs l e q = known X s b (2 ^ 161 + 2 ^ 160 + a) e (omega l) (bytes ∙ ap (λ m. X * 256 ^ 32 + m) back ∙ sym (at-third X (2 ^ 161 + 2 ^ 160 + a) omega))
+    (ap (O2.hash 64) bytes ∙ two-is X lo xs (omega l) ∙ large-lo X lo omega ∙ sum)
+  where
+    lo : ℕ
+    lo = (2 ^ 160 + a + 1) * 2 ^ 65
+    bytes : b ≡ X * 256 ^ 32 + lo
+    bytes = q ∙ ap (λ m. X * 256 ^ 32 + m) (ap (λ m. m % W) (owner2 a l) ∙ mod-eq_of_lt (omega l))
+    back : lo ≡ (2 ^ 161 + 2 ^ 160 + a + 1 - 2 ^ 161) * 2 ^ 65
+    back = omega
+    sum : (2 ^ 226 + lo) % W ≡ (2 ^ 161 + 2 ^ 160 + a + 1) * 2 ^ 65
+    sum = omega l
+
+everybody-known : (X s b : ℕ) → X < 2 ^ 160 → Everybody O2 4 X s b → Known X s b
+everybody-known X s b xs (a, (l, (e, inl q))) = due-known X s b a xs l e q
+everybody-known X s b xs (a, (l, (e, inr (inl q)))) = owner-known X s b a l e q
+everybody-known X s b xs (a, (l, (e, inr (inr q)))) = claim-known X s b a xs l e q
+
+-- Whether a number is far from all these hashes.
+abbrev off_all : ℕ → Type 0
+off_all k = (k < 2 ^ 65) ⊎ (2 ^ 251 < k)
+
+
+mod _ (X : ℕ) (xs : X < 2 ^ 160) (From : ℕ → ℕ → Type 0) (from : (s b : ℕ) → From s b → Known X s b) where
+  abbrev Any : ℕ → ℕ → Type 0
+  Any = Everybody O2 4 X
+
+  of : (s b : ℕ) → Either From Any s b → Known X s b
+  of s b (inl f) = from s b f
+  of s b (inr a) = everybody-known X s b xs a
+
+  no-clash : Clash_in O2 From Any → ⊥
+  no-clash x = go (of _ _ (sides x.from).0) (of _ _ (sides x.from).1)
+    where
+      y : Clash O2
+      y = x.clash
+      sides : Pair_from From Any y.size y.bytes y.other_size y.other_bytes → Either From Any y.size y.bytes × Either From Any y.other_size y.other_bytes
+      sides (inl p) = (inl (p.0), p.1)
+      sides (inr p) = (inr (p.0), inl (p.1))
+      sum : (y.behind + O2.hash y.size y.bytes) % W ≡ O2.hash y.other_size y.other_bytes
+      sum = y.is
+      go : Known X y.size y.bytes → Known X y.other_size y.other_bytes → ⊥
+      go (inl (e, (t, (l, (q, h))))) (inl (e', (t', (l', (q', h'))))) = y.differ (e ∙ sym e') (q ∙ ap (bytes_of X) (same t t' l l' (y.few) (subst (λ v. (y.behind + v) % W ≡ (t' + 1) * 2 ^ 65) h (sum ∙ h'))) ∙ sym q')
+        where
+          same : (t t' : ℕ) → t < 2 ^ 162 → t' < 2 ^ 162 → y.behind < NEAR → (y.behind + (t + 1) * 2 ^ 65) % W ≡ (t' + 1) * 2 ^ 65 → t ≡ t'
+          same t t' l l' f s = omega (l, l', f, s)
+      go (inl (e, (t, (l, (q, h))))) (inr (e', (q', h'))) = absurd (omega (l, y.few, h, h', sum))
+      go (inr (e, (q, h))) (inl (e', (t', (l', (q', h'))))) = absurd (omega (l', y.few, h, h', sum))
+      go (inr (e, (q, h))) (inr (e', (q', h'))) = y.differ (e ∙ sym e') (q ∙ sym q')
+
+  no-rare : (k : ℕ) → off_all k → Rare_in O2 From Any k → ⊥
+  no-rare k f x = go f (of _ _ x.from)
+    where
+      go : off_all k → Known X x.rare.size x.rare.bytes → ⊥
+      go (inl f) (inl (e, (t, (l, (q, h))))) = omega (f, l, h, x.rare.few, x.rare.is)
+      go (inr f) (inl (e, (t, (l, (q, h))))) = omega (f, l, h, x.rare.few, x.rare.is)
+      go (inl f) (inr (e, (q, h))) = omega (f, h, x.rare.few, x.rare.is)
+      go (inr f) (inr (e, (q, h))) = omega (f, h, x.rare.few, x.rare.is)
+
+  pub not-odd : Odd_in O2 From Any fixed → ⊥
+  not-odd (inl x) = no-clash x
+  not-odd (inr (inl x)) = no-rare _ (inl omega) x
+  not-odd (inr (inr (inl x))) = no-rare _ (inl omega) x
+  not-odd (inr (inr (inr (inl x)))) = no-rare _ (inl omega) x
+  not-odd (inr (inr (inr (inr (inl x))))) = no-rare _ (inl omega) x
+  not-odd (inr (inr (inr (inr (inr (inl x)))))) = no-rare _ (inr omega) x
+  not-odd (inr (inr (inr (inr (inr (inr (inl x))))))) = no-rare _ (inr omega) x
+  not-odd (inr (inr (inr (inr (inr (inr (inr (inl x)))))))) = no-rare _ (inr omega) x
+  not-odd (inr (inr (inr (inr (inr (inr (inr (inr (inl x))))))))) = no-rare _ (inr omega) x
+  not-odd (inr (inr (inr (inr (inr (inr (inr (inr (inr x))))))))) = x
+
+-- The run is that of five bytes in `Legs.antt`: PUSH1 3, JUMP, JUMPDEST, STOP. It comes to 3 once, with nothing on the stack.
+stays : (j : ℕ) → (o : Ending Unit) → run (evm O2 C0) code0 j (ended o) ≡ ended o
+stays zero o = refl
+stays (suc j) o = stays j o
+
+abbrev label_of : State (World Unit) (Ending Unit) → ℕ
+label_of (at l st v) = l
+label_of _ = 0
+abbrev stack_of : State (World Unit) (Ending Unit) → List ℕ
+stack_of (at l st v) = st
+stack_of _ = []
+abbrev world_of : State (World Unit) (Ending Unit) → World Unit
+world_of (at l st v) = v
+world_of _ = begun O2 C0 c0
+abbrev is_at : State (World Unit) (Ending Unit) → Bool
+is_at (at l st v) = true
+is_at _ = false
+
+ran : (st : List ℕ) → (v : World Unit) → Reached O2 C0 ord2 c0 w0 code0 3 st v → (st ≡ []) × (v ≡ begun O2 C0 c0)
+ran st v r = go (r.0) (r.1)
+  where
+    go : (j : ℕ) → run (evm O2 C0) code0 j (at 0 [] (begun O2 C0 c0)) ≡ at 3 st v → (st ≡ []) × (v ≡ begun O2 C0 c0)
+    go zero e = absurd (omega (ap label_of e))
+    go (suc zero) e = absurd (omega (ap label_of e))
+    go (suc (suc zero)) e = (sym (ap stack_of e), sym (ap world_of e))
+    go (suc (suc (suc zero))) e = absurd (omega (ap label_of e))
+    go (suc (suc (suc (suc j)))) e = absurd (grind_qf (ap is_at (sym (stays j (gives_back 0 0 c0)) ∙ e)))
+
+-- The data of such a run: 32 bytes with the word on top of the stack, and the three inputs of `who`.
+abbrev pub hers : ℕ → ℕ → List Data
+hers X who = two_words (num who) (num X) ∷ two_words (num who) (num 4) ∷ two_words (num X) (hashed (two_words (num who) (num 4))) ∷ []
+abbrev pub hashes2 : ℕ → ℕ → List Data
+hashes2 X who = d0 ∷ hers X who
+abbrev pub D2 : ℕ → ℕ → Desk
+D2 X who = record { currency = 18037029214425852597980496522548842536420057720408124260691716999909707453369; noted = 13582234132832961652756477188584847927179359657859594952372729441197434191253; claims = 4; numbers = fixed; hashes = hashes2 X who }
+abbrev pub Seen2 : ℕ → ℕ → ℕ → ℕ → Type 0
+Seen2 X who = Seen O2 C0 ord2 c0 w0 code0 T0 1 (D2 X who) ((q0 ∷ [], []) ∷ [])
+
+listed-in : (d x : Data) → (xs : List Data) → listed d (x ∷ xs) ≡ true → (d ≡ x) ⊎ (listed d xs ≡ true)
+listed-in d x xs h = go (same_data d x) h
+  where
+    go : (o : Option (d ≡ x)) → elim o [ some _ ↦ true | none ↦ listed d xs ] ≡ true → (d ≡ x) ⊎ (listed d xs ≡ true)
+    go (some p) h = inl p
+    go none h = inr h
+
+mod _ (X who : ℕ) (xs : X < 2 ^ 160) (ws : who < 2 ^ 160) where
+  -- What each of the data is in a scene of this world.
+  mod _ (G : Scene Unit) (same : G.outside ≡ O2) (top : total G d0 0 ≡ 0) where
+    full : (x : ℕ) → x < 2 ^ 160 → x % W ≡ x
+    full x l = mod-eq_of_lt (omega l)
+
+    datum : (d : Data) → listed d (hashes2 X who) ≡ true → Known X (width G d) (total G d 0)
+    datum d h = pick _ (hers X who) zeros three h
+      where
+        Goal : Data → Type 0
+        Goal d = Known X (width G d) (total G d 0)
+        pick : (x : Data) → (xs : List Data) → Goal x → (listed d xs ≡ true → Goal d) → listed d (x ∷ xs) ≡ true → Goal d
+        pick x xs g f h = go (listed-in d x xs h)
+          where
+            go : (d ≡ x) ⊎ (listed d xs ≡ true) → Goal d
+            go (inl e) = subst Goal (sym e) g
+            go (inr h) = f h
+        due : Goal (two_words (num who) (num X))
+        due = due-known X _ _ who xs ws refl (ap (λ a. a * 256 ^ 32 + X % W) {x = 0 * 256 ^ 32 + who % W} {y = who} (omega ws))
+        owner : Goal (two_words (num who) (num 4))
+        owner = owner-known X _ _ who ws refl (ap (λ a. a * 256 ^ 32 + 4 % W) {x = 0 * 256 ^ 32 + who % W} {y = who} (omega ws))
+        inside : G.outside.hash 64 ((0 * 256 ^ 32 + who % W) * 256 ^ 32 + 4 % W) ≡ entry O2 4 who % W
+        inside = ap (λ (O : Outside Unit). O.hash 64 ((0 * 256 ^ 32 + who % W) * 256 ^ 32 + 4 % W)) same ∙ ap (λ a. O2.hash 64 (a * 256 ^ 32 + 4 % W)) {x = 0 * 256 ^ 32 + who % W} {y = who} (omega ws) ∙ sym (mod-eq_of_lt (hash2 64 (who * 256 ^ 32 + 4 % W)))
+        his : Goal (two_words (num X) (hashed (two_words (num who) (num 4))))
+        his = claim-known X _ _ who xs ws refl ((λ i. (0 * 256 ^ 32 + X % W) * 256 ^ 32 + inside i) ∙ ap (λ a. a * 256 ^ 32 + entry O2 4 who % W) {x = 0 * 256 ^ 32 + X % W} {y = X} (omega xs))
+        zeros : Goal d0
+        zeros = inr (refl, (top, refl))
+        last : listed d (two_words (num X) (hashed (two_words (num who) (num 4))) ∷ []) ≡ true → Goal d
+        last h = pick _ [] his (λ h. absurd (grind_qf h)) h
+        rest : listed d (two_words (num who) (num 4) ∷ two_words (num X) (hashed (two_words (num who) (num 4))) ∷ []) ≡ true → Goal d
+        rest h = pick _ (two_words (num X) (hashed (two_words (num who) (num 4))) ∷ []) owner last h
+        three : listed d (hers X who) ≡ true → Goal d
+        three h = pick _ (two_words (num who) (num 4) ∷ two_words (num X) (hashed (two_words (num who) (num 4))) ∷ []) due rest h
+
+  -- What this run hashes is among these.
+  pub seen2 : (s b : ℕ) → Seen2 X who s b → Known X s b
+  seen2 s b (inr x) = absurd x
+  seen2 s b (inl (d, (l, h))) = inside h
+    where
+      ps : List Post
+      ps = q0 ∷ []
+      post : (i : ℕ) → (q : Post) → nth i ps ≡ some q → q0 ≡ q
+      post zero q e = some-same e
+      post (suc i) q e = absurd (grind_qf e)
+      inside : In_scene O2 C0 ord2 c0 w0 code0 ps T0 1 [] d s b → Known X s b
+      inside (inl (e, q)) = subst (λ n. Known X n b) e (subst (λ n. Known X (width (first_scene O2 C0 ord2 c0 w0 ps T0 1 []) d) n) q (datum (first_scene O2 C0 ord2 c0 w0 ps T0 1 []) refl refl d l))
+      inside (inr (i, (q, (st, (v, (n, (r, (e, t)))))))) = subst (λ n. Known X n b) e (subst (λ n. Known X (width (post_scene O2 C0 ord2 c0 w0 ps T0 1 q st v) d) n) t there)
+        where
+          eq : q0 ≡ q
+          eq = post i q n
+          u : (st ≡ []) × (v ≡ begun O2 C0 c0)
+          u = ran st v (subst (λ (x : Post). Reached O2 C0 ord2 c0 w0 code0 x.label st v) (sym eq) r)
+          there : Known X (width (post_scene O2 C0 ord2 c0 w0 ps T0 1 q st v) d) (total (post_scene O2 C0 ord2 c0 w0 ps T0 1 q st v) d 0)
+          there = subst (λ x. Known X (width (post_scene O2 C0 ord2 c0 w0 ps T0 1 x st v) d) (total (post_scene O2 C0 ord2 c0 w0 ps T0 1 x st v) d 0)) eq
+            (subst (λ x. Known X (width (post_scene O2 C0 ord2 c0 w0 ps T0 1 q0 x v) d) (total (post_scene O2 C0 ord2 c0 w0 ps T0 1 q0 x v) d 0)) (sym (u.0))
+              (subst (λ x. Known X (width (post_scene O2 C0 ord2 c0 w0 ps T0 1 q0 [] x) d) (total (post_scene O2 C0 ord2 c0 w0 ps T0 1 q0 [] x) d 0)) (sym (u.1))
+                (datum (post_scene O2 C0 ord2 c0 w0 ps T0 1 q0 [] (begun O2 C0 c0)) refl refl d l)))
+
+  -- The exception of `funded` and of `transaction`, of this run, for any currency and any address: it isn't so.
+  pub odd2 : Odd_in O2 (Seen2 X who) (Everybody O2 (D2 X who).claims X) (D2 X who).numbers → ⊥
+  odd2 = not-odd X xs (Seen2 X who) seen2
+
+  -- So what is left of what `Booking.antt` says is that the contract has its funds.
+  pub funded2 : (wealth theirs : Unit {0} → ℕ) → (lack n m : ℕ) → (d : Chain Unit) → Leaves O2 (D2 X who) (view X wealth theirs lack) (Seen2 X who) (gives_back n m d) → Funded O2 (D2 X who) (view X wealth theirs lack) d 0
+  funded2 wealth theirs lack n m d (inl x) = absurd (odd2 x)
+  funded2 wealth theirs lack n m d (inr y) = y
+
+  -- And that isn't always so: a contract that has nothing and has to keep one for others doesn't have its funds.
+  pub unfunded2 : (n m : ℕ) → Leaves O2 (D2 X who) (view X (λ _. 0) (λ _. 1) 0) (Seen2 X who) (gives_back n m c0) → ⊥
+  unfunded2 n m h = go (all-there O2 (D2 X who) X (λ _. 0) (λ _. 1) 0 c0 ⊥ (λ a _. inr refl) (funded2 (λ _. 0) (λ _. 1) 0 n m c0 h))
+    where
+      go : ⊥ ⊎ (1 + claimed O2 4 X c0.storage ≤ 0 + 0) → ⊥
+      go (inl b) = b
+      go (inr l) = omega l

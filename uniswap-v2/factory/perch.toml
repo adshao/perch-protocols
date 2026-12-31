@@ -1,0 +1,13 @@
+name = "factory"
+interface = "interface/IUniswapV2Factory.sol"
+contract = "IUniswapV2Factory"
+constructor = "(address feeToSetter)"
+calls = ["IPair"]
+creates = { pair = "../pair" }
+loose = true
+
+[reasons]
+identical_addresses = "UniswapV2: IDENTICAL_ADDRESSES"
+zero_address = "UniswapV2: ZERO_ADDRESS"
+pair_exists = "UniswapV2: PAIR_EXISTS"
+forbidden = "UniswapV2: FORBIDDEN"

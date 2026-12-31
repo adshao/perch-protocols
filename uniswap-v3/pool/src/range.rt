@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! What is kept of the ends of ranges, and of what an account has in a range. After `Tick` and `Position`.
+
+use crate::abi::reasons;
+use crate::full::mul_div;
+use crate::oracle::short;
+use crate::price::changed;
+use crate::tick::{MAX_TICK, MIN_TICK, word_of};
+use evm::abi::silent;
+use evm::{Address, Bytes, Halves, I256, Map, Outcome, Slot, Stored, U256};
+
+#[derive(Drop)]
+pub struct Tick {
+    /// The liquidity of all ranges that end here, and what crossing upward adds, which is signed.
+    pub liquidity: Halves,
+    /// The growth of the fees on the other side of this tick from the price.
+    pub outside0: Slot,
+    pub outside1: Slot,
+    /// On that side too: 56 bits of the ticks' sum, 160 of the shares' and 32 of the seconds. Then 8 that are 1.
+    pub sums: Slot,
+}
+
+impl Stored for Tick {
+    fn empty() -> Tick {
+        Tick { liquidity: Halves::empty(), outside0: Slot::empty(), outside1: Slot::empty(), sums: Slot::empty() }
+    }
+}
+
+/// What the pool has seen until now: the growth of the fees, and the sums of the oracle.
+#[derive(Clone, Copy)]
+pub struct Seen {
+    pub growth0: U256,
+    pub growth1: U256,
+    pub sums: Sums,
+}
+
+#[derive(Clone, Copy)]
+pub struct Sums {
+    pub ticks: i64,
+    pub shares: U256,
+    pub time: u32,
+}
+
+impl Sums {
+    pub fn of(word: U256) -> Sums {
+        Sums {
+            ticks: I256::part(word, 0, 56).low() as i64,
+            shares: word.part(56, 160),
+            time: word.part(216, 32).low() as u32,
+        }
+    }
+
+    pub fn word(self) -> U256 {
+        let word = (self.shares << 56) | (U256::from(self.time as u128) << 216) | (U256::ONE << 248);
+        word.with_part(0, 56, I256::from(self.ticks as i128).bits())
+    }
+
+    /// Each sum wraps around at its size.
+    pub fn less(self, other: Sums) -> Sums {
+        Sums {
+            ticks: short(self.ticks - other.ticks),
+            shares: self.shares.wrapping_sub(other.shares).part(0, 160),
+            time: self.time.wrapping_sub(other.time),
+        }
+    }
+}
+
+/// The most liquidity for each tick, so that all of them together have 128 bits.
+pub fn most_per_tick(spacing: i32) -> u128 {
+    let count = MAX_TICK / spacing - MIN_TICK / spacing + 1;
+    u128::MAX / count as u128
+}
+
+impl Tick {
+    pub fn is_used(&self) -> bool {
+        self.sums.get() >> 248 != U256::ZERO
+    }
+
+    /// Whether the tick starts or stops having liquidity.
+    pub fn update(&mut self, is_below: bool, change: i128, seen: &Seen, upper: bool, most: u128) -> Outcome<bool> {
+        let before = self.liquidity.first();
+        let after = changed(before, change)?;
+        if after > most {
+            return Err(reasons::liquidity_over());
+        }
+        if before == 0 {
+            // By convention, all growth was below.
+            if is_below {
+                self.outside0.set(seen.growth0);
+                self.outside1.set(seen.growth1);
+                self.sums.set(seen.sums.word());
+            } else {
+                self.sums.set(self.sums.get().with_part(248, 8, U256::ONE));
+            }
+        }
+        let (net, change) = (I256::from(self.liquidity.second().cast_signed()), I256::from(change));
+        let net = if upper { net.wrapping_sub(change) } else { net.wrapping_add(change) };
+        if I256::from(net.low()) != net {
+            return Err(silent());
+        }
+        self.liquidity.set(after, net.low().cast_unsigned());
+        Ok((after == 0) != (before == 0))
+    }
+
+    pub fn clear(&mut self) {
+        self.liquidity.set(0, 0);
+        self.outside0.set(U256::ZERO);
+        self.outside1.set(U256::ZERO);
+        self.sums.set(U256::ZERO);
+    }
+
+    /// Go over the tick, and give the liquidity that this adds if it is upward.
+    pub fn cross(&mut self, seen: &Seen) -> i128 {
+        self.outside0.set(seen.growth0.wrapping_sub(self.outside0.get()));
+        self.outside1.set(seen.growth1.wrapping_sub(self.outside1.get()));
+        self.sums.set(seen.sums.less(Sums::of(self.sums.get())).word());
+        self.liquidity.second().cast_signed()
+    }
+}
+
+/// The growth of the fees between two ticks.
+pub fn growth_inside(ticks: &Map<Tick>, lower: i32, upper: i32, now: i32, seen: &Seen) -> (U256, U256) {
+    let (low, high) = (ticks.at(word_of(lower)), ticks.at(word_of(upper)));
+    let (low0, low1) = (low.outside0.get(), low.outside1.get());
+    let (high0, high1) = (high.outside0.get(), high.outside1.get());
+    if now < lower {
+        (low0.wrapping_sub(high0), low1.wrapping_sub(high1))
+    } else if now >= upper {
+        (high0.wrapping_sub(low0), high1.wrapping_sub(low1))
+    } else {
+        (seen.growth0.wrapping_sub(low0).wrapping_sub(high0), seen.growth1.wrapping_sub(low1).wrapping_sub(high1))
+    }
+}
+
+#[derive(Drop)]
+pub struct Position {
+    pub liquidity: Slot,
+    /// The growth of the fees in the range when this was last updated.
+    pub inside0: Slot,
+    pub inside1: Slot,
+    /// What the account can collect of each token.
+    pub owed: Halves,
+}
+
+impl Stored for Position {
+    fn empty() -> Position {
+        Position { liquidity: Slot::empty(), inside0: Slot::empty(), inside1: Slot::empty(), owed: Halves::empty() }
+    }
+}
+
+/// The hash of the owner and both ticks, without room between them.
+pub fn key(owner: Address, lower: i32, upper: i32) -> U256 {
+    let mut bytes = Bytes::new(26);
+    let word = (owner.bits() << 96).with_part(72, 24, word_of(lower)).with_part(48, 24, word_of(upper));
+    bytes.set_last(0, word);
+    bytes.hash()
+}
+
+impl Position {
+    /// Change its liquidity, and add the fees that it earned since the last time.
+    pub fn update(&mut self, change: i128, inside0: U256, inside1: U256) -> Outcome<()> {
+        let liquidity = self.liquidity.get().low();
+        if change == 0 && liquidity == 0 {
+            return Err(reasons::no_position());
+        }
+        if change != 0 {
+            self.liquidity.set(U256::from(changed(liquidity, change)?));
+        }
+        let (by, one) = (U256::from(liquidity), U256::new(1, 0));
+        let fees0 = mul_div(inside0.wrapping_sub(self.inside0.get()), by, one)?;
+        let fees1 = mul_div(inside1.wrapping_sub(self.inside1.get()), by, one)?;
+        self.inside0.set(inside0);
+        self.inside1.set(inside1);
+        self.owe(fees0, fees1);
+        Ok(())
+    }
+
+    /// The low 128 bits of each. The sums wrap around.
+    pub fn owe(&mut self, more0: U256, more1: U256) {
+        if more0.low() > 0 || more1.low() > 0 {
+            let (owed0, owed1) = (self.owed.first(), self.owed.second());
+            self.owed.set(owed0.wrapping_add(more0.low()), owed1.wrapping_add(more1.low()));
+        }
+    }
+}

@@ -1,0 +1,544 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What the pool lends for the length of a call: what it sends goes to whom the caller names, by the end it has back as
+-- much as it had, and the fee, and it gives the liquidity and the protocol no more than what came.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use End, Step, Took, Went, call, ending, gave, refused, test, staged, worked
+from lifter.Course use only, only-is, value-is, value_at
+from lifter.Facts use chain_of, evals, request_of, written
+from lifter.Fields use field, field-is
+from lifter.History use Led, Made, Past, after-last, lookup, lookup-is, past, past-is
+from lifter.Places use Facts, Known, both_true, by_case, left, right
+from lifter.Rule use seen, seen-is
+from lifter.Sums use is, is-is, or, or-is, told, told-is
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, atom, chain_at, duo, eval, eval-small, got, held, input, num, reply
+from lifter.Walk use SChain, SRequest
+from lifter.World use Call, Chain, Ending, Outside, Request, W, binary, bit, fetch, gives_back, packed, reverts
+from loops use FEE, SELF, TOKEN0, TOKEN1, fee, fee-is, first, named-as, names, token0, token0-is, token1, token1-is, turned
+from loops.Full use meaning, up, up_room
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Pool use Ends, Passes, To, calling, calling-is, ends, open_byte, price, scene
+from package.proofs.Sent use Accepted, Asks, Has, Pays, accepted, accepted-is, answered, answered-is, asks, asks-is, sends, sends-is, with_open
+from package.proofs.Shut use Left_alone
+from package.proofs.Slots use SLOT, Tells, alike_bits, bits, is_some, is_some-is, known_self, not_above, nought, nought-is, rests, rests_in, self-is, slot-is, slot_with, was_open
+
+-- What it takes for a loan of so much: its share of a million, rounded up.
+abbrev pub fee_on : ℕ → ℕ → ℕ
+fee_on fee a = (a * fee + 999999) / 1000000
+
+-- Which part of what comes in is the protocol's, in the first token and in the second: one of so many, or none for 0.
+abbrev pub cut0 : (ℕ → ℕ) → ℕ
+cut0 s = s 0 / 2 ^ 232 % 2 ^ 4
+abbrev pub cut1 : (ℕ → ℕ) → ℕ
+cut1 s = s 0 / 2 ^ 236 % 2 ^ 4
+
+-- What each unit of the liquidity earned so far, and what the protocol did, when so much more came in. The first is
+-- counted in 2^128ths, and both start again from 0 when they are full.
+abbrev pub earns : ℕ → ℕ → ℕ → ℕ → ℕ
+earns old came cut liquidity = (old + (came - came / cut) * 2 ^ 128 / liquidity) % W
+abbrev pub takes : ℕ → ℕ → ℕ → ℕ
+takes old came cut = (old + came / cut % 2 ^ 128) % 2 ^ 128
+abbrev pub shared : ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+shared came0 came1 s x = cond (eqb x 1) (earns (s 1) came0 (cut0 s) (s 4 % 2 ^ 128)) (cond (eqb x 2) (earns (s 2) came1 (cut1 s) (s 4 % 2 ^ 128))
+  (cond (eqb x 3) (takes (s 3 / 2 ^ 128) came1 (cut1 s) * 2 ^ 128 + takes (s 3 % 2 ^ 128) came0 (cut0 s)) (s x)))
+
+-- The whole of it. The pool is shut as long as it is out: it sees what it has, sends it, tells the caller, and sees again.
+abbrev pub Lent : {Rest : Type 0} → Outside Rest → Call → (token0 token1 fee : ℕ) → Chain Rest → Ending Rest → Type 0
+Lent O C token0 token1 fee c (reverts n b) = Unit
+Lent O C token0 token1 fee c (gives_back n b e) = (open_byte c.storage ≡ 0 → ⊥) × ((v0 : Chain _) × ((v1 : Chain _) × ((v2 : Chain _) × ((had0 : ℕ) × ((had1 : ℕ) × ((has0 : ℕ) × ((has1 : ℕ) ×
+  ((Has O token0 C.self had0 shut c × Has O token1 C.self had1 shut c) ×
+    ((Pays O token0 to (fetch 32 C.input 36) shut c v0 × (Pays O token1 to (fetch 32 C.input 68) shut v0 v1 × Tells O C.caller shut v1 v2)) ×
+      ((Has O token0 C.self has0 shut v2 × Has O token1 C.self has1 shut v2) ×
+        (((had0 + fee_on fee (fetch 32 C.input 36) ≤ has0) × (had1 + fee_on fee (fetch 32 C.input 68) ≤ has1)) ×
+          (((x : ℕ) → e.storage x ≡ with_open 1 (shared (has0 - had0) (has1 - had1) c.storage) x) × (e.rest ≡ v2.rest)))))))))))))
+  where
+    to : ℕ
+    to = fetch 32 C.input 4 % 2 ^ 160
+    shut : ℕ → ℕ
+    shut = with_open 0 c.storage
+
+abbrev pub FLASH : ℕ
+FLASH = 0x490e6cbc
+abbrev KNOWN : Facts
+KNOWN = calling FLASH
+abbrev TO : Exp
+TO = field [] (input (num 4)) 0 160
+abbrev A0 : Exp
+A0 = input (num 36)
+abbrev A1 : Exp
+A1 = input (num 68)
+abbrev LIQUIDITY : Exp
+LIQUIDITY = duo 22 (num (2 ^ 128 - 1)) (held 0 (num 4))
+
+abbrev stays_shut : Facts → List Past → SChain → Bool
+stays_shut f [] s = rests f false s
+stays_shut f (h ∷ hs) s = stays_shut f hs h.before && rests f true s
+
+-- What went out before the caller was told.
+abbrev paid : Facts → List Step → List Past → Bool
+paid f p [] = nought f A0 && nought f A1
+paid f p (t ∷ []) = accepted p t.number && or (sends f t.asks TOKEN0 TO A0 && nought f A1) (nought f A0 && sends f t.asks TOKEN1 TO A1)
+paid f p (t ∷ u ∷ []) = (accepted p u.number && sends f u.asks TOKEN0 TO A0) && (accepted p t.number && sends f t.asks TOKEN1 TO A1)
+paid f p _ = false
+
+abbrev tells : List Step → Past → Bool
+tells p h = (eqb h.asks.kind 241 && is h.asks.target (atom 0)) && (is h.asks.value (num 0) && seen (got h.number) true p)
+
+-- The question of how much of a token the pool has, after so many calls.
+abbrev asked_at : Facts → List Step → Exp → ℕ → ℕ → SRequest → SChain → Bool
+asked_at f p token n i q t = eqb t.epoch n && (asks f q token SELF && (rests f (ltb 0 n) t && answered p i))
+
+abbrev alike_lists : List Exp → List Exp → Bool
+alike_lists [] [] = true
+alike_lists (x ∷ xs) (y ∷ ys) = is x y && alike_lists xs ys
+alike_lists _ _ = false
+
+-- Whether on the way one of the functions of three words gave this for these, and said that it can.
+abbrev can : ℕ → List Exp → List Step → List Step → Bool
+can k xs all [] = false
+can k xs all (worked i n ys ∷ p) = or (eqb n k && (alike_lists ys xs && seen (got i) true all)) (can k xs all p)
+can k xs all (_ ∷ p) = can k xs all p
+
+abbrev MILLION : Exp
+MILLION = num 1000000
+-- Whether what the pool has now covers what it had and the fee.
+abbrev covers : List Step → Exp → Exp → Exp → List Step → Bool
+covers all a had has [] = false
+covers all a had has (worked i n ys ∷ p) = or (((eqb n 3 && alike_lists ys (turned a FEE MILLION)) && can 2 (turned a FEE MILLION) all all) &&
+  (seen (duo 16 (duo 1 had (got i)) had) false all && seen (duo 17 (duo 1 had (got i)) has) false all)) (covers all a had has p)
+covers all a had has (_ ∷ p) = covers all a had has p
+
+-- Whether this is what bits k to k + 4 of slot 0 are, and whether the way found them 0.
+abbrev is_cut : Facts → ℕ → ℕ → Exp → Bool
+is_cut f n k d = is (field f d 0 4) (field f (SLOT n) k 4) && is (field f d 4 252) (num 0)
+abbrev no_cut : Facts → ℕ → ℕ → List Step → Bool
+no_cut f n k [] = false
+no_cut f n k (test e false ∷ p) = or (is_cut f n k e) (no_cut f n k p)
+no_cut f n k (_ ∷ p) = no_cut f n k p
+
+abbrev quotient : Facts → ℕ → ℕ → Exp → Exp → Bool
+quotient f n k came e = is e (duo 4 came (right e)) && is_cut f n k (right e)
+
+-- What is left of `came` for the liquidity.
+abbrev remains : Facts → ℕ → ℕ → List Step → Exp → Exp → Bool
+remains f n k p came e = or (is e came && no_cut f n k p) (is e (duo 3 came (right e)) && quotient f n k came (right e))
+abbrev adds : Facts → ℕ → ℕ → ℕ → List Step → Exp → Exp → List Step → Bool
+adds f n k slot all came v [] = false
+adds f n k slot all came v (worked i m ys ∷ p) = or ((or (is v (duo 1 (held n (num slot)) (got i))) (is v (duo 1 (got i) (held n (num slot)))) && eqb m 1) &&
+  (alike_lists ys (turned (first ys) (num (2 ^ 128)) LIQUIDITY) && remains f n k all came (first ys))) (adds f n k slot all came v p)
+adds f n k slot all came v (_ ∷ p) = adds f n k slot all came v p
+abbrev earned : Facts → ℕ → ℕ → ℕ → List Step → Exp → Exp → Bool
+earned f n k slot p came v = or (is v (held n (num slot)) && nought f came) (adds f n k slot p came v p)
+
+abbrev bare : Exp → Exp
+bare z = cond (is z (duo 22 (num (2 ^ 128 - 1)) (right z))) (right z) z
+-- Whether the way found that the protocol's part is 0 in its 128 bits.
+abbrev no_part : Facts → ℕ → ℕ → Exp → List Step → Bool
+no_part f n k came [] = false
+no_part f n k came (test e false ∷ p) = or (is e (duo 22 (num (2 ^ 128 - 1)) (right e)) && quotient f n k came (right e)) (no_part f n k came p)
+no_part f n k came (_ ∷ p) = no_part f n k came p
+-- Bits j to j + 128 of slot 3.
+abbrev taken : Facts → ℕ → ℕ → ℕ → List Step → Exp → Exp → Bool
+taken f n k j p came v = or (is v old && or (nought f came) (or (no_cut f n k p) (no_part f n k came p)))
+  (is z (duo 1 (left z) (right z)) && or (is (field f (left z) 0 128) old && quotient f n k came (bare (field f (right z) 0 128)))
+    (is (field f (right z) 0 128) old && quotient f n k came (bare (field f (left z) 0 128))))
+  where
+    old : Exp
+    old = field f (held n (num 3)) j 128
+    z : Exp
+    z = bare v
+
+abbrev shares : Facts → List Step → SChain → Exp → Exp → Bool
+shares f p s came0 came1 = let n : ℕ = s.epoch in only (num 0 ∷ num 1 ∷ num 2 ∷ num 3 ∷ []) s.stored && (is_some (slot_with f 1 n) (value_at f n (num 0) s.stored) &&
+  (is_some (earned f n 232 1 p came0) (value_at f n (num 1) s.stored) && (is_some (earned f n 236 2 p came1) (value_at f n (num 2) s.stored) &&
+    is_some (λ v. taken f n 232 0 p came0 (field f v 0 128) && taken f n 236 128 p came1 (field f v 128 128)) (value_at f n (num 3) s.stored))))
+
+abbrev lends_with : Facts → List Step → SChain → Past → Past → Past → Past → Bool
+lends_with f p s had0 had1 has0 has1 = (covers p A0 (reply had0.number 0) (reply has0.number 0) p && covers p A1 (reply had1.number 0) (reply has1.number 0) p) &&
+  shares f p s (duo 3 (reply has0.number 0) (reply had0.number 0)) (duo 3 (reply has1.number 0) (reply had1.number 0))
+
+abbrev lends_by : Facts → List Step → SChain → List Past → Bool
+lends_by f p s [] = false
+lends_by f p s (h ∷ hs) = ((seen (duo 22 (num 255) (duo 28 (num 240) (SLOT 0))) true p && known_self p) && ((tells p h && paid f p hs) && stays_shut f hs h.before)) &&
+  is_some (λ had0. is_some (λ had1. is_some (λ has0. is_some (λ has1. lends_with f p s had0 had1 has0 has1)
+    (lookup (asked_at f p TOKEN1 s.epoch) p)) (lookup (asked_at f p TOKEN0 s.epoch) p)) (lookup (asked_at f p TOKEN1 0) p)) (lookup (asked_at f p TOKEN0 0) p)
+
+abbrev pub lends : List Step → End → Bool
+lends p (refused d) = true
+lends p (gave d s) = is_some (lends_by (told KNOWN p) p s) (past p s)
+
+is_right : Passes KNOWN lends
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+is_right = (refl, refl)
+
+-- Numbers.
+abbrev M : ℕ
+M = 2 ^ 128 - 1
+masked : (x : ℕ) → binary 22 (2 ^ 128 - 1) x ≡ x % 2 ^ 128
+unfolding binary
+masked x = bit_and_comm (2 ^ 128 - 1) x ∙ bit_and-two-pow-sub-one 128 x
+
+shut_again : (b o : ℕ) → o < W → let s : ℕ = o % 2 ^ 240 + (0 * 2 ^ 240 + o / 2 ^ 248 * 2 ^ 248) in s % 2 ^ 240 + (b * 2 ^ 240 + s / 2 ^ 248 * 2 ^ 248) ≡ o % 2 ^ 240 + (b * 2 ^ 240 + o / 2 ^ 248 * 2 ^ 248)
+shut_again b o l = omega l
+shut_same : (o : ℕ) → let s : ℕ = o % 2 ^ 240 + (0 * 2 ^ 240 + o / 2 ^ 248 * 2 ^ 248) in
+  ((s / 2 ^ 240 % 2 ^ 8 ≡ 0) × (s % 2 ^ 160 ≡ o % 2 ^ 160)) × ((s / 2 ^ 232 % 2 ^ 4 ≡ o / 2 ^ 232 % 2 ^ 4) × (s / 2 ^ 236 % 2 ^ 4 ≡ o / 2 ^ 236 % 2 ^ 4))
+shut_same o = ((omega, omega), (omega, omega))
+
+fee-same : (n : ℕ) → n / 1000000 + bit (ltb 0 (n % 1000000)) ≡ (n + 999999) / 1000000
+fee-same n = by_case _ (ltb 0 (n % 1000000)) (λ q. ap (λ t. n / 1000000 + bit t) q ∙ omega ((ltb-eq-true_iff 0 (n % 1000000)).0 q)) (λ q. ap (λ t. n / 1000000 + bit t) q ∙ omega ((ltb-eq-false_iff 0 (n % 1000000)).0 q))
+
+sum-right : (x y : ℕ) → binary 1 x (y % W) ≡ (x + y) % W
+unfolding binary
+sum-right x y = omega
+sum-left : (x y : ℕ) → binary 1 (y % W) x ≡ (x + y) % W
+unfolding binary
+sum-left x y = omega
+all_left : (x : ℕ) → x - 0 ≡ x
+all_left x = omega
+by_none : (x : ℕ) → x / 0 ≡ 0
+by_none x = native.Nat.div-zero x
+left_over : (x q : ℕ) → x < W → q ≤ x → binary 3 x q ≡ x - q
+unfolding binary
+left_over x q l h = omega (l, h)
+less_by : (x c : ℕ) → x / c ≤ x
+less_by x c = native.Nat.div-le_self x c
+
+four_bits : (d o k : ℕ) → d / 2 ^ 0 % 2 ^ 4 ≡ o / 2 ^ k % 2 ^ 4 → d / 2 ^ 4 % 2 ^ 252 ≡ 0 % W → d < W → d ≡ o / 2 ^ k % 2 ^ 4
+four_bits d o k p q l = omega (q, l, ap (λ t. t % 2 ^ 4) (native.Nat.div-one d)) ∙ p
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (all : List Step) (whole : Went G all) (same_names : (k x : ℕ) → G.names k x ≡ names k x) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev s0 : ℕ → ℕ
+  s0 = G.first.storage
+  abbrev shut : ℕ → ℕ
+  shut = with_open 0 s0
+  abbrev small : (e : Exp) → va e < W
+  small = eval-small G fair
+  abbrev base : ℕ → ℕ → ℕ
+  base n = (chain_at G n).storage
+  -- What another call left stays so until the next.
+  rests-is : (b : Bool) → (s : SChain) → rests f b s ≡ true → (b ≡ true → (x : ℕ) → base s.epoch x ≡ shut x) → (b ≡ false → (x : ℕ) → base s.epoch x ≡ s0 x) → (x : ℕ) → (chain_of G s).storage x ≡ shut x
+  rests-is b s h was first = go s.stored h
+    where
+      n : ℕ
+      n = s.epoch
+      one : (b : Bool) → (b ≡ true → (x : ℕ) → base n x ≡ shut x) → (b ≡ false → (x : ℕ) → base n x ≡ s0 x) → ((x : ℕ) → base n x ≡ shut x) ⊎ ((x : ℕ) → base n x ≡ s0 x)
+      one true y k = inl (y refl)
+      one false y k = inr (k refl)
+      zero_is : ((x : ℕ) → base n x ≡ shut x) ⊎ ((x : ℕ) → base n x ≡ s0 x) → base n 0 % 2 ^ 240 + (0 * 2 ^ 240 + base n 0 / 2 ^ 248 * 2 ^ 248) ≡ shut 0
+      zero_is (inl e) = ap (λ t. t % 2 ^ 240 + (0 * 2 ^ 240 + t / 2 ^ 248 * 2 ^ 248)) (e 0) ∙ shut_again 0 (s0 0) (fair.storage 0 0)
+      zero_is (inr e) = ap (λ t. t % 2 ^ 240 + (0 * 2 ^ 240 + t / 2 ^ 248 * 2 ^ 248)) (e 0)
+      others : ((x : ℕ) → base n x ≡ shut x) ⊎ ((x : ℕ) → base n x ≡ s0 x) → (x : ℕ) → eqb x 0 ≡ false → base n x ≡ shut x
+      others (inl e) x q = e x
+      others (inr e) x q = e x ∙ sym (ap (λ c. cond c (s0 0 % 2 ^ 240 + (0 * 2 ^ 240 + s0 0 / 2 ^ 248 * 2 ^ 248)) (s0 x)) q)
+      go : (ws : List (Exp × Exp)) → rests_in f b n ws ≡ true → (x : ℕ) → written G (base n) ws x ≡ shut x
+      go [] h x = was h x
+      go (w ∷ ws) h x = let u : _ = both_true _ _ h in let z : _ = is_some-is (slot_with f 0 n) (value_at f n (num 0) (w ∷ ws)) (u.1) in by_case _ (eqb x 0)
+        (λ q. ap (written G (base n) (w ∷ ws)) ((eqb-eq-true_iff x 0).0 q) ∙ value-is G fair f kn n (num 0) (w ∷ ws) z.0 (z.1.0) ∙ slot-is G fair f kn 0 n omega z.0 (z.1.1) ∙ zero_is (one b was first) ∙ ap shut (sym ((eqb-eq-true_iff x 0).0 q)))
+        (λ q. only-is G (num 0 ∷ []) (base n) (w ∷ ws) (u.0) x ((eqb-eq-false_iff x 0).0 q, tt) ∙ others (one b was first) x q)
+
+  mod _ (alone : Left_alone G.outside) (priced : s0 0 % 2 ^ 160 ≡ 0 → ⊥) where
+    -- The calls of others find it shut, so they leave it so.
+    after : (r : Request) → (d : Chain Rest) → ((x : ℕ) → d.storage x ≡ shut x) → (x : ℕ) → (G.outside.calls r d).chain.storage x ≡ shut x
+    after r d h x = let t : _ = shut_same (s0 0) in
+      alone r d (ap (λ w. w / 2 ^ 240 % 2 ^ 8) (h 0) ∙ t.0.0, λ z. priced (sym (ap (λ w. w % 2 ^ 160) (h 0) ∙ t.0.1) ∙ z)) x ∙ h x
+
+    stays-is : (hs : List Past) → (s : SChain) → stays_shut f hs s ≡ true → Led G hs s.epoch → (x : ℕ) → (chain_of G s).storage x ≡ shut x
+    stays-is [] s h l = rests-is false s h (λ q. absurd (grind_qf q)) (λ _ x. ap (λ n. base n x) l)
+    stays-is (t ∷ hs) s h l = let u : _ = both_true _ _ h in rests-is true s (u.1)
+      (λ _ x. ap (λ c. c.storage x) (after-last G t hs s.epoch l) ∙ after (request_of G t.asks) (chain_of G t.before) (stays-is hs t.before (u.0) (l.1.1)) x) (λ q. absurd (grind_qf q))
+    begins-is : (t : Past) → (hs : List Past) → (n : ℕ) → stays_shut f hs t.before ≡ true → Led G (t ∷ hs) n → (x : ℕ) → base n x ≡ shut x
+    begins-is t hs n h l x = ap (λ c. c.storage x) (after-last G t hs n l) ∙ after (request_of G t.asks) (chain_of G t.before) (stays-is hs t.before h (l.1.1)) x
+
+    -- What the pool saw of a token after so many calls.
+    asked-is : known_self all ≡ true → (token : Exp) → (n : ℕ) → (h : Past) → asked_at f all token n h.number h.asks h.before ≡ true → Made G h → (ltb 0 n ≡ true → (x : ℕ) → base n x ≡ shut x) →
+      (u : Chain Rest) → (chain_at G n).rest ≡ u.rest → Has G.outside (va token) G.call.self (va (reply h.number 0)) shut u
+    asked-is me token n h k made was u rest =
+      let p : _ = both_true _ _ k in let q : _ = both_true _ _ (p.1) in let r : _ = both_true _ _ (q.1) in
+      let e : h.before.epoch ≡ n = (eqb-eq-true_iff _ _).0 (p.0) in let s : _ = answered-is G fair f kn all whole h.number (r.1) in
+      (request_of G h.asks, (chain_of G h.before, ((ap (λ n. (chain_at G n).rest) e ∙ rest, rests-is (ltb 0 n) h.before (r.0) (λ t x. ap (λ n. base n x) e ∙ was t x) (λ t x. ap (λ n. base n x) (e ∙ zero_is t))),
+        (subst (Asks (request_of G h.asks) (va token)) (self-is G fair f kn all whole me) (asks-is G fair f kn h.asks token SELF (q.0)),
+          (subst (λ a. a.result ≡ 0 → ⊥) made (s.0), (subst (λ a. 32 ≤ a.size) made (s.1), ap (λ a. fetch 32 a.bytes 0) made))))))
+      where
+        zero_is : ltb 0 n ≡ false → n ≡ 0
+        zero_is t = omega ((ltb-eq-false_iff 0 n).0 t)
+
+    -- What went out by one of the calls.
+    sent-is : (t : Past) → (hs : List Past) → (n : ℕ) → stays_shut f hs t.before ≡ true → Led G (t ∷ hs) n → accepted all t.number ≡ true → (token a : Exp) → sends f t.asks token TO a ≡ true →
+      (u : Chain Rest) → (chain_at G t.before.epoch).rest ≡ u.rest → Pays G.outside (va token) (va TO) (va a) shut u (chain_at G n)
+    sent-is t hs n h l ok token a s u rest = inr (request_of G t.asks, (chain_of G t.before, ((rest, stays-is hs t.before h (l.1.1)), (sends-is G fair f kn t.asks token TO a s,
+      (subst Accepted (l.1.0) (accepted-is G fair f kn all whole t.number ok), after-last G t hs n l)))))
+
+    paid-is : (hs : List Past) → (s : SChain) → paid f all hs ≡ true → stays_shut f hs s ≡ true → Led G hs s.epoch →
+      (v0 : Chain Rest) × (Pays G.outside (va TOKEN0) (va TO) (va A0) shut G.first v0 × Pays G.outside (va TOKEN1) (va TO) (va A1) shut v0 (chain_at G s.epoch))
+    paid-is [] s h k l = let u : _ = both_true _ _ h in (G.first, (inl (nought-is G fair f kn A0 (u.0), refl), inl (nought-is G fair f kn A1 (u.1), ap (chain_at G) l)))
+    paid-is (t ∷ []) s h k l =
+      let u : _ = both_true _ _ h in let first_rest : (chain_at G t.before.epoch).rest ≡ G.first.rest = ap (λ n. (chain_at G n).rest) (l.1.1) in
+      let before : stays_shut f [] t.before ≡ true = (both_true _ _ k).0 in
+      or-is (sends f t.asks TOKEN0 TO A0 && nought f A1) _
+        (λ q. let v : _ = both_true _ _ q in (chain_at G s.epoch, (sent-is t [] s.epoch before l (u.0) TOKEN0 A0 (v.0) G.first first_rest, inl (nought-is G fair f kn A1 (v.1), refl))))
+        (λ q. let v : _ = both_true _ _ q in (G.first, (inl (nought-is G fair f kn A0 (v.0), refl), sent-is t [] s.epoch before l (u.0) TOKEN1 A1 (v.1) G.first first_rest))) (u.1)
+    paid-is (t ∷ r ∷ []) s h k l =
+      let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let w : _ = both_true _ _ (u.1) in
+      let one : stays_shut f (r ∷ []) t.before ≡ true = (both_true _ _ k).0 in let two : stays_shut f [] r.before ≡ true = (both_true _ _ one).0 in
+      (chain_at G t.before.epoch, (sent-is r [] t.before.epoch two (l.1.1) (v.0) TOKEN0 A0 (v.1) G.first (ap (λ n. (chain_at G n).rest) (l.1.1.1.1)),
+        sent-is t (r ∷ []) s.epoch one l (w.0) TOKEN1 A1 (w.1) (chain_at G t.before.epoch) refl))
+    paid-is (t ∷ r ∷ q ∷ hs) s h k l = absurd (grind_qf h)
+
+    tells-is : (h : Past) → (hs : List Past) → (n : ℕ) → tells all h ≡ true → stays_shut f hs h.before ≡ true → Led G (h ∷ hs) n → Tells G.outside G.call.caller shut (chain_at G h.before.epoch) (chain_at G n)
+    tells-is h hs n k s l = let u : _ = both_true _ _ k in let v : _ = both_true _ _ (u.0) in let w : _ = both_true _ _ (u.1) in
+      (request_of G h.asks, (chain_of G h.before, ((refl, stays-is hs h.before s (l.1.1)),
+        (((eqb-eq-true_iff _ _).0 (v.0), ap (λ e. va e % 2 ^ 160) (is-is h.asks.target (atom 0) (v.1)) ∙ mod-eq_of_lt fair.caller),
+          (ap va (is-is h.asks.value (num 0) (w.0)), (subst (λ a. a.result ≡ 0 → ⊥) (l.1.0) (seen-is G (got h.number) true all (w.1) whole), after-last G h hs n l))))))
+
+  -- What the functions of three words gave.
+  alike_lists-is : (xs ys : List Exp) → alike_lists xs ys ≡ true → evals G xs ≡ evals G ys
+  alike_lists-is [] [] h = refl
+  alike_lists-is (x ∷ xs) (y ∷ ys) h = let u : _ = both_true _ _ h in λ i. va (is-is x y (u.0) i) ∷ alike_lists-is xs ys (u.1) i
+  alike_lists-is [] (y ∷ ys) h = absurd (grind_qf h)
+  alike_lists-is (x ∷ xs) [] h = absurd (grind_qf h)
+
+  gave-is : (i n : ℕ) → (ys : List Exp) → Took G (worked i n ys) → (k : ℕ) → (a b d : Exp) → eqb n k ≡ true → alike_lists ys (turned a b d) ≡ true → va (got i) ≡ meaning k (va a) (va b) (va d) % W
+  gave-is i n ys t k a b d e h = t ∙ (λ j. G.names ((eqb-eq-true_iff n k).0 e j) (packed (alike_lists-is ys (turned a b d) h j))) ∙ same_names k _ ∙ named-as k (va a) (va b) (va d) (small a) (small b) (small d)
+
+  can-is : (k : ℕ) → (a b d : Exp) → (p : List Step) → can k (turned a b d) all p ≡ true → Went G p → meaning k (va a) (va b) (va d) % W ≡ 0 → ⊥
+  can-is k a b d [] h w z = absurd (grind_qf h)
+  can-is k a b d (test e t ∷ p) h w z = can-is k a b d p h (w.1) z
+  can-is k a b d (call i q t ∷ p) h w z = can-is k a b d p h (w.1) z
+  can-is k a b d (staged i n ys t l g zs ∷ p) h w z = can-is k a b d p h (w.1) z
+  can-is k a b d (worked i n ys ∷ p) h w z = or-is (eqb n k && (alike_lists ys (turned a b d) && seen (got i) true all)) (can k (turned a b d) all p)
+    (λ q. let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.1) in seen-is G (got i) true all (v.1) whole (gave-is i n ys (w.0) k a b d (u.0) (v.0) ∙ z)) (λ q. can-is k a b d p q (w.1) z) h
+
+  covers-is : (a had has : Exp) → (p : List Step) → covers all a had has p ≡ true → Went G p → va had + fee_on (va FEE) (va a) ≤ va has
+  covers-is a had has [] h w = absurd (grind_qf h)
+  covers-is a had has (test e t ∷ p) h w = covers-is a had has p h (w.1)
+  covers-is a had has (call i q t ∷ p) h w = covers-is a had has p h (w.1)
+  covers-is a had has (staged i n ys t l g zs ∷ p) h w = covers-is a had has p h (w.1)
+  covers-is a had has (worked i n ys ∷ p) h w = or-is (((eqb n 3 && alike_lists ys (turned a FEE MILLION)) && can 2 (turned a FEE MILLION) all all) && (seen (duo 16 (duo 1 had (got i)) had) false all && seen (duo 17 (duo 1 had (got i)) has) false all))
+      (covers all a had has p) here (λ q. covers-is a had has p q (w.1)) h
+    where
+      here : (((eqb n 3 && alike_lists ys (turned a FEE MILLION)) && can 2 (turned a FEE MILLION) all all) && (seen (duo 16 (duo 1 had (got i)) had) false all && seen (duo 17 (duo 1 had (got i)) has) false all)) ≡ true →
+        va had + fee_on (va FEE) (va a) ≤ va has
+      here q =
+        let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.0) in let x : _ = both_true _ _ (v.0) in let y : _ = both_true _ _ (u.1) in
+        let r : va (got i) ≡ up (va a) (va FEE) 1000000 % W = gave-is i n ys (w.0) 3 a FEE MILLION (x.0) (x.1) in
+        let room : up (va a) (va FEE) 1000000 < W = has_room (can-is 2 a FEE MILLION all (v.1) whole) in
+        subst (λ z. va had + z ≤ va has) (r ∙ mod-eq_of_lt room ∙ fee-same (va a * va FEE))
+          (not_above (va had) (va (got i)) (va has) (small had) (small (got i)) (seen-is G (duo 16 (duo 1 had (got i)) had) false all (y.0) whole) (seen-is G (duo 17 (duo 1 had (got i)) has) false all (y.1) whole))
+        where
+          has_room : (up_room (va a) (va FEE) 1000000 % W ≡ 0 → ⊥) → up (va a) (va FEE) 1000000 < W
+          has_room k = by_case _ (ltb (up (va a) (va FEE) 1000000) W) (λ t. (ltb-eq-true_iff _ _).0 t) (λ t. absurd (k (none (ltb (va a * va FEE / W) 1000000) _ t)))
+            where
+              none : (x y : Bool) → y ≡ false → bit (x && y) % W ≡ 0
+              none true y e = ap (λ t. bit t % W) e
+              none false y e = refl
+
+  -- What is the protocol's part, and what is left.
+  mod _ (n k : ℕ) (k4 : k + 4 ≤ 256) (came : Exp) where
+    abbrev C : ℕ
+    C = base n 0 / 2 ^ k % 2 ^ 4
+
+    is_cut-is : (d : Exp) → is_cut f n k d ≡ true → va d ≡ C
+    is_cut-is d h = let u : _ = both_true _ _ h in
+      four_bits (va d) (base n 0) k (alike_bits G fair f kn d (SLOT n) 0 k 4 omega k4 (u.0)) (sym (bits G fair f kn d 4 252 omega) ∙ ap va (is-is (field f d 4 252) (num 0) (u.1))) (small d)
+
+    no_cut-is : (p : List Step) → no_cut f n k p ≡ true → Went G p → C ≡ 0
+    no_cut-is [] h w = absurd (grind_qf h)
+    no_cut-is (test e true ∷ p) h w = no_cut-is p h (w.1)
+    no_cut-is (test e false ∷ p) h w = or-is (is_cut f n k e) (no_cut f n k p) (λ q. sym (is_cut-is e q) ∙ w.0) (λ q. no_cut-is p q (w.1)) h
+    no_cut-is (call i q t ∷ p) h w = no_cut-is p h (w.1)
+    no_cut-is (worked i m ys ∷ p) h w = no_cut-is p h (w.1)
+    no_cut-is (staged i m ys t l g zs ∷ p) h w = no_cut-is p h (w.1)
+
+    quotient-is : (e : Exp) → quotient f n k came e ≡ true → va e ≡ va came / C
+    unfolding binary
+    quotient-is e h = let u : _ = both_true _ _ h in ap va (is-is e (duo 4 came (right e)) (u.0)) ∙ ap (λ t. va came / t) (is_cut-is (right e) (u.1))
+
+    remains-is : (e : Exp) → remains f n k all came e ≡ true → va e ≡ va came - va came / C
+    remains-is e h = or-is (is e came && no_cut f n k all) _
+      (λ q. let u : _ = both_true _ _ q in let z : C ≡ 0 = no_cut-is all (u.1) whole in ap va (is-is e came (u.0)) ∙ sym (ap (λ t. va came - va came / t) z ∙ ap (λ t. va came - t) (by_none (va came)) ∙ all_left (va came)))
+      (λ q. let u : _ = both_true _ _ q in ap va (is-is e (duo 3 came (right e)) (u.0)) ∙ ap (binary 3 (va came)) (quotient-is (right e) (u.1)) ∙ left_over (va came) (va came / C) (small came) (less_by (va came) C)) h
+
+    LIQ : ℕ
+    LIQ = s0 4 % 2 ^ 128
+
+    adds-is : (slot : ℕ) → slot < W → (v : Exp) → (p : List Step) → adds f n k slot all came v p ≡ true → Went G p → va v ≡ earns (base n slot) (va came) C (s0 4 % 2 ^ 128)
+    adds-is slot l v [] h w = absurd (grind_qf h)
+    adds-is slot l v (test e t ∷ p) h w = adds-is slot l v p h (w.1)
+    adds-is slot l v (call i q t ∷ p) h w = adds-is slot l v p h (w.1)
+    adds-is slot l v (staged i n ys t r g zs ∷ p) h w = adds-is slot l v p h (w.1)
+    adds-is slot l v (worked i m ys ∷ p) h w = or-is ((or (is v (duo 1 (held n (num slot)) (got i))) (is v (duo 1 (got i) (held n (num slot)))) && eqb m 1) &&
+        (alike_lists ys (turned (first ys) (num (2 ^ 128)) LIQUIDITY) && remains f n k all came (first ys))) (adds f n k slot all came v p) here (λ q. adds-is slot l v p q (w.1)) h
+      where
+        here : ((or (is v (duo 1 (held n (num slot)) (got i))) (is v (duo 1 (got i) (held n (num slot)))) && eqb m 1) &&
+          (alike_lists ys (turned (first ys) (num (2 ^ 128)) LIQUIDITY) && remains f n k all came (first ys))) ≡ true → va v ≡ earns (base n slot) (va came) C (s0 4 % 2 ^ 128)
+        here q =
+          let u : _ = both_true _ _ q in let x : _ = both_true _ _ (u.0) in let y : _ = both_true _ _ (u.1) in
+          let g : va (got i) ≡ (va came - va came / C) * 2 ^ 128 / (s0 4 % 2 ^ 128) % W = gave-is i m ys (w.0) 1 (first ys) (num (2 ^ 128)) LIQUIDITY (x.1) (y.0)
+            ∙ (λ j. remains-is (first ys) (y.1) j * 2 ^ 128 / masked (s0 4) j % W) in
+          let old : va (held n (num slot)) ≡ base n slot = ap (base n) (mod-eq_of_lt l) in
+          or-is (is v (duo 1 (held n (num slot)) (got i))) (is v (duo 1 (got i) (held n (num slot))))
+            (λ r. ap va (is-is v (duo 1 (held n (num slot)) (got i)) r) ∙ (λ j. binary 1 (old j) (g j)) ∙ sum-right (base n slot) _)
+            (λ r. ap va (is-is v (duo 1 (got i) (held n (num slot))) r) ∙ (λ j. binary 1 (g j) (old j)) ∙ sum-left (base n slot) _) (x.0)
+
+    earned-is : (slot : ℕ) → slot < W → (v : Exp) → earned f n k slot all came v ≡ true → va v ≡ earns (base n slot) (va came) C (s0 4 % 2 ^ 128)
+    earned-is slot l v h = or-is (is v (held n (num slot)) && nought f came) _
+      (λ q. let u : _ = both_true _ _ q in ap va (is-is v (held n (num slot)) (u.0)) ∙ ap (base n) (mod-eq_of_lt l) ∙ nothing (base n slot) (fair.storage n slot) C (s0 4 % 2 ^ 128)
+        ∙ ap (λ t. earns (base n slot) t C (s0 4 % 2 ^ 128)) (sym (nought-is G fair f kn came (u.1))))
+      (λ q. adds-is slot l v all q whole) h
+      where
+        nothing : (x : ℕ) → x < W → (c d : ℕ) → x ≡ earns x 0 c d
+        nothing x l c d = sym (ap (λ t. (x + t * 2 ^ 128 / d) % W) {x = 0 - 0 / c} {y = 0} omega ∙ ap (λ t. (x + t) % W) (native.Nat.zero-div d) ∙ omega l)
+
+    bare-is : (z : Exp) → va (bare z) % 2 ^ 128 ≡ va z % 2 ^ 128
+    bare-is z = by_case _ (is z (duo 22 (num (2 ^ 128 - 1)) (right z)))
+      (λ q. ap (λ t. va (cond t (right z) z) % 2 ^ 128) q ∙ twice (va (right z)) ∙ ap (λ t. t % 2 ^ 128) (sym (ap va (is-is z (duo 22 (num (2 ^ 128 - 1)) (right z)) q) ∙ masked (va (right z)))))
+      (λ q. ap (λ t. va (cond t (right z) z) % 2 ^ 128) q)
+      where
+        twice : (x : ℕ) → x % 2 ^ 128 ≡ x % 2 ^ 128 % 2 ^ 128
+        twice x = omega
+
+    no_part-is : (p : List Step) → no_part f n k came p ≡ true → Went G p → va came / C % 2 ^ 128 ≡ 0
+    no_part-is [] h w = absurd (grind_qf h)
+    no_part-is (test e true ∷ p) h w = no_part-is p h (w.1)
+    no_part-is (test e false ∷ p) h w = or-is (is e (duo 22 (num (2 ^ 128 - 1)) (right e)) && quotient f n k came (right e)) (no_part f n k came p)
+      (λ q. let u : _ = both_true _ _ q in ap (λ t. t % 2 ^ 128) (sym (quotient-is (right e) (u.1))) ∙ sym (masked (va (right e))) ∙ sym (ap va (is-is e (duo 22 (num (2 ^ 128 - 1)) (right e)) (u.0))) ∙ w.0) (λ q. no_part-is p q (w.1)) h
+    no_part-is (call i q t ∷ p) h w = no_part-is p h (w.1)
+    no_part-is (worked i m ys ∷ p) h w = no_part-is p h (w.1)
+    no_part-is (staged i m ys t l g zs ∷ p) h w = no_part-is p h (w.1)
+
+    taken-is : (j : ℕ) → j + 128 ≤ 256 → (v : Exp) → taken f n k j all came v ≡ true → va v % 2 ^ 128 ≡ takes (base n 3 / 2 ^ j % 2 ^ 128) (va came) C
+    unfolding binary
+    taken-is j l v h = or-is (is v old && or (nought f came) (or (no_cut f n k all) (no_part f n k came all))) _
+      (λ q. let u : _ = both_true _ _ q in ap (λ t. t % 2 ^ 128) (ap va (is-is v old (u.0)) ∙ was) ∙ same (base n 3 / 2 ^ j % 2 ^ 128) _
+        (or-is (nought f came) _ (λ r. ap (λ t. t / C % 2 ^ 128) (nought-is G fair f kn came r) ∙ ap (λ t. t % 2 ^ 128) (native.Nat.zero-div C))
+          (λ r. or-is (no_cut f n k all) (no_part f n k came all) (λ r. ap (λ t. va came / t % 2 ^ 128) (no_cut-is all r whole) ∙ ap (λ t. t % 2 ^ 128) (by_none (va came))) (λ r. no_part-is all r whole) r) (u.1)))
+      (λ q. let u : _ = both_true _ _ q in sym (bare-is v) ∙ ap (λ t. t % 2 ^ 128) (ap va (is-is z (duo 1 (left z) (right z)) (u.0))) ∙ or-is (is (field f (left z) 0 128) old && quotient f n k came (bare (field f (right z) 0 128))) _
+        (λ r. let w : _ = both_true _ _ r in sum (va (left z)) (va (right z)) _ _ (low (left z) ∙ ap va (is-is (field f (left z) 0 128) old (w.0)) ∙ was) (part (right z) (w.1)))
+        (λ r. let w : _ = both_true _ _ r in ap (λ t. t % W % 2 ^ 128) {x = va (left z) + va (right z)} {y = va (right z) + va (left z)} omega
+          ∙ sum (va (right z)) (va (left z)) _ _ (low (right z) ∙ ap va (is-is (field f (right z) 0 128) old (w.0)) ∙ was) (part (left z) (w.1))) (u.1)) h
+      where
+        old : Exp
+        old = field f (held n (num 3)) j 128
+        z : Exp
+        z = bare v
+        was : va old ≡ base n 3 / 2 ^ j % 2 ^ 128
+        was = bits G fair f kn (held n (num 3)) j 128 l
+        same : (x y : ℕ) → y % 2 ^ 128 ≡ 0 → x % 2 ^ 128 ≡ (x + y % 2 ^ 128) % 2 ^ 128
+        same x y e = omega e
+        low : (e : Exp) → va e % 2 ^ 128 ≡ va (field f e 0 128)
+        low e = ap (λ t. t % 2 ^ 128) (sym (native.Nat.div-one (va e))) ∙ sym (bits G fair f kn e 0 128 omega)
+        part : (e : Exp) → quotient f n k came (bare (field f e 0 128)) ≡ true → va e % 2 ^ 128 ≡ va came / C % 2 ^ 128
+        part e q = twice (va e) ∙ ap (λ t. t % 2 ^ 128) (low e) ∙ sym (bare-is (field f e 0 128)) ∙ ap (λ t. t % 2 ^ 128) (quotient-is (bare (field f e 0 128)) q)
+          where
+            twice : (x : ℕ) → x % 2 ^ 128 ≡ x % 2 ^ 128 % 2 ^ 128
+            twice x = omega
+        sum : (x y a b : ℕ) → x % 2 ^ 128 ≡ a → y % 2 ^ 128 ≡ b → (x + y) % W % 2 ^ 128 ≡ (a + b) % 2 ^ 128
+        sum x y a b p q = omega (p, q)
+
+  -- The whole storage at the end.
+  shares-is : (s : SChain) → (came0 came1 : Exp) → shares f all s came0 came1 ≡ true → ((x : ℕ) → base s.epoch x ≡ shut x) → (x : ℕ) → (chain_of G s).storage x ≡ with_open 1 (shared (va came0) (va came1) s0) x
+  shares-is s came0 came1 h was x =
+    let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let w : _ = both_true _ _ (v.1) in let y : _ = both_true _ _ (w.1) in
+    let z0 : _ = is_some-is (slot_with f 1 n) (value_at f n (num 0) s.stored) (v.0) in
+    let z1 : _ = is_some-is (earned f n 232 1 all came0) (value_at f n (num 1) s.stored) (w.0) in
+    let z2 : _ = is_some-is (earned f n 236 2 all came1) (value_at f n (num 2) s.stored) (y.0) in
+    let z3 : _ = is_some-is (λ v. taken f n 232 0 all came0 (field f v 0 128) && taken f n 236 128 all came1 (field f v 128 128)) (value_at f n (num 3) s.stored) (y.1) in
+    let t : _ = both_true _ _ (z3.1.1) in
+    at 0 x (value-is G fair f kn n (num 0) s.stored z0.0 (z0.1.0) ∙ slot-is G fair f kn 1 n omega z0.0 (z0.1.1) ∙ ap (λ t. t % 2 ^ 240 + (1 * 2 ^ 240 + t / 2 ^ 248 * 2 ^ 248)) (was 0) ∙ shut_again 1 (s0 0) (fair.storage 0 0))
+      (λ n0. at 1 x (value-is G fair f kn n (num 1) s.stored z1.0 (z1.1.0) ∙ earned-is n 232 omega came0 1 omega z1.0 (z1.1.1) ∙ (λ i. earns (was 1 i) (va came0) (low_cut i) (s0 4 % 2 ^ 128)))
+        (λ n1. at 2 x (value-is G fair f kn n (num 2) s.stored z2.0 (z2.1.0) ∙ earned-is n 236 omega came1 2 omega z2.0 (z2.1.1) ∙ (λ i. earns (was 2 i) (va came1) (high_cut i) (s0 4 % 2 ^ 128)))
+          (λ n2. at 3 x (value-is G fair f kn n (num 3) s.stored z3.0 (z3.1.0) ∙ halves (va z3.0) _ _ (small z3.0)
+              (sym (bits G fair f kn z3.0 128 128 omega) ∙ sym (short z3.0 128 omega) ∙ taken-is n 236 omega came1 128 omega (field f z3.0 128 128) (t.1) ∙ (λ i. takes (top (s0 3) (was 3) i) (va came1) (high_cut i)))
+              (ap (λ t. t % 2 ^ 128) (sym (native.Nat.div-one (va z3.0))) ∙ sym (bits G fair f kn z3.0 0 128 omega) ∙ sym (short z3.0 0 omega) ∙ taken-is n 232 omega came0 0 omega (field f z3.0 0 128) (t.0) ∙ (λ i. takes (bottom (was 3) i) (va came0) (low_cut i))))
+            (λ n3. only-is G (num 0 ∷ num 1 ∷ num 2 ∷ num 3 ∷ []) (base n) s.stored (u.0) x (no x 0 n0, (no x 1 n1, (no x 2 n2, (no x 3 n3, tt)))) ∙ was x ∙ (λ i. cond (n0 i) (s0 0 % 2 ^ 240 + (0 * 2 ^ 240 + s0 0 / 2 ^ 248 * 2 ^ 248)) (s0 x))
+              ∙ sym (λ i. cond (n0 i) (s0 0 % 2 ^ 240 + (1 * 2 ^ 240 + s0 0 / 2 ^ 248 * 2 ^ 248)) (cond (n1 i) E1 (cond (n2 i) E2 (cond (n3 i) E3 (s0 x)))))))))
+    where
+      n : ℕ
+      n = s.epoch
+      now : ℕ → ℕ
+      now = (chain_of G s).storage
+      goal : ℕ → ℕ
+      goal = with_open 1 (shared (va came0) (va came1) s0)
+      E1 : ℕ
+      E1 = earns (s0 1) (va came0) (cut0 s0) (s0 4 % 2 ^ 128)
+      E2 : ℕ
+      E2 = earns (s0 2) (va came1) (cut1 s0) (s0 4 % 2 ^ 128)
+      E3 : ℕ
+      E3 = takes (s0 3 / 2 ^ 128) (va came1) (cut1 s0) * 2 ^ 128 + takes (s0 3 % 2 ^ 128) (va came0) (cut0 s0)
+      no : (x k : ℕ) → eqb x k ≡ false → x ≡ k → ⊥
+      no x k e = (eqb-eq-false_iff x k).0 e
+      at : (k x : ℕ) → now k ≡ goal k → (eqb x k ≡ false → now x ≡ goal x) → now x ≡ goal x
+      at k x e rest = by_case _ (eqb x k) (λ q. ap now ((eqb-eq-true_iff x k).0 q) ∙ e ∙ ap goal (sym ((eqb-eq-true_iff x k).0 q))) rest
+      low_cut : base n 0 / 2 ^ 232 % 2 ^ 4 ≡ cut0 s0
+      low_cut = ap (λ t. t / 2 ^ 232 % 2 ^ 4) (was 0) ∙ (shut_same (s0 0)).1.0
+      high_cut : base n 0 / 2 ^ 236 % 2 ^ 4 ≡ cut1 s0
+      high_cut = ap (λ t. t / 2 ^ 236 % 2 ^ 4) (was 0) ∙ (shut_same (s0 0)).1.1
+      halves : (x h l : ℕ) → x < W → x / 2 ^ 128 % 2 ^ 128 ≡ h → x % 2 ^ 128 ≡ l → x ≡ h * 2 ^ 128 + l
+      halves x h l b p q = omega (b, p, q)
+      short : (e : Exp) → (j : ℕ) → j + 128 ≤ 256 → va (field f e j 128) % 2 ^ 128 ≡ va (field f e j 128)
+      short e j l = ap (λ t. t % 2 ^ 128) (bits G fair f kn e j 128 l) ∙ mod-eq_of_lt (mod-lt (va e / 2 ^ j) omega) ∙ sym (bits G fair f kn e j 128 l)
+      top : (x : ℕ) → base n 3 ≡ x → base n 3 / 2 ^ 128 % 2 ^ 128 ≡ x / 2 ^ 128
+      top x e = omega (fair.storage n 3, e)
+      bottom : {x : ℕ} → base n 3 ≡ x → base n 3 / 2 ^ 0 % 2 ^ 128 ≡ x % 2 ^ 128
+      bottom {x} e = ap (λ t. t % 2 ^ 128) (native.Nat.div-one (base n 3) ∙ e)
+
+  -- The whole of it, for the words that the bytecode has.
+  abbrev Fine : (token0 token1 fee to : ℕ) → Chain Rest → Type 0
+  Fine token0 token1 fee to e = (open_byte s0 ≡ 0 → ⊥) × ((v0 : Chain _) × ((v1 : Chain _) × ((v2 : Chain _) × ((had0 : ℕ) × ((had1 : ℕ) × ((has0 : ℕ) × ((has1 : ℕ) ×
+    ((Has G.outside token0 G.call.self had0 shut G.first × Has G.outside token1 G.call.self had1 shut G.first) ×
+      ((Pays G.outside token0 to (va A0) shut G.first v0 × (Pays G.outside token1 to (va A1) shut v0 v1 × Tells G.outside G.call.caller shut v1 v2)) ×
+        ((Has G.outside token0 G.call.self has0 shut v2 × Has G.outside token1 G.call.self has1 shut v2) ×
+          (((had0 + fee_on fee (va A0) ≤ has0) × (had1 + fee_on fee (va A1) ≤ has1)) ×
+            (((x : ℕ) → e.storage x ≡ with_open 1 (shared (has0 - had0) (has1 - had1) s0) x) × (e.rest ≡ v2.rest)))))))))))))
+
+  lends_by-is : Left_alone G.outside → (s0 0 % 2 ^ 160 ≡ 0 → ⊥) → (s : SChain) → (hs : List Past) → lends_by f all s hs ≡ true → Led G hs s.epoch → Fine (va TOKEN0) (va TOKEN1) (va FEE) (va TO) (chain_of G s)
+  lends_by-is alone priced s [] h l = absurd (grind_qf h)
+  lends_by-is alone priced s (t ∷ hs) h l =
+    let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let w : _ = both_true _ _ (v.0) in let y : _ = both_true _ _ (v.1) in let z : _ = both_true _ _ (y.0) in
+    let n : ℕ = s.epoch in
+    let a : _ = is_some-is _ (lookup (asked_at f all TOKEN0 0) all) (u.1) in let b : _ = is_some-is _ (lookup (asked_at f all TOKEN1 0) all) (a.1.1) in
+    let c : _ = is_some-is _ (lookup (asked_at f all TOKEN0 n) all) (b.1.1) in let d : _ = is_some-is _ (lookup (asked_at f all TOKEN1 n) all) (c.1.1) in
+    let la : _ = lookup-is G (asked_at f all TOKEN0 0) all a.0 (a.1.0) whole in let lb : _ = lookup-is G (asked_at f all TOKEN1 0) all b.0 (b.1.0) whole in
+    let lc : _ = lookup-is G (asked_at f all TOKEN0 n) all c.0 (c.1.0) whole in let ld : _ = lookup-is G (asked_at f all TOKEN1 n) all d.0 (d.1.0) whole in
+    let q : _ = both_true _ _ (d.1.1) in let e : _ = both_true _ _ (q.0) in
+    let begins : ((x : ℕ) → base n x ≡ shut x) = begins-is alone priced t hs n (y.1) l in
+    let paid_so : _ = paid-is alone priced hs t.before (z.1) (y.1) (l.1.1) in
+    let fee0 : _ = covers-is A0 (reply a.0.number 0) (reply c.0.number 0) all (e.0) whole in let fee1 : _ = covers-is A1 (reply b.0.number 0) (reply d.0.number 0) all (e.1) whole in
+    let came0 : va (duo 3 (reply c.0.number 0) (reply a.0.number 0)) ≡ va (reply c.0.number 0) - va (reply a.0.number 0) = left_over _ _ (small (reply c.0.number 0)) (omega fee0) in
+    let came1 : va (duo 3 (reply d.0.number 0) (reply b.0.number 0)) ≡ va (reply d.0.number 0) - va (reply b.0.number 0) = left_over _ _ (small (reply d.0.number 0)) (omega fee1) in
+    (was_open G fair f kn all whole (w.0), (paid_so.0, (chain_at G t.before.epoch, (chain_at G n, (va (reply a.0.number 0), (va (reply b.0.number 0), (va (reply c.0.number 0), (va (reply d.0.number 0),
+      ((asked-is alone priced (w.1) TOKEN0 0 a.0 (la.0) (la.1) (λ k. absurd (grind_qf k)) G.first refl, asked-is alone priced (w.1) TOKEN1 0 b.0 (lb.0) (lb.1) (λ k. absurd (grind_qf k)) G.first refl),
+        ((paid_so.1.0, (paid_so.1.1, tells-is alone priced t hs n (z.0) (y.1) l)),
+          ((asked-is alone priced (w.1) TOKEN0 n c.0 (lc.0) (lc.1) (λ _. begins) (chain_at G n) refl, asked-is alone priced (w.1) TOKEN1 n d.0 (ld.0) (ld.1) (λ _. begins) (chain_at G n) refl),
+            ((fee0, fee1), ((λ x. shares-is s (duo 3 (reply c.0.number 0) (reply a.0.number 0)) (duo 3 (reply d.0.number 0) (reply b.0.number 0)) (q.1) begins x ∙ (λ i. with_open 1 (shared (came0 i) (came1 i) s0) x)), refl)))))))))))))
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  -- `flash` lends so, whoever calls it.
+  pub flash : Left_alone O → (price c.storage ≡ 0 → ⊥) → To FLASH C → Ends O C c (Lent O C (token0 C) (token1 C) (fee C) c)
+  flash alone priced to = ends O C o c w KNOWN lends (Lent O C (token0 C) (token1 C) (fee C) c) is_right known sound
+    where
+      G : Scene Rest
+      G = scene O C o c w KNOWN
+      known : Known G KNOWN
+      known = calling-is G FLASH omega to
+      sound : Fair G → (p : List Step) → Went G p → (e : End) → lends p e ≡ true → Lent O C (token0 C) (token1 C) (fee C) c (ending G e)
+      sound fair p v (refused d) h = tt
+      sound fair p v (gave d s) h =
+        let r : _ = is_some-is (lends_by (told KNOWN p) p s) (past p s) h in
+        renamed (lends_by-is G fair (told KNOWN p) (told-is G fair KNOWN known p v) p v (λ _ _. refl) alone priced s r.0 (r.1.1) (past-is G p s r.0 (r.1.0) v))
+        where
+          renamed : Fine G fair (told KNOWN p) (told-is G fair KNOWN known p v) p v (λ _ _. refl) (eval G TOKEN0) (eval G TOKEN1) (eval G FEE) (eval G TO) (chain_of G s) → Lent O C (token0 C) (token1 C) (fee C) c (ending G (gave d s))
+          renamed x = subst (λ t. F t (token1 C) (fee C) (fetch 32 C.input 4 % 2 ^ 160)) (token0-is G) (subst (λ t. F (eval G TOKEN0) t (fee C) (fetch 32 C.input 4 % 2 ^ 160)) (token1-is G)
+            (subst (λ t. F (eval G TOKEN0) (eval G TOKEN1) t (fetch 32 C.input 4 % 2 ^ 160)) (fee-is G) (subst (λ t. F (eval G TOKEN0) (eval G TOKEN1) (eval G FEE) t)
+              (field-is G fair [] tt (input (num 4)) 0 160 omega ∙ ap (λ t. t % 2 ^ 160) (native.Nat.div-one (fetch 32 C.input 4))) x)))
+            where
+              F : ℕ → ℕ → ℕ → ℕ → Type 0
+              F a b f t = Fine G fair (told KNOWN p) (told-is G fair KNOWN known p v) p v (λ _ _. refl) a b f t (chain_of G s)

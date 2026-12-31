@@ -1,0 +1,172 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Checks of what one stretch wrote, and that they find only what keeps to the law.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went
+from lifter.Course use None_of, only, only-is, value-is, value_at
+from lifter.Facts use binary-low, chain_of, two-is
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, left, more-not, none-not, right
+from lifter.Sums use adds, adds-is, affirmed, affirmed-is, covers, covers-is, even, even-is, is, is-is, or, or-is, spread, spread-is, takes, takes-is, times, times-is, total-join, total_of, without, without-is
+from lifter.Terms use Exp, Fair, Scene, chain_at, duo, eval, eval-small, held, num
+from lifter.Walk use SChain, two
+from lifter.World use W, binary, bit
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Nat use le_of_mul-le-mul_right, le_refl, mod-eq_of_lt, mul-le-mul
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Market use Distinct, Even_debts, Even_shares, In, Law, MOST, No_loss, Sound_market, VIRTUAL, borrow_shares, borrowed, fee, low_half, sum, sum-one, sum-same, sum-two, supplied, supply_shares
+from package.proofs.Prices use ceiling, chained, feeing, floor, growing, joining, leaving
+
+abbrev WAD : ℕ
+WAD = 1000000000000000000
+
+abbrev pub low : Facts → Exp → Exp
+low f x = two f 22 (num (2 ^ 128 - 1)) x
+abbrev pub high : Facts → Exp → Exp
+high f x = two f 28 (num 128) x
+
+-- Whether this is known to be zero.
+abbrev pub nought : Facts → Exp → Bool
+nought f e = or (is e (num 0)) (denied f e)
+
+abbrev more_assets : Exp → Exp
+more_assets a = duo 1 (num 1) a
+abbrev more_shares : Exp → Exp
+more_shares s = duo 1 (num VIRTUAL) s
+
+abbrev sum_of : Exp → Bool
+sum_of e = is e (duo 1 (left e) (right e))
+abbrev rest_of : Exp → Bool
+rest_of e = is e (duo 3 (left e) (right e))
+
+mod _ (f : Facts) (p : List Step) where
+  -- Whether q is x * y / d, rounded down or up.
+  abbrev floored : Exp → Exp → Exp → Exp → Bool
+  floored q x y d = is q (duo 4 (duo 2 x y) d) && times f p x y
+  abbrev ceiled : Exp → Exp → Exp → Exp → Bool
+  ceiled q x y d = is q (duo 4 (duo 1 (duo 2 x y) (duo 3 d (num 1))) d) && (times f p x y && (adds f (duo 2 x y) (duo 3 d (num 1)) && takes f d (num 1)))
+
+  abbrev pub wide : Exp → Exp → Bool
+  wide a s = adds f (num 1) a && adds f (num VIRTUAL) s
+  -- Whether these assets are worth at least so many shares, or at most.
+  abbrev pub coming : Exp → Exp → Exp → Exp → Bool
+  coming a q A S = or (floored q a (more_shares S) (more_assets A)) (ceiled a q (more_assets A) (more_shares S))
+  abbrev pub going : Exp → Exp → Exp → Exp → Bool
+  going a q A S = or (floored a q (more_assets A) (more_shares S)) (ceiled q a (more_shares S) (more_assets A))
+  -- Whether f_s are the shares for the fee on the interest x.
+  abbrev fee_of : Exp → Exp → Exp → Exp → Exp → Bool
+  fee_of R x f_s A S = let g : Exp = left (left f_s) in
+    (is g (duo 4 (duo 2 x R) (num WAD)) && times f p x R) && ((is f_s (duo 4 (duo 2 g (more_shares S)) (more_assets (duo 3 A g))) && times f p g (more_shares S)) &&
+      (takes f A g && wide (duo 3 A g) S))
+
+  -- Whether the step from the totals a and s, by x assets and q shares more, costs no share anything.
+  abbrev joins : Exp → Exp → Exp → Exp → Exp → Bool
+  joins R a x s q = or (coming x q a s && wide a s) (fee_of R x q (duo 1 a x) s)
+  abbrev leaves : Exp → Exp → Exp → Exp → Bool
+  leaves a x s q = going x q a s && wide a s
+
+  -- Whether these totals came from A0 and S0 so that no share lost by it.
+  abbrev pub priced : Exp → Exp → Exp → ℕ → Exp → Exp → Bool
+  priced A0 S0 R zero A S = is A A0 && is S S0
+  priced A0 S0 R (suc n) A S = or (is A A0 && is S S0) (or ((sum_of A && adds f (left A) (right A)) && priced A0 S0 R n (left A) S)
+    (or (((sum_of A && adds f (left A) (right A)) && (sum_of S && adds f (left S) (right S))) &&
+          or (joins R (left A) (right A) (left S) (right S) && priced A0 S0 R n (left A) (left S)) (joins R (left A) (right A) (right S) (left S) && priced A0 S0 R n (left A) (right S)))
+      (((rest_of A && takes f (left A) (right A)) && (rest_of S && takes f (left S) (right S))) && (leaves (left A) (right A) (left S) (right S) && priced A0 S0 R n (left A) (left S)))))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (p : List Step) (w : Went G p) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  quotient : (x d : Exp) → va (duo 4 x d) ≡ va x / va d
+  unfolding binary
+  quotient x d = refl
+
+  constant : (n : ℕ) → n < W → va (num n) ≡ n
+  constant n l = mod-eq_of_lt {n = n} {m = W} l
+
+  floored-is : (q x y d : Exp) → floored f p q x y d ≡ true → va q * va d ≤ va x * va y
+  floored-is q x y d h = let u : _ = both_true _ _ h in let e : va q ≡ va (duo 2 x y) / va d = ap va (is-is q (duo 4 (duo 2 x y) d) (u.0)) ∙ quotient (duo 2 x y) d in
+    let t : va (duo 2 x y) ≡ va x * va y = times-is G fair f kn p w x y (u.1) in
+    subst (λ z. z * va d ≤ va x * va y) (sym (e ∙ ap (λ z. z / va d) t)) (floor (va x * va y) (va d))
+
+  ceiled-is : (q x y d : Exp) → ceiled f p q x y d ≡ true → va x * va y ≤ va q * va d
+  ceiled-is q x y d h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let c : _ = both_true _ _ (v.1) in
+    let m : _ = takes-is G fair f kn d (num 1) (c.1) in
+    let o : va (num 1) ≡ 1 = constant 1 omega in
+    let b : va (duo 3 d (num 1)) ≡ va d - 1 = m.1 ∙ ap (λ z. va d - z) o in
+    let t : va (duo 2 x y) ≡ va x * va y = times-is G fair f kn p w x y (v.0) in
+    let n : va (duo 1 (duo 2 x y) (duo 3 d (num 1))) ≡ va x * va y + (va d - 1) = adds-is G fair f kn (duo 2 x y) (duo 3 d (num 1)) (c.0) ∙ (λ i. t i + b i) in
+    let e : va q ≡ (va x * va y + (va d - 1)) / va d = ap va (is-is q (duo 4 (duo 1 (duo 2 x y) (duo 3 d (num 1))) d) (u.0)) ∙ quotient (duo 1 (duo 2 x y) (duo 3 d (num 1))) d ∙ ap (λ z. z / va d) n in
+    subst (λ z. va x * va y ≤ z * va d) (sym e) (ceiling (va x * va y) (va d) (subst (λ z. z ≤ va d) o (m.0)))
+
+  wide-is : (a s : Exp) → wide f p a s ≡ true → (va (more_assets a) ≡ 1 + va a) × (va (more_shares s) ≡ VIRTUAL + va s)
+  wide-is a s h = let u : _ = both_true _ _ h in
+    (adds-is G fair f kn (num 1) a (u.0) ∙ ap (λ z. z + va a) (constant 1 omega), adds-is G fair f kn (num VIRTUAL) s (u.1) ∙ ap (λ z. z + va s) (constant VIRTUAL omega))
+
+  sum-is : (e : Exp) → (sum_of e && adds f (left e) (right e)) ≡ true → va e ≡ va (left e) + va (right e)
+  sum-is e h = let u : _ = both_true _ _ h in ap va (is-is e (duo 1 (left e) (right e)) (u.0)) ∙ adds-is G fair f kn (left e) (right e) (u.1)
+  rest-is : (e : Exp) → (rest_of e && takes f (left e) (right e)) ≡ true → (va (right e) ≤ va (left e)) × (va e ≡ va (left e) - va (right e))
+  rest-is e h = let u : _ = both_true _ _ h in let t : _ = takes-is G fair f kn (left e) (right e) (u.1) in (t.0, ap va (is-is e (duo 3 (left e) (right e)) (u.0)) ∙ t.1)
+
+  -- That a share is worth no less with the totals A and S than with a and s.
+  abbrev Kept : ℕ → ℕ → ℕ → ℕ → Type 0
+  Kept a s A S = (1 + a) * (VIRTUAL + S) ≤ (1 + A) * (VIRTUAL + s)
+
+  pub coming-is : (x q a s : Exp) → (coming f p x q a s && wide f p a s) ≡ true → va q * (1 + va a) ≤ va x * (VIRTUAL + va s)
+  coming-is x q a s h = let u : _ = both_true _ _ h in let v : _ = wide-is a s (u.1) in or-is _ _
+    (λ k. subst (λ z. va q * z ≤ va x * (VIRTUAL + va s)) (v.0) (subst (λ z. va q * va (more_assets a) ≤ va x * z) (v.1) (floored-is q x (more_shares s) (more_assets a) k)))
+    (λ k. subst (λ z. va q * z ≤ va x * (VIRTUAL + va s)) (v.0) (subst (λ z. va q * va (more_assets a) ≤ va x * z) (v.1) (ceiled-is x q (more_assets a) (more_shares s) k))) (u.0)
+
+  pub going-is : (x q a s : Exp) → leaves f p a x s q ≡ true → va x * (VIRTUAL + va s) ≤ va q * (1 + va a)
+  going-is x q a s h = let u : _ = both_true _ _ h in let v : _ = wide-is a s (u.1) in or-is _ _
+    (λ k. subst (λ z. va x * z ≤ va q * (1 + va a)) (v.1) (subst (λ z. va x * va (more_shares s) ≤ va q * z) (v.0) (floored-is x q (more_assets a) (more_shares s) k)))
+    (λ k. subst (λ z. va x * z ≤ va q * (1 + va a)) (v.1) (subst (λ z. va x * va (more_shares s) ≤ va q * z) (v.0) (ceiled-is q x (more_shares s) (more_assets a) k))) (u.0)
+
+  part_of : (g x r : ℕ) → g * WAD ≤ x * r → r ≤ MOST → g ≤ x
+  part_of g x r h l = let k : x * r ≤ x * WAD = mul-le-mul (le_refl x) (omega l) in le_of_mul-le-mul_right {m = g} {n = x} {k = WAD} (omega (h, k)) omega
+
+  joins-is : (R : Exp) → va R ≤ MOST → (a x s q : Exp) → va (duo 1 a x) ≡ va a + va x → joins f p R a x s q ≡ true → Kept (va a) (va s) (va a + va x) (va s + va q)
+  joins-is R l a x s q e = or-is _ _ (λ k. joining (va a) (va s) VIRTUAL (va x) (va q) (coming-is x q a s k)) paid
+    where
+      paid : fee_of f p R x q (duo 1 a x) s ≡ true → Kept (va a) (va s) (va a + va x) (va s + va q)
+      paid h =
+        let g : Exp = left (left q) in let A : Exp = duo 1 a x in
+        let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let c : _ = both_true _ _ (v.1) in
+        let b : _ = wide-is (duo 3 A g) s (c.1) in let t : _ = takes-is G fair f kn A g (c.0) in
+        let r : va g * va (num WAD) ≤ va x * va R = floored-is g x R (num WAD) (u.0) in
+        let k : va g ≤ va x = part_of (va g) (va x) (va R) (subst (λ z. va g * z ≤ va x * va R) (constant WAD omega) r) l in
+        let n : va (more_assets (duo 3 A g)) ≡ 1 + (va a + va x - va g) = b.0 ∙ ap (λ z. 1 + z) (t.1 ∙ ap (λ z. z - va g) e) in
+        feeing (va a) (va s) VIRTUAL (va x) (va g) (va q) k
+          (subst (λ z. va q * z ≤ va g * (VIRTUAL + va s)) n (subst (λ z. va q * va (more_assets (duo 3 A g)) ≤ va g * z) (b.1) (floored-is q g (more_shares s) (more_assets (duo 3 A g)) (v.0))))
+
+  pub priced-is : (A0 S0 R : Exp) → va R ≤ MOST → (n : ℕ) → (A S : Exp) → priced f p A0 S0 R n A S ≡ true → Kept (va A0) (va S0) (va A) (va S)
+  priced-is A0 S0 R l n A S h = go n A S h
+    where
+      same_ones : (A S : Exp) → (is A A0 && is S S0) ≡ true → Kept (va A0) (va S0) (va A) (va S)
+      same_ones A S h = let u : _ = both_true _ _ h in let e : va A ≡ va A0 = ap va (is-is A A0 (u.0)) in let d : va S ≡ va S0 = ap va (is-is S S0 (u.1)) in
+        subst (λ z. Kept (va A0) (va S0) z (va S)) (sym e) (subst (λ z. Kept (va A0) (va S0) (va A0) z) (sym d) (le_refl _))
+      step : (a s A S : ℕ) → Kept (va A0) (va S0) a s → Kept a s A S → Kept (va A0) (va S0) A S
+      step a s A S h k = chained (1 + va A0) (VIRTUAL + va S0) (1 + a) (VIRTUAL + s) (1 + A) (VIRTUAL + S) omega h k
+      go : (n : ℕ) → (A S : Exp) → priced f p A0 S0 R n A S ≡ true → Kept (va A0) (va S0) (va A) (va S)
+      go zero A S h = same_ones A S h
+      go (suc n) A S h = or-is _ _ (same_ones A S) (or-is _ _
+        (λ k. let u : _ = both_true _ _ k in let e : _ = sum-is A (u.0) in
+          subst (λ z. Kept (va A0) (va S0) z (va S)) (sym e) (step (va (left A)) (va S) _ _ (go n (left A) S (u.1)) (growing (va (left A)) (va S) VIRTUAL (va (right A)))))
+        (or-is _ _
+          (λ k. let u : _ = both_true _ _ k in let v : _ = both_true _ _ (u.0) in let e : _ = sum-is A (v.0) in let d : _ = sum-is S (v.1) in
+            let c : va (duo 1 (left A) (right A)) ≡ va (left A) + va (right A) = adds-is G fair f kn (left A) (right A) ((both_true _ _ (v.0)).1) in
+            subst (λ z. Kept (va A0) (va S0) z (va S)) (sym e) (or-is _ _
+              (λ j. let y : _ = both_true _ _ j in subst (λ z. Kept (va A0) (va S0) (va (left A) + va (right A)) z) (sym d)
+                (step (va (left A)) (va (left S)) _ _ (go n (left A) (left S) (y.1)) (joins-is R l (left A) (right A) (left S) (right S) c (y.0))))
+              (λ j. let y : _ = both_true _ _ j in subst (λ z. Kept (va A0) (va S0) (va (left A) + va (right A)) z) (sym (d ∙ turn (va (left S)) (va (right S))))
+                (step (va (left A)) (va (right S)) _ _ (go n (left A) (right S) (y.1)) (joins-is R l (left A) (right A) (right S) (left S) c (y.0)))) (u.1)))
+          (λ k. let u : _ = both_true _ _ k in let v : _ = both_true _ _ (u.0) in let y : _ = both_true _ _ (u.1) in let e : _ = rest-is A (v.0) in let d : _ = rest-is S (v.1) in
+            subst (λ z. Kept (va A0) (va S0) z (va S)) (sym (e.1)) (subst (λ z. Kept (va A0) (va S0) (va (left A) - va (right A)) z) (sym (d.1))
+              (step (va (left A)) (va (left S)) _ _ (go n (left A) (left S) (y.1)) (leaving (va (left A)) (va (left S)) VIRTUAL (va (right A)) (va (right S)) (e.0) (d.0) (going-is (right A) (right S) (left A) (left S) (y.0)))))))) h
+        where
+          turn : (a b : ℕ) → a + b ≡ b + a
+          turn a b = omega
+
+  pub nought-is : (e : Exp) → nought f e ≡ true → va e ≡ 0
+  nought-is e = or-is (is e (num 0)) (denied f e) (λ q. ap va (is-is e (num 0) q)) (λ q. denied-is G fair f kn e q)

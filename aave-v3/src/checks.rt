@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MIT
+//! What more than one kind of call has to check. After `ValidationLogic`; the rest of it is where it is used.
+
+use crate::account::{Measure, account};
+use crate::contract::State;
+use crate::i_deposit_token;
+use crate::i_provider;
+use crate::i_roles;
+use crate::math::WAD;
+use crate::refusal::*;
+use crate::reserve::Terms;
+use crate::user::{has_collateral, isolated};
+use evm::{Address, Env, Outcome, U256};
+
+/// `keccak256('ISOLATED_COLLATERAL_SUPPLIER')`
+const SUPPLIER: U256 = U256::new(0xd1d2cf869016112a9af1107bcf43c375, 0x9daf22cf734aad47d0c9c726e33bc782);
+
+pub fn check_open(terms: Terms) -> Outcome<()> {
+    require(terms.is_active(), RESERVE_INACTIVE)?;
+    require(!terms.is_paused(), RESERVE_PAUSED)
+}
+
+pub fn check_not_frozen(terms: Terms) -> Outcome<()> {
+    check_open(terms)?;
+    require(!terms.is_frozen(), RESERVE_FROZEN)
+}
+
+/// Whether the user's collateral is worth enough. Gives whether nothing may be borrowed against some of it.
+pub fn check_health(env: &mut Env, state: &State, user: Address, by: &Measure) -> Outcome<bool> {
+    let found = account(env, state, state.uses_of(user), user, by)?;
+    require(found.health >= WAD, HEALTH_FACTOR_LOWER_THAN_LIQUIDATION_THRESHOLD)?;
+    Ok(found.has_zero_ltv)
+}
+
+/// The same when some of this asset leaves. What nothing may be borrowed against has to leave first.
+pub fn check_leaving(env: &mut Env, state: &State, asset: Address, user: Address, by: &Measure) -> Outcome<()> {
+    let has_zero_ltv = check_health(env, state, user, by)?;
+    require(!has_zero_ltv || state.reserve(asset).terms().ltv() == U256::ZERO, LTV_VALIDATION_FAILED)
+}
+
+/// Whether a user with these other uses can have this as collateral.
+pub fn can_be_collateral(state: &State, uses: U256, terms: Terms) -> bool {
+    if terms.ltv() == U256::ZERO {
+        return false;
+    }
+    if !has_collateral(uses) {
+        return true;
+    }
+    match isolated(state, uses) {
+        Some(_) => false,
+        None => terms.debt_ceiling() == U256::ZERO,
+    }
+}
+
+/// The same for what becomes collateral without being asked for. If that would start isolation mode, only some may.
+pub fn becomes_collateral(
+    env: &mut Env,
+    state: &State,
+    user: Address,
+    terms: Terms,
+    a_token: Address,
+) -> Outcome<bool> {
+    if terms.debt_ceiling() != U256::ZERO {
+        let pool = i_deposit_token::pool(env, state, a_token)?;
+        let provider = i_deposit_token::addresses_provider(env, state, pool)?;
+        let roles = i_provider::get_acl_manager(env, state, provider)?;
+        let caller = env.caller();
+        if !i_roles::has_role(env, state, roles, SUPPLIER, caller)? {
+            return Ok(false);
+        }
+    }
+    Ok(can_be_collateral(state, state.uses_of(user), terms))
+}

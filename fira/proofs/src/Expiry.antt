@@ -1,0 +1,663 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What `liquidateExpiredUSL` does: who may call it and when, how much is repaid and seized, what becomes of the
+-- market's totals and of the borrower's position, and which tokens it asks for and sends.
+from Prim.Native.Nat use ℕ, suc, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went, call, test, staged, worked
+from lifter.Facts use chain_of, request_of, written
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, left, less-not, more-not, none-not, right, some-is
+from lifter.Rule use seen, seen-is
+from lifter.Sums use adds, adds-is, affirmed, affirmed-is, balanced, balanced-is, is, is-is, or, or-is, takes, takes-is, times, times-is
+from lifter.Terms use Ordinary, Words, Data, Exp, Fair, Scene, atom, chain_at, duo, empty, eval, fill, held, input, eval-small, num, part, reply, slice, total, width
+from lifter.Walk use SChain, SRequest
+from lifter.World use Call, Chain, Outside, Request, W, binary, bit, fetch, unary
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Books use Covered, Gauge, Means, Move, Trail, ahead, amount, foreign, ins, is_data, is_data-is, notice, outs, paid, tame, Tokens, tokens_of
+from package.proofs.Calls use CONSTANTS, MARKET, facts_of, liquidateExpiredUSL, loan, user_at
+from package.proofs.Checks use high, low, nought, nought-is, priced
+from package.proofs.Prices use ceiling, paying
+from package.proofs.Debts use Fair_debts, Charged, LAST, grown-charged, leads-is, since-is, Clock, GROWN, LENT0, SHARES0, SUPPLIED0, asks_rate, clock-is, grown, grown-is, is_clock, lent-was, no_loss-is, shares-were, supplied-was
+from package.proofs.Duties use Named, by_named, named-is, OWED, PRICE_SCALE, Reported, exact, owed-is, owing, price_at, reported-is
+from package.proofs.Market use Even_debts, Even_shares, MOST, VIRTUAL, borrow_shares, borrowed, fee, low_half, supplied, supply_shares
+from package.proofs.Runs use Keeps, Right, Runs, runs, scene_of
+from package.proofs.Silent use blank
+from package.proofs.Stretch use Holders, Pairs, after, all_slots, debts-is, debts_ok, fee-is, fee_ok, shares-is, shares_ok, high-is, low-is, with_last, with_last-is
+
+abbrev WAD : ℕ
+WAD = 1000000000000000000
+abbrev WAD_LESS : ℕ
+WAD_LESS = 999999999999999999
+abbrev SCALE_LESS : ℕ
+SCALE_LESS = 999999999999999999999999999999999999
+
+-- x * y / d, rounded up.
+abbrev pub upped : ℕ → ℕ → ℕ → ℕ
+upped x y d = (x * y + (d - 1)) / d
+
+-- The collateral that is worth a debt and what the liquidator earns for it, at this price.
+abbrev pub needed : ℕ → ℕ → ℕ → ℕ
+needed owed price incentive = upped (upped owed (WAD + incentive) WAD) PRICE_SCALE price
+-- What the liquidator pays for this collateral.
+abbrev pub worth : ℕ → ℕ → ℕ → ℕ
+worth c price incentive = upped (upped c price PRICE_SCALE) WAD (WAD + incentive)
+
+-- With `c` as collateral: if that is enough, only what is needed is seized and all of the debt is repaid. If not, all of
+-- it is seized, and what it is worth is repaid, which is no more than the debt.
+abbrev pub Amounts : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Amounts owed c price incentive seized repaid =
+  ((needed owed price incentive ≤ c) × ((seized ≡ needed owed price incentive) × (repaid ≡ owed))) ⊎
+  ((c < needed owed price incentive) × ((seized ≡ c) × ((repaid ≡ worth c price incentive) × (repaid ≤ owed))))
+
+-- What the borrower with the slot d owes, with the interest x on what was lent.
+abbrev pub owed_by : ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ
+owed_by m d x s = owing (low_half s d) (borrowed m s + x) (borrow_shares m s)
+
+-- The interest: by the rate that the market's model gave for the time since the last one. It's zero only if the market has
+-- no such model, or if no time has passed.
+abbrev pub Accrued : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → ℕ → Type 0
+Accrued O irm last owed x = ((x ≡ 0) × ((irm ≡ 0) ⊎ Clock O last)) ⊎ Charged O irm last owed x
+
+-- The one stretch of writes, from the storage s to t: the market m, the slot d with the borrower's debt and collateral,
+-- and k with the market's constants.
+pub record Settled {Rest : Type 0} (O : Outside Rest) (oracle irm last m d k : ℕ) (s t : ℕ → ℕ) (seized repaid : ℕ) : Type 0 where
+  pub interest : ℕ
+  pub earned : Accrued O irm last (borrowed m s) interest
+  pub price : ℕ
+  pub reported : Reported O oracle price
+  pub some_debt : low_half s d ≡ 0 → ⊥
+  pub amounts : Amounts (owed_by m d interest s) (s d / 2 ^ 128) price (s k / 2 ^ 128) seized repaid
+  -- The debt is gone, and the collateral less what was seized is still the borrower's.
+  pub no_debt : low_half t d ≡ 0
+  pub collateral : t d / 2 ^ 128 + seized ≡ s d / 2 ^ 128
+  -- What is lent falls by the whole debt, and its shares by just those that the borrower had.
+  pub lent : borrowed m t ≡ borrowed m s + interest - owed_by m d interest s
+  pub debt_shares : borrow_shares m t + low_half s d ≡ borrow_shares m s
+  -- What is supplied falls by just the debt that isn't repaid.
+  pub supply : supplied m t + owed_by m d interest s ≡ supplied m s + interest + repaid
+  -- But for that, no share of the supply loses anything.
+  pub shares : fee m s ≤ MOST → (1 + supplied m s) * (VIRTUAL + supply_shares m t) ≤ (1 + (supplied m s + interest)) * (VIRTUAL + supply_shares m s)
+
+-- That it is so late: the collateral said when it ends, and at least the grace period has passed since.
+abbrev pub END_TIME : ℕ
+END_TIME = 0x439f5ac2
+abbrev pub Answered : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → Type 0
+Answered O target selector value = (r : Request) × ((d : Chain _) ×
+  (((r.kind ≡ 250) × ((r.target ≡ target % 2 ^ 160) × ((r.input ≡ selector) × (r.size ≡ 4)))) × (value ≡ fetch 32 (O.calls r d).bytes 0)))
+abbrev pub Expired : {Rest : Type 0} → Outside Rest → ℕ → ℕ → Type 0
+Expired O collateral grace = (end : ℕ) × ((now : ℕ) × (Answered O collateral END_TIME end × (Clock O now × (end + grace ≤ now))))
+
+-- What is asked of others.
+pub data Act : Type 0 where
+  -- To send so much of the collateral to the caller, and to take so much of the loan's token from it.
+  sends takes_in : ℕ → Act
+  -- To tell the caller that it may act now.
+  tells : Act
+
+pub record Parties : Type 0 where
+  pub loan : ℕ
+  pub collateral : ℕ
+  pub caller : ℕ
+  pub self : ℕ
+
+abbrev TRANSFER : ℕ
+TRANSFER = 0xa9059cbb
+abbrev TRANSFER_FROM : ℕ
+TRANSFER_FROM = 0x23b872dd
+abbrev ON_LIQUIDATE : ℕ
+ON_LIQUIDATE = 0x7ee0081a
+abbrev pub Asks : Parties → Act → Request → Type 0
+Asks k (sends a) r = ((r.kind ≡ 241) × (r.value ≡ 0)) × ((r.target ≡ k.collateral % 2 ^ 160) × ((r.input ≡ (TRANSFER * W + k.caller) * W + a) × (r.size ≡ 68)))
+Asks k (takes_in a) r = ((r.kind ≡ 241) × (r.value ≡ 0)) × ((r.target ≡ k.loan % 2 ^ 160) × ((r.input ≡ ((TRANSFER_FROM * W + k.caller) * W + k.self) * W + a) × (r.size ≡ 100)))
+Asks k tells r = ((r.kind ≡ 241) × (r.value ≡ 0)) × ((r.target ≡ k.caller % 2 ^ 160) × (r.input / 256 ^ (r.size - 4) ≡ ON_LIQUIDATE))
+
+abbrev pub Same : (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Same s t = (x : ℕ) → t x ≡ s x
+
+-- From a state with P to e by just these calls, the last one first, and without a write of its own in between.
+abbrev pub By : {Rest : Type 0} → Outside Rest → Parties → List Act → (Chain Rest → Type 0) → Chain Rest → Type 0
+By O k [] P e = P e
+By O k (a ∷ more) P e = (d : Chain _) × ((r : Request) × (Asks k a r × (Same (O.calls r d).chain.storage e.storage × By O k more P d)))
+
+-- From c to e by at most one call: to the rate model, for the rate.
+abbrev pub Rate_only : {Rest : Type 0} → Outside Rest → ℕ → Chain Rest → Chain Rest → Type 0
+Rate_only O irm c e = Same c.storage e.storage ⊎ ((d : Chain _) × ((r : Request) × (((r.target ≡ irm % 2 ^ 160) × (r.input / 256 ^ (r.size - 4) ≡ 0xdc18bb6e)) ×
+  (Same c.storage d.storage × Same (O.calls r d).chain.storage e.storage))))
+
+abbrev COLLATERAL : Exp
+COLLATERAL = input (num 36)
+abbrev DEBT : Exp
+DEBT = after 1 (user_at 228)
+
+-- x * y / k, rounded up, for a number and for a word.
+abbrev UP : ℕ → ℕ → Exp → Exp → Exp
+UP less k x y = duo 4 (duo 1 (num less) (duo 2 x y)) (num k)
+abbrev UP_BY : Exp → Exp → Exp → Exp
+UP_BY d x y = duo 4 (duo 1 (duo 2 x y) (duo 3 d (num 1))) d
+
+abbrev asks_end : SRequest → Bool
+asks_end q = eqb q.kind 250 && (is q.target COLLATERAL && is_data q.input (part 4 (num END_TIME) empty))
+abbrev end_at : List Step → Option ℕ
+end_at [] = none
+end_at (worked i j xs ∷ p) = end_at p
+end_at (staged i k xs t l g zs ∷ p) = end_at p
+end_at (test e b ∷ p) = end_at p
+end_at (call i q t ∷ p) = cond (asks_end q) (some i) (end_at p)
+
+-- What was found to be no less than x.
+abbrev beyond : Exp → Facts → Exp
+beyond x [] = num 0
+beyond x (c ∷ cs) = cond (is c.0 (duo 16 (left c.0) x) && eqb c.1 0) (left c.0) (beyond x cs)
+
+-- The time, if a fact says that none has passed since x.
+abbrev still : Exp → Facts → Exp
+still x [] = num 0
+still x (c ∷ cs) = cond (is_clock (left c.0) && (is c.0 (duo 3 (left c.0) x) && eqb c.1 0)) (left c.0) (still x cs)
+abbrev idle : Facts → Bool
+idle f = or (denied f (input (num 100))) (is_clock (still (LAST f) f) && denied f (duo 3 (still (LAST f) f) (LAST f)))
+
+mod _ (f : Facts) (p : List Step) where
+  abbrev after_grace : Exp → Bool
+  after_grace e = let g : Exp = low f (held 0 CONSTANTS) in let x : Exp = duo 1 e g in let now : Exp = beyond x f in
+    (is_clock now && adds f e g) && denied f (duo 16 now x)
+  abbrev pub expired : Bool
+  expired = elim (end_at p) [ none ↦ false | some i ↦ after_grace (reply i 0) ]
+
+  abbrev up_ok : ℕ → Exp → Exp → Bool
+  up_ok less x y = times f p x y && adds f (num less) (duo 2 x y)
+  abbrev up_by_ok : Exp → Exp → Exp → Bool
+  up_by_ok d x y = times f p x y && (takes f d (num 1) && adds f (duo 2 x y) (duo 3 d (num 1)))
+
+  mod _ (n : ℕ) (ws : Pairs) (price : Exp) where
+    abbrev HAD : Exp
+    HAD = low f (held n DEBT)
+    abbrev PLEDGED : Exp
+    PLEDGED = high f (held n DEBT)
+    abbrev EXTRA : Exp
+    EXTRA = high f (held n CONSTANTS)
+    abbrev FACTOR : Exp
+    FACTOR = duo 1 (num WAD) EXTRA
+    abbrev OWES : Exp → Exp
+    OWES A = OWED HAD A (SHARES0 f p n ws)
+    abbrev WITH_EXTRA : Exp → Exp
+    WITH_EXTRA A = UP WAD_LESS WAD (OWES A) FACTOR
+    abbrev NEED : Exp → Exp
+    NEED A = UP_BY price (WITH_EXTRA A) (num PRICE_SCALE)
+    abbrev QUOTED : Exp
+    QUOTED = UP SCALE_LESS PRICE_SCALE PLEDGED price
+    abbrev PAYS : Exp
+    PAYS = UP_BY FACTOR QUOTED (num WAD)
+
+    abbrev need_ok : Exp → Bool
+    need_ok A = (exact f p HAD A (SHARES0 f p n ws) PLEDGED && adds f (num WAD) EXTRA) && (up_ok WAD_LESS (OWES A) FACTOR && up_by_ok price (WITH_EXTRA A) (num PRICE_SCALE))
+    abbrev enough : Exp → Exp → Exp → Bool
+    enough A seized repaid = denied f (duo 16 PLEDGED (NEED A)) && (is seized (NEED A) && is repaid (OWES A))
+    abbrev too_little : Exp → Exp → Exp → Bool
+    too_little A seized repaid = (affirmed f (duo 16 PLEDGED (NEED A)) && (is seized PLEDGED && is repaid PAYS)) &&
+      (takes f (OWES A) PAYS && (up_ok SCALE_LESS PLEDGED price && up_by_ok FACTOR QUOTED (num WAD)))
+    abbrev amounts_ok : Exp → Exp → Exp → Bool
+    amounts_ok A seized repaid = need_ok A && or (enough A seized repaid) (too_little A seized repaid)
+
+    -- What is taken off the total: what is repaid, and what isn't.
+    abbrev TAKEN : Exp → Exp → Exp
+    TAKEN A repaid = duo 1 repaid (duo 3 (OWES A) repaid)
+    abbrev lent_so : Exp → Exp → Exp → Bool
+    lent_so A repaid b = balanced f (TAKEN A repaid ∷ []) (OWES A ∷ []) && or (nought f (low f b) && denied f (duo 17 A (TAKEN A repaid))) (is (low f b) (duo 3 A (TAKEN A repaid)) && takes f A (TAKEN A repaid))
+    abbrev position_so : Exp → Exp → Bool
+    position_so seized d = nought f (low f d) && balanced f (high f d ∷ seized ∷ []) (PLEDGED ∷ [])
+    abbrev supply_so : Exp → Exp → Exp → Exp → Bool
+    supply_so A B repaid v = (takes f (OWES A) repaid && or (balanced f (low f v ∷ OWES A ∷ []) (B ∷ repaid ∷ [])) (denied f (duo 3 (OWES A) repaid) && balanced f (low f v ∷ []) (B ∷ []))) &&
+      priced f p (low f (held n MARKET)) (high f (held n MARKET)) (high f (held n (after 2 MARKET))) 6 B (high f v)
+
+    -- With A lent and B supplied once the interest is added.
+    abbrev settled_from : Exp → Exp → Exp → Exp → Bool
+    settled_from A B seized repaid = (seen HAD true p && amounts_ok A seized repaid) &&
+      (with_last f n DEBT ws (position_so seized) && (with_last f n (after 1 MARKET) ws (λ b. lent_so A repaid b && balanced f (high f b ∷ HAD ∷ []) (SHARES0 f p n ws ∷ [])) && with_last f n MARKET ws (supply_so A B repaid)))
+    abbrev MORE : Exp
+    MORE = duo 1 (SUPPLIED0 f p n ws) (right (GROWN f p n ws))
+    abbrev pub settled : Exp → Exp → Bool
+    settled seized repaid = or (idle f && settled_from (LENT0 f p n ws) (SUPPLIED0 f p n ws) seized repaid)
+      ((grown f p n ws && adds f (SUPPLIED0 f p n ws) (right (GROWN f p n ws))) && settled_from (GROWN f p n ws) MORE seized repaid)
+
+-- The same acts, in the tree's words.
+pub data SAct : Type 0 where
+  s_sends s_takes : Exp → SAct
+  s_tells : SAct
+
+abbrev tells_so : Data → Bool
+tells_so (part n e d) = (eqb n 4 && is e (num ON_LIQUIDATE)) && tame d
+tells_so _ = false
+abbrev plain : SRequest → Bool
+plain q = eqb q.kind 241 && is q.value (num 0)
+abbrev act_ok : SAct → SRequest → Bool
+act_ok (s_sends a) q = plain q && (is q.target COLLATERAL && is_data q.input (part 4 (num TRANSFER) (part 32 (atom 0) (part 32 a empty))))
+act_ok (s_takes a) q = plain q && (is q.target (input (num 4)) && is_data q.input (part 4 (num TRANSFER_FROM) (part 32 (atom 0) (part 32 (atom 2) (part 32 a empty)))))
+act_ok s_tells q = plain q && (is q.target (atom 0) && tells_so q.input)
+
+-- Whether these acts, the last one first, are all since a state that passes `own`, and nothing was written in between.
+abbrev asks_only : List SAct → (List Step → SChain → Bool) → List Step → SChain → Bool
+asks_only [] own p s = own p s
+asks_only (a ∷ more) own [] s = false
+asks_only (a ∷ more) own (worked i n xs ∷ p) s = asks_only (a ∷ more) own p s
+asks_only (a ∷ more) own (staged i k xs t l g zs ∷ p) s = false
+asks_only (a ∷ more) own (test e b ∷ p) s = asks_only (a ∷ more) own p s
+asks_only (a ∷ more) own (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (blank s.stored && (act_ok a q && asks_only more own p t)) (eqb q.kind 250 && asks_only (a ∷ more) own p s)
+
+-- Whether only the rate was asked for before the state with this number, and nothing written.
+abbrev only_rate : List Step → ℕ → Bool
+only_rate [] n = eqb n 0
+only_rate (worked i k xs ∷ p) n = only_rate p n
+only_rate (staged i k xs t l g zs ∷ p) n = false
+only_rate (test e b ∷ p) n = only_rate p n
+only_rate (call i q t ∷ p) n = cond (eqb n (suc i)) (asks_rate q && (blank t.stored && eqb t.epoch 0)) (eqb q.kind 250 && only_rate p n)
+
+-- The last word of what is sent with the last call that isn't a question.
+abbrev word_of : Data → Exp
+word_of (part a x (part b y (part c z (part d e empty)))) = e
+word_of _ = num 0
+abbrev sent_word : Data → Exp
+sent_word (part a x (part b y (part c z empty))) = z
+sent_word _ = num 0
+abbrev pays_last : List Step → Exp
+pays_last [] = num 0
+pays_last (worked i k xs ∷ p) = pays_last p
+pays_last (staged i k xs t l g zs ∷ p) = num 0
+pays_last (test e b ∷ p) = pays_last p
+pays_last (call i q t ∷ p) = cond (eqb q.kind 250) (pays_last p) (word_of q.input)
+abbrev taken : List Step → Exp
+taken [] = num 0
+taken (worked i k xs ∷ p) = taken p
+taken (staged i k xs t l g zs ∷ p) = num 0
+taken (test e b ∷ p) = taken p
+taken (call i q t ∷ p) = cond (is q.target COLLATERAL && eqb q.kind 241) (sent_word q.input) (taken p)
+
+abbrev settling : Facts → List Step → Exp → Exp → List Step → SChain → Bool
+settling f p seized repaid p' t = only_rate p' t.epoch && elim (price_at p 0) [ none ↦ false | some i ↦ settled f p t.epoch t.stored (reply i 0) seized repaid ]
+abbrev pub forced : Facts → List Step → SChain → Bool
+forced f p s = let z : Exp = taken p in let r : Exp = pays_last p in
+  or (asks_only (s_takes r ∷ s_sends z ∷ []) (settling f p z r) p s) (asks_only (s_takes r ∷ s_tells ∷ s_sends z ∷ []) (settling f p z r) p s)
+
+-- That the check finds only what is so.
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (p : List Step) (w : Went G p) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  literal : (n : ℕ) → n < W → va (num n) ≡ n
+  literal n l = mod-eq_of_lt {n = n} {m = W} l
+  quotient : (x d : Exp) → va (duo 4 x d) ≡ va x / va d
+  unfolding binary
+  quotient x d = refl
+
+  up-is : (less k : ℕ) → less < W → k < W → less ≡ k - 1 → (x y : Exp) → up_ok f p less x y ≡ true → va (UP less k x y) ≡ upped (va x) (va y) k
+  up-is less k l l' e x y h = let u : _ = both_true _ _ h in
+    let s : va (duo 1 (num less) (duo 2 x y)) ≡ less + va x * va y = adds-is G fair f kn (num less) (duo 2 x y) (u.1) ∙ (λ i. literal less l i + times-is G fair f kn p w x y (u.0) i) in
+    quotient (duo 1 (num less) (duo 2 x y)) (num k) ∙ (λ i. s i / literal k l' i) ∙ ap (λ z. z / k) {x = less + va x * va y} {y = va x * va y + (k - 1)} (omega e)
+
+  up_by-is : (d x y : Exp) → up_by_ok f p d x y ≡ true → va (UP_BY d x y) ≡ upped (va x) (va y) (va d)
+  up_by-is d x y h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+    let m : va (duo 3 d (num 1)) ≡ va d - 1 = (takes-is G fair f kn d (num 1) (v.0)).1 ∙ ap (λ z. va d - z) (literal 1 omega) in
+    let s : va (duo 1 (duo 2 x y) (duo 3 d (num 1))) ≡ va x * va y + (va d - 1) = adds-is G fair f kn (duo 2 x y) (duo 3 d (num 1)) (v.1) ∙ (λ i. times-is G fair f kn p w x y (u.0) i + m i) in
+    quotient (duo 1 (duo 2 x y) (duo 3 d (num 1))) d ∙ ap (λ z. z / va d) s
+
+  smaller : (x y : ℕ) → binary 16 x y ≡ 1 → x < y
+  unfolding binary
+  smaller x y h = by_case (x < y) (ltb x y) (λ q. (ltb-eq-true_iff x y).0 q) (λ q. absurd (zero-not (sym (ap bit q) ∙ h)))
+    where
+      zero-not : bit false ≡ 1 → ⊥
+      zero-not h = grind_qf h
+
+  idle-is : idle f ≡ true → (va (input (num 100)) ≡ 0) ⊎ Clock G.outside (va (LAST f))
+  unfolding binary
+  idle-is = or-is _ _ (λ q. inl (denied-is G fair f kn (input (num 100)) q))
+    (λ q. let u : _ = both_true _ _ q in let now : Exp = still (LAST f) f in
+      let e : va now ≡ va (LAST f) = omega (denied-is G fair f kn (duo 3 now (LAST f)) (u.1), eval-small G fair now, eval-small G fair (LAST f)) in
+      inr (subst (λ z. Clock G.outside z) e (clock-is G fair f kn p w now (u.0))))
+
+  -- It is late enough.
+  answered-is : (q : List Step) → Went G q → (i : ℕ) → end_at q ≡ some i → Answered G.outside (va COLLATERAL) END_TIME (va (reply i 0))
+  answered-is [] v i h = absurd (none-not i h)
+  answered-is (worked j k xs ∷ q) v i h = answered-is q (v.1) i h
+  answered-is (staged j k xs t l g zs ∷ q) v i h = answered-is q (v.1) i h
+  answered-is (test e b ∷ q) v i h = answered-is q (v.1) i h
+  answered-is (call j r t ∷ q) v i h = by_case _ (asks_end r)
+    (λ y. let e : j ≡ i = some-is j i (subst (λ z. cond z (some j) (end_at q) ≡ some i) y h) in let u : _ = both_true _ _ y in let x : _ = both_true _ _ (u.1) in
+      (request_of G r, (chain_of G t, (((eqb-eq-true_iff r.kind 250).0 (u.0), (ap (λ z. va z % 2 ^ 160) (is-is r.target COLLATERAL (x.0)),
+        (ap (λ d. total G d 0) (is_data-is r.input (part 4 (num END_TIME) empty) (x.1)), ap (width G) (is_data-is r.input (part 4 (num END_TIME) empty) (x.1))))),
+        ap (λ k. fetch 32 (G.answers k).bytes 0) (sym e) ∙ ap (λ a. fetch 32 a.bytes 0) (v.0)))))
+    (λ y. answered-is q (v.1) i (subst (λ z. cond z (some j) (end_at q) ≡ some i) y h))
+
+  pub expired-is : expired f p ≡ true → Expired G.outside (va COLLATERAL) (low_half (chain_at G 0).storage (va CONSTANTS))
+  expired-is h = go (end_at p) refl h
+    where
+      go : (o : Option ℕ) → end_at p ≡ o → elim o [ none ↦ false | some i ↦ after_grace f p (reply i 0) ] ≡ true → Expired G.outside (va COLLATERAL) (low_half (chain_at G 0).storage (va CONSTANTS))
+      go none e h = absurd (grind_qf h)
+      go (some i) e h = let g : Exp = low f (held 0 CONSTANTS) in let x : Exp = duo 1 (reply i 0) g in let now : Exp = beyond x f in
+        let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+        let l : va x ≤ va now = less-not _ _ (denied-is G fair f kn (duo 16 now x) (u.1)) in
+        (va (reply i 0), (va now, (answered-is p w i e, (clock-is G fair f kn p w now (v.0),
+          omega (l, adds-is G fair f kn (reply i 0) g (v.1), low-is G fair f kn (held 0 CONSTANTS))))))
+
+  mod _ (n : ℕ) (ws : Pairs) (price : Exp) where
+    abbrev s0 : ℕ → ℕ
+    s0 = (chain_at G n).storage
+    abbrev s1 : ℕ → ℕ
+    s1 = written G s0 ws
+    abbrev m : ℕ
+    m = va MARKET
+    abbrev d : ℕ
+    d = va DEBT
+    abbrev k : ℕ
+    k = va CONSTANTS
+
+    had-is : va (HAD f p n ws price) ≡ low_half s0 d
+    had-is = low-is G fair f kn (held n DEBT)
+    pledged-is : va (PLEDGED f p n ws price) ≡ s0 d / 2 ^ 128
+    pledged-is = high-is G fair f kn (held n DEBT)
+    extra-is : va (EXTRA f p n ws price) ≡ s0 k / 2 ^ 128
+    extra-is = high-is G fair f kn (held n CONSTANTS)
+
+    mod _ (A : Exp) (x : ℕ) (grew : va A ≡ borrowed m s0 + x) where
+      abbrev owed : ℕ
+      owed = owed_by m d x s0
+
+      owes-is : need_ok f p n ws price A ≡ true → va (OWES f p n ws price A) ≡ owed
+      owes-is h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+        owed-is G fair f kn p w (HAD f p n ws price) A (SHARES0 f p n ws) (PLEDGED f p n ws price) (v.0) ∙ (λ i. owing (had-is i) (grew i) (shares-were G fair f kn p w n ws i))
+
+      factor-is : need_ok f p n ws price A ≡ true → va (FACTOR f p n ws price) ≡ WAD + s0 k / 2 ^ 128
+      factor-is h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+        adds-is G fair f kn (num WAD) (EXTRA f p n ws price) (v.1) ∙ (λ i. literal WAD omega i + extra-is i)
+
+      need-is : need_ok f p n ws price A ≡ true → va (NEED f p n ws price A) ≡ needed owed (va price) (s0 k / 2 ^ 128)
+      need-is h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+        up_by-is price (WITH_EXTRA f p n ws price A) (num PRICE_SCALE) (v.1) ∙
+          (λ i. upped ((up-is WAD_LESS WAD omega omega omega (OWES f p n ws price A) (FACTOR f p n ws price) (v.0) ∙ (λ j. upped (owes-is h j) (factor-is h j) WAD)) i) (literal PRICE_SCALE omega i) (va price))
+
+      pays-is : need_ok f p n ws price A ≡ true → (up_ok f p SCALE_LESS (PLEDGED f p n ws price) price && up_by_ok f p (FACTOR f p n ws price) (QUOTED f p n ws price) (num WAD)) ≡ true →
+        va (PAYS f p n ws price) ≡ worth (s0 d / 2 ^ 128) (va price) (s0 k / 2 ^ 128)
+      pays-is h r = let v : _ = both_true _ _ r in
+        up_by-is (FACTOR f p n ws price) (QUOTED f p n ws price) (num WAD) (v.1) ∙
+          (λ i. upped ((up-is SCALE_LESS PRICE_SCALE omega omega omega (PLEDGED f p n ws price) price (v.0) ∙ (λ j. upped (pledged-is j) (va price) PRICE_SCALE)) i) (literal WAD omega i) (factor-is h i))
+
+      amounts-is : (z r : Exp) → amounts_ok f p n ws price A z r ≡ true → Amounts owed (s0 d / 2 ^ 128) (va price) (s0 k / 2 ^ 128) (va z) (va r)
+      unfolding binary
+      amounts-is z r h = let u : _ = both_true _ _ h in let y : need_ok f p n ws price A ≡ true = u.0 in
+        or-is _ _
+          (λ q. let v : _ = both_true _ _ q in let v' : _ = both_true _ _ (v.1) in
+            let l : va (NEED f p n ws price A) ≤ va (PLEDGED f p n ws price) = less-not _ _ (denied-is G fair f kn (duo 16 (PLEDGED f p n ws price) (NEED f p n ws price A)) (v.0)) in
+            inl (omega (l, need-is y, pledged-is), (ap va (is-is z (NEED f p n ws price A) (v'.0)) ∙ need-is y, ap va (is-is r (OWES f p n ws price A) (v'.1)) ∙ owes-is y)))
+          (λ q. let v : _ = both_true _ _ q in let a : _ = both_true _ _ (v.0) in let a' : _ = both_true _ _ (a.1) in let b : _ = both_true _ _ (v.1) in
+            let l : va (PLEDGED f p n ws price) < va (NEED f p n ws price A) = smaller _ _ (affirmed-is G fair f kn (duo 16 (PLEDGED f p n ws price) (NEED f p n ws price A)) (a.0)) in
+            let e : va r ≡ va (PAYS f p n ws price) = ap va (is-is r (PAYS f p n ws price) (a'.1)) in
+            inr (omega (l, need-is y, pledged-is), (ap va (is-is z (PLEDGED f p n ws price) (a'.0)) ∙ pledged-is, (e ∙ pays-is y (b.1),
+              omega ((takes-is G fair f kn (OWES f p n ws price A) (PAYS f p n ws price) (b.0)).0, e, owes-is y))))) (u.1)
+
+      -- No more than the debt is repaid, whichever it is.
+      no-more : {c pr inc z r : ℕ} → Amounts owed c pr inc z r → r ≤ owed
+      no-more (inl a) = omega (a.1.1)
+      no-more (inr a) = a.1.1.1
+
+      lent-is : (r b : Exp) → need_ok f p n ws price A ≡ true → s1 (va (after 1 MARKET)) ≡ va b → lent_so f p n ws price A r b ≡ true → borrowed m s1 ≡ borrowed m s0 + x - owed
+      unfolding binary
+      lent-is r b y e h = let u : _ = both_true _ _ h in let T : Exp = TAKEN f p n ws price A r in
+        let t : va T + 0 ≡ va (OWES f p n ws price A) + 0 = balanced-is G fair f kn (T ∷ []) (OWES f p n ws price A ∷ []) (u.0) in
+        let l : va (low f b) ≡ borrowed m s1 = low-is G fair f kn b ∙ ap (λ z. z % 2 ^ 128) (sym e) in
+        or-is _ _
+          (λ q. let v : _ = both_true _ _ q in let g : va A ≤ va T = more-not _ _ (denied-is G fair f kn (duo 17 A T) (v.1)) in
+            omega (l, nought-is G fair f kn p w (low f b) (v.0), g, t, owes-is y, grew))
+          (λ q. let v : _ = both_true _ _ q in let g : _ = takes-is G fair f kn A T (v.1) in
+            omega (l, ap va (is-is (low f b) (duo 3 A T) (v.0)), g.1, g.0, t, owes-is y, grew)) (u.1)
+
+      supply-is : (B r v : Exp) → need_ok f p n ws price A ≡ true → va B ≡ supplied m s0 + x → s1 m ≡ va v → supply_so f p n ws price A B r v ≡ true →
+        (supplied m s1 + owed ≡ supplied m s0 + x + va r) × (fee m s0 ≤ MOST → (1 + supplied m s0) * (VIRTUAL + supply_shares m s1) ≤ (1 + (supplied m s0 + x)) * (VIRTUAL + supply_shares m s0))
+      unfolding binary
+      supply-is B r v y eb e h = let u : _ = both_true _ _ h in let a : _ = both_true _ _ (u.0) in
+        let l : va (low f v) ≡ supplied m s1 = low-is G fair f kn v ∙ ap (λ z. z % 2 ^ 128) (sym e) in
+        let t : _ = takes-is G fair f kn (OWES f p n ws price A) r (a.0) in
+        (or-is _ _
+          (λ q. let z : va (low f v) + (va (OWES f p n ws price A) + 0) ≡ va B + (va r + 0) = balanced-is G fair f kn (low f v ∷ OWES f p n ws price A ∷ []) (B ∷ r ∷ []) q in omega (z, l, owes-is y, eb))
+          (λ q. let c : _ = both_true _ _ q in let z : va (low f v) + 0 ≡ va B + 0 = balanced-is G fair f kn (low f v ∷ []) (B ∷ []) (c.1) in
+            omega (z, l, owes-is y, eb, t.0, t.1, denied-is G fair f kn (duo 3 (OWES f p n ws price A) r) (c.0))) (a.1),
+          λ o. subst (λ z. (1 + supplied m s0) * (VIRTUAL + supply_shares m s1) ≤ (1 + z) * (VIRTUAL + supply_shares m s0)) eb (no_loss-is G fair f kn p w n ws o v e B (u.1)))
+
+    abbrev ORACLE : ℕ
+    ORACLE = va (input (num 68))
+    abbrev IRM : ℕ
+    IRM = va (input (num 100))
+    abbrev LAST0 : ℕ
+    LAST0 = va (low f (held 0 (after 2 MARKET)))
+
+    settled_from-is : (i : ℕ) → price ≡ reply i 0 → price_at p 0 ≡ some i → (A B : Exp) → (x : ℕ) → va A ≡ borrowed m s0 + x → va B ≡ supplied m s0 + x → Accrued G.outside IRM LAST0 (borrowed m s0) x →
+      (z r : Exp) → settled_from f p n ws price A B z r ≡ true → Settled G.outside ORACLE IRM LAST0 m d k s0 s1 (va z) (va r)
+    unfolding binary unary
+    settled_from-is i pe pi A B x ea eb earned z r h =
+      let u : _ = both_true _ _ h in let u0 : _ = both_true _ _ (u.0) in let u1 : _ = both_true _ _ (u.1) in let u2 : _ = both_true _ _ (u1.1) in
+      let y : need_ok f p n ws price A ≡ true = (both_true _ _ (u0.1)).0 in
+      with_last-is G fair f kn n ws DEBT _ (u1.0) (λ v e q. with_last-is G fair f kn n ws (after 1 MARKET) _ (u2.0) (λ b c q'. with_last-is G fair f kn n ws MARKET _ (u2.1) (λ g j q''.
+        let a : _ = both_true _ _ q in let a' : _ = both_true _ _ q' in let t : _ = supply-is A x ea B r g y eb j q'' in
+        let hi : va (high f v) + (va z + 0) ≡ va (PLEDGED f p n ws price) + 0 = balanced-is G fair f kn (high f v ∷ z ∷ []) (PLEDGED f p n ws price ∷ []) (a.1) in
+        let sh : va (high f b) + (va (HAD f p n ws price) + 0) ≡ va (SHARES0 f p n ws) + 0 = balanced-is G fair f kn (high f b ∷ HAD f p n ws price ∷ []) (SHARES0 f p n ws ∷ []) (a'.1) in
+        record { interest = x; earned = earned; price = va price; reported = subst (λ q. Reported G.outside ORACLE (va q)) (sym pe) (reported-is G fair f kn p w p w 0 i pi);
+          some_debt = λ q. seen-is G (HAD f p n ws price) true p (u0.0) w (had-is ∙ q);
+          amounts = amounts-is A x ea z r (u0.1);
+          no_debt = ap (λ q. q % 2 ^ 128) e ∙ sym (low-is G fair f kn v) ∙ nought-is G fair f kn p w (low f v) (a.0);
+          collateral = omega (hi, high-is G fair f kn v, ap (λ q. q / 2 ^ 128) e, pledged-is);
+          lent = lent-is A x ea r b y c (a'.0);
+          debt_shares = omega (sh, high-is G fair f kn b, ap (λ q. q / 2 ^ 128) c, had-is, shares-were G fair f kn p w n ws);
+          supply = t.0; shares = t.1 })))
+
+    pub settled-is : (i : ℕ) → price ≡ reply i 0 → price_at p 0 ≡ some i → (z r : Exp) → settled f p n ws price z r ≡ true → Settled G.outside ORACLE IRM LAST0 m d k s0 s1 (va z) (va r)
+    settled-is i pe pi z r = or-is _ _
+      (λ q. let u : _ = both_true _ _ q in settled_from-is i pe pi (LENT0 f p n ws) (SUPPLIED0 f p n ws) 0 (omega (lent-was G fair f kn p w n ws)) (omega (supplied-was G fair f kn p w n ws)) (inl ((λ j. 0), idle-is (u.0))) z r (u.1))
+      (λ q. let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.0) in let g : _ = grown-is G fair f kn p w n ws (v.0) in
+        settled_from-is i pe pi (GROWN f p n ws) (MORE f p n ws price) (va (right (GROWN f p n ws))) (g.0)
+          (adds-is G fair f kn (SUPPLIED0 f p n ws) (right (GROWN f p n ws)) (v.1) ∙ ap (λ t. t + va (right (GROWN f p n ws))) (supplied-was G fair f kn p w n ws)) (inr (grown-charged G fair f kn p w n ws (v.0))) z r (u.1))
+
+blank-is : {Rest : Type 0} → (G : Scene Rest) → (ws : Pairs) → blank ws ≡ true → (s : ℕ → ℕ) → (x : ℕ) → written G s ws x ≡ s x
+blank-is G [] h s x = refl
+blank-is G (w ∷ ws) h s x = absurd (grind_qf h)
+
+-- What a run is found to have asked, and from which state.
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev parties : Parties
+  parties = record { loan = eval G (input (num 4)); collateral = eval G COLLATERAL; caller = G.call.caller; self = G.call.self }
+  abbrev act_of : SAct → Act
+  act_of (s_sends a) = sends (eval G a)
+  act_of (s_takes a) = takes_in (eval G a)
+  act_of s_tells = tells
+  abbrev acts_of : List SAct → List Act
+  acts_of [] = []
+  acts_of (a ∷ more) = act_of a ∷ acts_of more
+
+  tells-is : (d : Data) → tells_so d ≡ true → total G d 0 / 256 ^ (width G d - 4) ≡ ON_LIQUIDATE
+  tells-is empty h = absurd (grind_qf h)
+  tells-is (slice r a n d) h = absurd (grind_qf h)
+  tells-is (fill n d) h = absurd (grind_qf h)
+  tells-is (part n e d) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+    subst (λ n. total G d (0 * 256 ^ n + eval G e) / 256 ^ (n + width G d - 4) ≡ ON_LIQUIDATE) (sym ((eqb-eq-true_iff n 4).0 (v.0)))
+      (ap (λ k. total G d (0 * 256 ^ 4 + eval G e) / 256 ^ k) {x = 4 + width G d - 4} {y = width G d} omega ∙ ahead G fair d (u.1) (0 * 256 ^ 4 + eval G e) ∙ omega (ap (eval G) (is-is e (num ON_LIQUIDATE) (v.1)), mod-eq_of_lt {n = ON_LIQUIDATE} {m = W} omega))
+
+  act-is : (a : SAct) → (q : SRequest) → act_ok a q ≡ true → Asks parties (act_of a) (request_of G q)
+  act-is (s_sends a) q h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let x : _ = both_true _ _ (u.1) in
+    (((eqb-eq-true_iff q.kind 241).0 (v.0), ap (eval G) (is-is q.value (num 0) (v.1))), (ap (λ z. eval G z % 2 ^ 160) (is-is q.target COLLATERAL (x.0)),
+      (ap (λ d. total G d 0) (is_data-is q.input _ (x.1)), ap (width G) (is_data-is q.input _ (x.1)))))
+  act-is (s_takes a) q h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let x : _ = both_true _ _ (u.1) in
+    (((eqb-eq-true_iff q.kind 241).0 (v.0), ap (eval G) (is-is q.value (num 0) (v.1))), (ap (λ z. eval G z % 2 ^ 160) (is-is q.target (input (num 4)) (x.0)),
+      (ap (λ d. total G d 0) (is_data-is q.input _ (x.1)), ap (width G) (is_data-is q.input _ (x.1)))))
+  act-is s_tells q h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let x : _ = both_true _ _ (u.1) in
+    (((eqb-eq-true_iff q.kind 241).0 (v.0), ap (eval G) (is-is q.value (num 0) (v.1))), (ap (λ z. eval G z % 2 ^ 160) (is-is q.target (atom 0) (x.0)), tells-is q.input (x.1)))
+
+  -- The storage where a stretch begins is the one that the call before it left.
+  begins : (i : ℕ) → (q : SRequest) → (t s : SChain) → Went G (call i q t ∷ []) → eqb s.epoch (suc i) ≡ true → blank s.stored ≡ true →
+    Same (G.outside.calls (request_of G q) (chain_of G t)).chain.storage (chain_of G s).storage
+  begins i q t s w e b x = blank-is G s.stored b (chain_at G s.epoch).storage x ∙ ap (λ n. (chain_at G n).storage x) ((eqb-eq-true_iff _ _).0 e) ∙ ap (λ a. a.chain.storage x) (w.0)
+
+  asks_only-is : (more : List SAct) → (own : List Step → SChain → Bool) → (P : Chain Rest → Type 0) → ((p : List Step) → (s : SChain) → own p s ≡ true → Went G p → P (chain_of G s)) →
+    (p : List Step) → (s : SChain) → asks_only more own p s ≡ true → Went G p → By G.outside parties (acts_of more) P (chain_of G s)
+  asks_only-is [] own P sound p s h w = sound p s h w
+  asks_only-is (a ∷ more) own P sound [] s h w = absurd (grind_qf h)
+  asks_only-is (a ∷ more) own P sound (worked i n xs ∷ p) s h w = asks_only-is (a ∷ more) own P sound p s h (w.1)
+  asks_only-is (a ∷ more) own P sound (staged i k xs t l g zs ∷ p) s h w = absurd (grind_qf h)
+  asks_only-is (a ∷ more) own P sound (test e b ∷ p) s h w = asks_only-is (a ∷ more) own P sound p s h (w.1)
+  asks_only-is (a ∷ more) own P sound (call i q t ∷ p) s h w = by_case _ (eqb s.epoch (suc i))
+    (λ e. let u : _ = both_true _ _ (subst (λ b. cond b (blank s.stored && (act_ok a q && asks_only more own p t)) (eqb q.kind 250 && asks_only (a ∷ more) own p s) ≡ true) e h) in
+      let v : _ = both_true _ _ (u.1) in
+      (chain_of G t, (request_of G q, (act-is a q (v.0), (begins i q t s (w.0, tt) e (u.0), asks_only-is more own P sound p t (v.1) (w.1))))))
+    (λ e. asks_only-is (a ∷ more) own P sound p s ((both_true _ _ (subst (λ b. cond b (blank s.stored && (act_ok a q && asks_only more own p t)) (eqb q.kind 250 && asks_only (a ∷ more) own p s) ≡ true) e h)).1) (w.1))
+
+  only_rate-is : (p : List Step) → (n : ℕ) → only_rate p n ≡ true → Went G p → Rate_only G.outside (eval G (input (num 100))) G.first (chain_at G n)
+  only_rate-is [] n h w = inl (λ x. ap (λ k. (chain_at G k).storage x) ((eqb-eq-true_iff n 0).0 h))
+  only_rate-is (worked i k xs ∷ p) n h w = only_rate-is p n h (w.1)
+  only_rate-is (staged i k xs t l g zs ∷ p) n h w = absurd (grind_qf h)
+  only_rate-is (test e b ∷ p) n h w = only_rate-is p n h (w.1)
+  only_rate-is (call i q t ∷ p) n h w = by_case _ (eqb n (suc i))
+    (λ e. let u : _ = both_true _ _ (subst (λ b. cond b (asks_rate q && (blank t.stored && eqb t.epoch 0)) (eqb q.kind 250 && only_rate p n) ≡ true) e h) in
+      let v : _ = both_true _ _ (u.1) in let r : _ = both_true _ _ (u.0) in
+      inr (chain_of G t, (request_of G q, ((ap (λ z. eval G z % 2 ^ 160) (is-is q.target (input (num 100)) (r.0)), leads-is G fair [] tt [] tt q.input (r.1)),
+        ((λ x. blank-is G t.stored (v.0) (chain_at G t.epoch).storage x ∙ ap (λ k. (chain_at G k).storage x) ((eqb-eq-true_iff t.epoch 0).0 (v.1))),
+          (λ x. ap (λ k. (chain_at G k).storage x) ((eqb-eq-true_iff _ _).0 e) ∙ ap (λ a. a.chain.storage x) (w.0)))))))
+    (λ e. only_rate-is p n ((both_true _ _ (subst (λ b. cond b (asks_rate q && (blank t.stored && eqb t.epoch 0)) (eqb q.kind 250 && only_rate p n) ≡ true) e h)).1) (w.1))
+
+-- All that a call to it does, if it isn't undone: c is the state at the start and e the one at the end.
+pub record Forced {Rest : Type 0} (G : Scene Rest) (e : Chain Rest) : Type 0 where
+  -- Only whom slot 1 names may call it, and only once the grace period is over.
+  pub by_liquidator : Named G 1
+  pub late : Expired G.outside (eval G COLLATERAL) (low_half G.first.storage (eval G CONSTANTS))
+  pub seized : ℕ
+  pub repaid : ℕ
+  -- Whether the caller is told in between.
+  pub told_so : Bool
+  pub course : By G.outside (record { loan = eval G (input (num 4)); collateral = eval G COLLATERAL; caller = G.call.caller; self = G.call.self })
+    (takes_in repaid ∷ cond told_so (tells ∷ sends seized ∷ []) (sends seized ∷ []))
+    (λ d. (u : Chain Rest) × (Rate_only G.outside (eval G (input (num 100))) G.first u ×
+      Settled G.outside (eval G (input (num 68))) (eval G (input (num 100))) (low_half G.first.storage ((2 + eval G MARKET) % W)) (eval G MARKET) (eval G DEBT) (eval G CONSTANTS) u.storage d.storage seized repaid)) e
+
+abbrev pub Evens : List ℕ → List ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Evens ks ds m s t = (fee m s ≤ MOST → fee m t ≤ MOST) × (Even_shares ks m s t × Even_debts ds m s t)
+
+abbrev pub evens : Facts → List Step → SChain → Bool
+evens f p s = fee_ok f p liquidateExpiredUSL.slots s.epoch s.stored && (shares_ok f p liquidateExpiredUSL.slots s.epoch s.stored && debts_ok f p liquidateExpiredUSL.slots s.epoch s.stored)
+abbrev pub forced_well : Facts → List Step → SChain → Bool
+forced_well f p s = (by_named 1 f && expired f p) && forced f p s
+
+pub liquidateExpiredUSL-right : Right (facts_of liquidateExpiredUSL) (all_slots liquidateExpiredUSL.slots) liquidateExpiredUSL.books evens forced_well
+unfolding lifter.World.binary lifter.World.unary
+liquidateExpiredUSL-right = (refl, refl)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (p : List Step) (w : Went G p) where
+  forced-is : (s : SChain) → forced_well f p s ≡ true → Forced G (chain_of G s)
+  forced-is s h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+      or-is _ _ (λ q. made (v.0) (v.1) false (asks_only-is G fair (s_takes R ∷ s_sends Z ∷ []) own P sound p s q w))
+        (λ q. made (v.0) (v.1) true (asks_only-is G fair (s_takes R ∷ s_tells ∷ s_sends Z ∷ []) own P sound p s q w)) (u.1)
+    where
+      Z : Exp
+      Z = taken p
+      R : Exp
+      R = pays_last p
+      own : List Step → SChain → Bool
+      own = settling f p Z R
+      P : Chain Rest → Type 0
+      P d = (u : Chain Rest) × (Rate_only G.outside (eval G (input (num 100))) G.first u ×
+        Settled G.outside (eval G (input (num 68))) (eval G (input (num 100))) (low_half G.first.storage ((2 + eval G MARKET) % W)) (eval G MARKET) (eval G DEBT) (eval G CONSTANTS) u.storage d.storage (eval G Z) (eval G R))
+      sound : (q : List Step) → (t : SChain) → own q t ≡ true → Went G q → P (chain_of G t)
+      sound q t h v = let u : _ = both_true _ _ h in
+          (chain_at G t.epoch, (only_rate-is G fair q t.epoch (u.0) v, go (price_at p 0) refl (u.1)))
+        where
+          go : (o : Option ℕ) → price_at p 0 ≡ o → elim o [ none ↦ false | some i ↦ settled f p t.epoch t.stored (reply i 0) Z R ] ≡ true →
+            Settled G.outside (eval G (input (num 68))) (eval G (input (num 100))) (low_half G.first.storage ((2 + eval G MARKET) % W)) (eval G MARKET) (eval G DEBT) (eval G CONSTANTS) (chain_at G t.epoch).storage (chain_of G t).storage (eval G Z) (eval G R)
+          go none e h = absurd (grind_qf h)
+          go (some i) e h = subst (λ z. Settled G.outside (eval G (input (num 68))) (eval G (input (num 100))) z (eval G MARKET) (eval G DEBT) (eval G CONSTANTS) (chain_at G t.epoch).storage (chain_of G t).storage (eval G Z) (eval G R))
+            (since-is G fair f kn p w t.epoch t.stored) (settled-is G fair f kn p w t.epoch t.stored (reply i 0) i refl e Z R h)
+      made : by_named 1 f ≡ true → expired f p ≡ true → (b : Bool) → By G.outside (parties G fair) (takes_in (eval G R) ∷ cond b (tells ∷ sends (eval G Z) ∷ []) (sends (eval G Z) ∷ [])) P (chain_of G s) → Forced G (chain_of G s)
+      made n l b y = record { by_liquidator = named-is G fair f kn p w 1 omega n; late = expired-is G fair f kn p w l; seized = eval G Z; repaid = eval G R; told_so = b; course = y }
+
+-- What follows for the market as a whole.
+pub still-backed : {Rest : Type 0} → {O : Outside Rest} → {oracle irm last m d k : ℕ} → {s t : ℕ → ℕ} → {z r : ℕ} → Settled O oracle irm last m d k s t z r → borrowed m s ≤ supplied m s → borrowed m t ≤ supplied m t
+still-backed h l = omega (h.lent, h.supply, l)
+
+-- No share of the debt gets dearer but by the interest, unless nothing is owed any more.
+pub debts-fair : {Rest : Type 0} → {O : Outside Rest} → {oracle irm last m d k : ℕ} → {s t : ℕ → ℕ} → {z r : ℕ} → (h : Settled O oracle irm last m d k s t z r) → Fair_debts m h.interest s t
+debts-fair {m = m} {d = d} {s = s} {t = t} h =
+  by_case _ (leb D A)
+    (λ q. inr (subst (λ b. (1 + b) * (VIRTUAL + B) ≤ (1 + A) * (VIRTUAL + borrow_shares m t)) (sym h.lent)
+      (subst (λ b. (1 + (A - D)) * (VIRTUAL + B) ≤ (1 + A) * (VIRTUAL + b)) {x = B - low_half s d} {y = borrow_shares m t} (omega h.debt_shares)
+        (paying A B VIRTUAL D (low_half s d) ((leb-eq-true_iff D A).0 q) (omega h.debt_shares) (ceiling (low_half s d * (1 + A)) (VIRTUAL + B) omega)))))
+    (λ q. inl (omega (h.lent, (leb-eq-false_iff D A).0 q)))
+  where
+    A : ℕ
+    A = borrowed m s + h.interest
+    B : ℕ
+    B = borrow_shares m s
+    D : ℕ
+    D = owed_by m d h.interest s
+
+-- The loan's token: what is owed to suppliers, less what borrowers owe, rises by no more than what was taken in.
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev T : Tokens
+  T = tokens_of G (loan (atom 0))
+  abbrev plus : Gauge
+  plus = amount G (loan (atom 0)).plus
+  abbrev minus : Gauge
+  minus = amount G (loan (atom 0)).minus
+  abbrev Q : Parties
+  Q = record { loan = eval G (input (num 4)); collateral = eval G COLLATERAL; caller = G.call.caller; self = G.call.self }
+
+  -- With so much still to come in.
+  abbrev Short : ℕ → Chain Rest → Type 0
+  Short a e = (ms : List Move) × ((x : ℕ) × ((y : ℕ) × (Trail G.outside T plus minus ms x y G.first e × (x + outs ms ≤ y + ins ms + a))))
+
+  same-plus : (s t : ℕ → ℕ) → Same s t → plus t ≡ plus s
+  same-plus s t h = ap (λ z. z % 2 ^ 128 + 0) (h (eval G MARKET))
+  same-minus : (s t : ℕ → ℕ) → Same s t → minus t ≡ minus s
+  same-minus s t h = ap (λ z. z % 2 ^ 128 + 0) (h (eval G (after 1 MARKET)))
+
+  -- A call that brings in b of it, and leaves the books as they are.
+  one_call : (m : Move) → (a b : ℕ) → (d e : Chain Rest) → (r : Request) → Means T r m → ((ms : List Move) → (outs (m ∷ ms) ≡ outs ms) × (ins (m ∷ ms) ≡ b + ins ms)) →
+    Same (G.outside.calls r d).chain.storage e.storage → Short (a + b) d → Short a e
+  one_call m a b d e r says adds_up same h =
+    (m ∷ h.0, (plus e.storage + minus (G.outside.calls r d).chain.storage + h.1.0, (plus (G.outside.calls r d).chain.storage + minus e.storage + h.1.1.0,
+      ((d, (r, (h.1.0, (h.1.1.0, (h.1.1.1.0, (says, (omega, omega))))))),
+        omega (h.1.1.1.1, (adds_up h.0).0, (adds_up h.0).1, same-plus _ _ same, same-minus _ _ same)))))
+
+  settled-short : (irm : ℕ) → {oracle last d k z r : ℕ} → (u e : Chain Rest) → Rate_only G.outside irm G.first u → Settled G.outside oracle irm last (eval G MARKET) d k u.storage e.storage z r → Short r e
+  unfolding lifter.World.binary
+  settled-short irm {r = r} u e (inl same) h = ([], (plus e.storage + minus G.first.storage, (plus G.first.storage + minus e.storage, ((omega, omega),
+    omega (h.lent, h.supply, same-plus _ _ same, same-minus _ _ same)))))
+  settled-short irm {r = r} u e (inr v) h = let b : Chain Rest = v.0 in let q : Request = v.1.0 in let a : Chain Rest = (G.outside.calls q b).chain in
+    (notice ∷ [], (plus e.storage + minus a.storage + (plus b.storage + minus G.first.storage), (plus a.storage + minus e.storage + (plus G.first.storage + minus b.storage),
+      ((b, (q, (plus b.storage + minus G.first.storage, (plus G.first.storage + minus b.storage, ((omega, omega), (inl (v.1.1.0.1), (omega, omega))))))),
+        omega (h.lent, h.supply, same-plus _ _ (v.1.1.1.0), same-minus _ _ (v.1.1.1.0), same-plus _ _ (v.1.1.1.1), same-minus _ _ (v.1.1.1.1))))))
+
+  pub loan-covered : (e : Chain Rest) → Forced G e → Covered G.outside T plus minus G.first e
+  loan-covered e h = let s : Short 0 e = go h.told_so h.course in (s.0, (s.1.0, (s.1.1.0, (s.1.1.1.0, omega (s.1.1.1.1)))))
+    where
+      P : Chain Rest → Type 0
+      P d = (u : Chain Rest) × (Rate_only G.outside (eval G (input (num 100))) G.first u ×
+        Settled G.outside (eval G (input (num 68))) (eval G (input (num 100))) (low_half G.first.storage ((2 + eval G MARKET) % W)) (eval G MARKET) (eval G DEBT) (eval G CONSTANTS) u.storage d.storage h.seized h.repaid)
+      sent : (d : Chain Rest) → By G.outside Q (sends h.seized ∷ []) P d → Short h.repaid d
+      sent d y = one_call foreign h.repaid 0 (y.0) d (y.1.0) (y.1.1.0.1.0) (λ ms. (omega, omega)) (y.1.1.1.0)
+        (let q : P (y.0) = y.1.1.1.1 in let s : Short h.repaid (y.0) = settled-short _ (q.0) (y.0) (q.1.0) (q.1.1) in (s.0, (s.1.0, (s.1.1.0, (s.1.1.1.0, omega (s.1.1.1.1))))))
+      paid_up : (d : Chain Rest) → (r : Request) → Asks Q (takes_in h.repaid) r → Same (G.outside.calls r d).chain.storage e.storage → Short h.repaid d → Short 0 e
+      paid_up d r a same s = one_call (paid h.repaid) 0 h.repaid d e r (a.1) (λ ms. (omega, omega)) same (s.0, (s.1.0, (s.1.1.0, (s.1.1.1.0, omega (s.1.1.1.1)))))
+      go : (b : Bool) → By G.outside Q (takes_in h.repaid ∷ cond b (tells ∷ sends h.seized ∷ []) (sends h.seized ∷ [])) P e → Short 0 e
+      go false y = paid_up (y.0) (y.1.0) (y.1.1.0) (y.1.1.1.0) (sent (y.0) (y.1.1.1.1))
+      go true y = let v : _ = y.1.1.1.1 in paid_up (y.0) (y.1.0) (y.1.1.0) (y.1.1.1.0)
+        (one_call notice h.repaid 0 (v.0) (y.0) (v.1.0) (inr (inr (inr (inr (inl (v.1.1.0.1.1)))))) (λ ms. (omega, omega)) (v.1.1.1.0)
+          (let s : Short h.repaid (v.0) = sent (v.0) (v.1.1.1.1) in (s.0, (s.1.0, (s.1.1.0, (s.1.1.1.0, omega (s.1.1.1.1)))))))
+
+-- Whatever is sent to it and whatever other contracts do: it writes only the slots of this market, the fee taker's and
+-- the borrower's, keeps shares and debts even with their holders, sends out no more collateral than it takes off the
+-- borrower, and does what `Forced` says.
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (ks ds : List ℕ) where
+  abbrev S : Scene Rest
+  S = scene_of O C o c w (facts_of liquidateExpiredUSL)
+  pub expiry : Known S (facts_of liquidateExpiredUSL) → Holders S liquidateExpiredUSL.slots ks ds →
+    Runs O C c (Keeps S (all_slots liquidateExpiredUSL.slots) liquidateExpiredUSL.books (Evens ks ds (eval S MARKET)) (λ d. Forced S d × Covered S.outside (tokens_of S (loan (atom 0))) (amount S (loan (atom 0)).plus) (amount S (loan (atom 0)).minus) S.first d))
+  expiry kn own = runs O C o c w (facts_of liquidateExpiredUSL) (all_slots liquidateExpiredUSL.slots) liquidateExpiredUSL.books evens forced_well (Evens ks ds (eval S MARKET)) (λ d. Forced S d × Covered S.outside (tokens_of S (loan (atom 0))) (amount S (loan (atom 0)).plus) (amount S (loan (atom 0)).minus) S.first d) liquidateExpiredUSL-right kn
+    (λ fair p v k s h. let u : _ = both_true _ _ h in let y : _ = both_true _ _ (u.1) in
+      ((λ l. fee-is S fair _ k p v liquidateExpiredUSL.slots s.epoch s.stored l (u.0)),
+        (shares-is S fair _ k p v liquidateExpiredUSL.slots s.epoch s.stored ks ds own (y.0), debts-is S fair _ k p v liquidateExpiredUSL.slots s.epoch s.stored ks ds own (y.1))))
+    (λ fair p v k s h. let r : Forced S (chain_of S s) = forced-is S fair _ k p v s h in (r, loan-covered S (chain_of S s) r))

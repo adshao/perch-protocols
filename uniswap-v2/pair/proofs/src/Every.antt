@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- What every call to the pair keeps to, whatever is sent.
+from Prim.Native.Nat use ℕ, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Places use Facts, Known, by_case
+from lifter.Rule use Guarded, met
+from lifter.Terms use Ordinary, Scene, Words, atom, duo, input, num
+from lifter.World use Call, Chain, Outside, W, binary, bit, fetch
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from reading use names, names-small
+from std.Bool use cond, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Lock use Entry, GUARD, Kept, Right, facts_of, far, joined, kept, tree_with
+from package.proofs.Locking use burn, burn-right, skim, skim-right, swap, swap-right, sync, sync-right
+from package.proofs.Mint use mint, mint-right
+from package.proofs.Pair use To, calling, calling-is
+from package.proofs.Plain use allowance_of, allowance_of-right, approve, approve-right, balanceOf, balanceOf-right, decimals, decimals-right, DOMAIN_SEPARATOR, DOMAIN_SEPARATOR-right, factory, factory-right, getReserves, getReserves-right, initialize, initialize-right, kLast, kLast-right, MINIMUM_LIQUIDITY, MINIMUM_LIQUIDITY-right, name, name-right, nonces, nonces-right, permit, permit-right, PERMIT_TYPEHASH, PERMIT_TYPEHASH-right, price0CumulativeLast, price0CumulativeLast-right, price1CumulativeLast, price1CumulativeLast-right, symbol, symbol-right, token0, token0-right, token1, token1-right, totalSupply, totalSupply-right, transfer, transfer-right, transferFrom, transferFrom-right
+
+abbrev pub entries : List Entry
+entries = mint ∷ burn ∷ swap ∷ skim ∷ sync ∷ initialize ∷ transfer ∷ transferFrom ∷ approve ∷ permit ∷ DOMAIN_SEPARATOR ∷ MINIMUM_LIQUIDITY ∷ PERMIT_TYPEHASH ∷ allowance_of ∷ balanceOf ∷ decimals ∷ factory ∷ getReserves ∷ kLast ∷ name ∷ nonces ∷ price0CumulativeLast ∷ price1CumulativeLast ∷ symbol ∷ token0 ∷ token1 ∷ totalSupply ∷ []
+
+-- What a call may not change if it is to none of these.
+abbrev pub untouched : List ℕ
+untouched = 0 ∷ 6 ∷ 7 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ []
+
+abbrev All_right : List Entry → Type 0
+All_right [] = Unit
+All_right (e ∷ es) = ((ltb e.selector (2 ^ 32) ≡ true) × Right (facts_of e) e.leaves) × All_right es
+
+all-right : All_right entries
+all-right = ((refl, mint-right), ((refl, burn-right), ((refl, swap-right), ((refl, skim-right), ((refl, sync-right), ((refl, initialize-right), ((refl, transfer-right), ((refl, transferFrom-right), ((refl, approve-right), ((refl, permit-right), ((refl, DOMAIN_SEPARATOR-right), ((refl, MINIMUM_LIQUIDITY-right), ((refl, PERMIT_TYPEHASH-right), ((refl, allowance_of-right), ((refl, balanceOf-right), ((refl, decimals-right), ((refl, factory-right), ((refl, getReserves-right), ((refl, kLast-right), ((refl, name-right), ((refl, nonces-right), ((refl, price0CumulativeLast-right), ((refl, price1CumulativeLast-right), ((refl, symbol-right), ((refl, token0-right), ((refl, token1-right), ((refl, totalSupply-right), tt)))))))))))))))))))))))))))
+
+abbrev called : Call → ℕ
+called C = fetch 32 C.input 0 / 2 ^ 224
+
+-- That the call isn't to any of these.
+abbrev not_to : List Entry → Facts
+not_to [] = []
+not_to (e ∷ es) = (duo 20 (num e.selector) (duo 28 (num 224) (input (num 0))), 0) ∷ not_to es
+
+abbrev short : Facts
+short = (duo 16 (atom 3) (num 4), 1) ∷ []
+
+not-right : Right (not_to entries) untouched
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+not-right = (refl, refl)
+
+short-right : Right short untouched
+unfolding lifter.World.binary lifter.World.unary lifter.World.power
+short-right = (refl, refl)
+
+-- The words that a call may not change, by the function that it is to: all that are listed if it is to none.
+abbrev pub leaves_for : List Entry → ℕ → List ℕ
+leaves_for [] s = untouched
+leaves_for (e ∷ es) s = cond (eqb e.selector s) e.leaves (leaves_for es s)
+
+abbrev pub leaves_of : Call → List ℕ
+leaves_of C = cond (ltb C.size 4) untouched (leaves_for entries (called C))
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (others : Guarded GUARD O) where
+  -- That no key which the called function uses is among the first 65536.
+  abbrev pub Far_keys : Entry → Type 0
+  Far_keys e = Known (met O C o c w names names-small (tree_with (facts_of e))) (far e.keys)
+
+  abbrev pub All_far : List Entry → Type 0
+  All_far [] = Unit
+  All_far (e ∷ es) = (To e.selector C → Far_keys e) × All_far es
+
+  one : (e : Entry) → e.selector < 2 ^ 32 → Right (facts_of e) e.leaves → To e.selector C → Far_keys e → Kept O C c e.leaves
+  one e l r to k = kept O C o c w others (facts_of e) e.leaves r 
+    (let G : Scene Rest = met O C o c w names names-small (tree_with (facts_of e)) in joined G (calling e.selector) (far e.keys) (calling-is G e.selector l to) k)
+
+  abbrev None : List Entry → Type 0
+  None [] = Unit
+  None (e ∷ es) = (e.selector ≡ called C → ⊥) × None es
+
+  not-to-is : (G : Scene Rest) → G.call ≡ C → (es : List Entry) → All_right es → None es → Known G (not_to es)
+  unfolding binary
+  not-to-is G q [] r h = tt
+  not-to-is G q (e ∷ es) r h =
+    let l : e.selector < 2 ^ 32 = (ltb-eq-true_iff _ _).0 (r.0.0) in
+    (ap bit ((eqb-eq-false_iff _ _).1 (λ p. (h.0) (sym (mod-eq_of_lt {n = e.selector} {m = W} (omega l)) ∙ p ∙ ap called q))), not-to-is G q es (r.1) (h.1))
+
+  find : 4 ≤ C.size → (es : List Entry) → All_right es → All_far es → (None es → Kept O C c untouched) → Kept O C c (leaves_for es (called C))
+  find l [] r k rest = rest tt
+  find l (e ∷ es) r k rest = by_case _ (eqb e.selector (called C))
+    (λ q. subst (λ t. Kept O C c (cond t e.leaves (leaves_for es (called C)))) (sym q)
+      (let to : To e.selector C = (l, sym ((eqb-eq-true_iff _ _).0 q)) in one e ((ltb-eq-true_iff _ _).0 (r.0.0)) (r.0.1) to ((k.0) to)))
+    (λ q. subst (λ t. Kept O C c (cond t e.leaves (leaves_for es (called C)))) (sym q)
+      (find l es (r.1) (k.1) (λ h. rest ((eqb-eq-false_iff _ _).0 q, h))))
+
+  short-is : ltb C.size 4 ≡ true → Known (met O C o c w names names-small (tree_with short)) short
+  unfolding binary
+  short-is q = (ap bit q, tt)
+
+  -- Any call at all: it ends, keeps to the guard if all that others do does, and leaves alone what isn't its to change.
+  pub every-call : All_far entries → Kept O C c (leaves_of C)
+  every-call k = by_case _ (ltb C.size 4)
+    (λ q. subst (λ t. Kept O C c (cond t untouched (leaves_for entries (called C)))) (sym q) (kept O C o c w others short untouched short-right (short-is q)))
+    (λ q. subst (λ t. Kept O C c (cond t untouched (leaves_for entries (called C)))) (sym q)
+      (find ((ltb-eq-false_iff _ _).0 q) entries all-right k (λ h. kept O C o c w others (not_to entries) untouched not-right (not-to-is (met O C o c w names names-small (tree_with (not_to entries))) refl entries all-right h))))

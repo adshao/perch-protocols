@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- What the pair's bytecode does with any call.
+pub mod Pair
+pub mod Swap
+pub mod Lock
+pub mod Mint
+pub mod Locking
+pub mod Plain
+pub mod Every
+pub mod Shares
+pub mod Payout
+pub mod Begin

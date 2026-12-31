@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MIT
+//! A pool's price, tick and fees in one word. After `Slot0`.
+//! From the lowest bit: 160 bits of price, then 24 each for the tick, the protocol's fees and the pool's fee.
+
+use evm::{I256, U256};
+
+#[derive(Clone, Copy)]
+pub struct Slot0 {
+    word: U256,
+}
+
+fn part(word: U256, at: u32) -> u32 {
+    ((word >> at).low() & 0xffffff) as u32
+}
+
+fn with_part(word: U256, at: u32, x: u32) -> U256 {
+    (word & !(U256::from(0xffffff) << at)) | (U256::from(x as u128) << at)
+}
+
+/// The 24 bits of a tick, and a tick from them.
+pub fn short_tick(tick: i32) -> u32 {
+    tick.cast_unsigned() & 0xffffff
+}
+
+pub fn tick_from(bits: u32) -> i32 {
+    (bits << 8).cast_signed() >> 8
+}
+
+fn low_price() -> U256 {
+    U256::new(0xffff_ffff, u128::MAX)
+}
+
+impl Slot0 {
+    pub fn of(word: U256) -> Slot0 {
+        Slot0 { word }
+    }
+
+    pub fn word(self) -> U256 {
+        self.word
+    }
+
+    pub fn new(price: U256, tick: i32, fee: u32) -> Slot0 {
+        Slot0 { word: with_part(U256::ZERO, 208, fee) }.at(price, tick)
+    }
+
+    pub fn price(self) -> U256 {
+        self.word & low_price()
+    }
+
+    pub fn tick(self) -> i32 {
+        tick_from(part(self.word, 160))
+    }
+
+    pub fn protocol_fee(self) -> u32 {
+        part(self.word, 184)
+    }
+
+    pub fn fee(self) -> u32 {
+        part(self.word, 208)
+    }
+
+    /// The same fees at another price, which has at most 160 bits, and its tick.
+    pub fn at(self, price: U256, tick: i32) -> Slot0 {
+        let fees = (self.word >> 184) << 184;
+        Slot0 { word: fees | (U256::from(short_tick(tick) as u128) << 160) | price }
+    }
+
+    pub fn with_protocol_fee(self, fee: u32) -> Slot0 {
+        Slot0 { word: with_part(self.word, 184, fee) }
+    }
+
+    pub fn with_fee(self, fee: u32) -> Slot0 {
+        Slot0 { word: with_part(self.word, 208, fee) }
+    }
+}

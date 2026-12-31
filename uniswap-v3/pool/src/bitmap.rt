@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Which ticks have liquidity, one bit for each multiple of the spacing. After `TickBitmap`.
+
+use crate::full::{highest_bit, lowest_bit};
+use crate::tick::word_of;
+use evm::abi::silent;
+use evm::{Map, Outcome, Slot, U256};
+
+fn place(steps: i32) -> u32 {
+    steps.cast_unsigned() & 255
+}
+
+pub fn flip(map: &mut Map<Slot>, tick: i32, spacing: i32) -> Outcome<()> {
+    if tick % spacing != 0 {
+        return Err(silent());
+    }
+    let steps = tick / spacing;
+    let word = map.at_mut(word_of(steps >> 8));
+    word.set(word.get() ^ (U256::ONE << place(steps)));
+    Ok(())
+}
+
+/// The next tick with liquidity in the same word of the map, or that word's last tick, and
+/// which of the two it is. Downward, the tick itself counts.
+pub fn next(map: &Map<Slot>, tick: i32, spacing: i32, down: bool) -> (i32, bool) {
+    // Rounded down.
+    let steps = if tick % spacing < 0 { tick / spacing - 1 } else { tick / spacing };
+    let steps = if down { steps } else { steps + 1 };
+    let at = place(steps);
+    let all = map.at(word_of(steps >> 8)).get();
+    if down {
+        let found = all & (U256::MAX >> (255 - at));
+        let any = found != U256::ZERO;
+        let back = if any { at - highest_bit(found) } else { at };
+        ((steps - back.cast_signed()) * spacing, any)
+    } else {
+        let found = all & (U256::MAX << at);
+        let any = found != U256::ZERO;
+        let ahead = if any { lowest_bit(found) - at } else { 255 - at };
+        ((steps + ahead.cast_signed()) * spacing, any)
+    }
+}

@@ -1,0 +1,334 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Solidity writes what differs from pool to pool into the code. This is the pool of USDC and WETH that takes 0.05%. Its
+-- divisions of products of 512 bits are parts, which `Full` is about.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, bit_xor, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from contract use table
+from lifter.Flow use All_fit, Fits, Part, block-is, done_by, flow_over, leads, loose-is, over-over, pace, pushed, words
+from lifter.Machine use Instructions, len
+from lifter.Places use both_true, by_case
+from lifter.Program use Result, dup, halted, jump, nothing, op, pop, push, swap
+from lifter.Stretch use ANY, Span, Stage, from as rising, just
+from lifter.Terms use Exp, Scene, atom, duo, empty, eval, hashed, input, num, part
+from lifter.Walk use Cuts
+from lifter.World use Call, Ending, Outside, W, World, binary, bit, evm, fetch, over, packed, reverts, unary
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.loops.Fit use matches, three, writing
+from package.loops.Full use Order, divides, down, inverse, meaning, minus, named-is, named-small, named_by, one_word, plus, room, times, up, up_room, upper
+
+pub mod Fit
+pub mod Full
+
+abbrev pub cuts : Cuts
+cuts = []
+
+-- Solidity pushes what a function takes in turn, so the last is on top.
+abbrev pub given : Order
+given d b a f = f a b d
+
+abbrev pub names : ℕ → ℕ → ℕ
+names = named_by given
+pub names-small : (k x : ℕ) → names k x < W
+names-small = named-small given
+
+-- What the two functions take, in the order in which this compiler has it, and the first of it: a of floor(a * b / d).
+abbrev pub turned : {A : Type 0} → A → A → A → List A
+turned a b d = d ∷ b ∷ a ∷ []
+abbrev pub first : List Exp → Exp
+first (d ∷ b ∷ a ∷ []) = a
+first _ = num 0
+pub named-as : (k a b d : ℕ) → a < W → b < W → d < W → names k (packed (turned a b d)) ≡ meaning k a b d % W
+named-as k a b d la lb ld = named-is given k d b a ld lb la
+
+-- at MUL_DIV: dest ∷ push 1 0 ∷ dup 0 ∷ dup 0 ∷ push 1 0 ∷ op 25 ∷ dup 5 ∷ dup 7 ∷ op 9
+-- at MUL_DIV_UP: dest ∷ push 1 0 ∷ push 2 _ ∷ dup 4 ∷ dup 4 ∷ dup 4 ∷ push 2 MUL_DIV ∷ jump
+
+abbrev FULL : ℕ
+FULL = leads table MUL_DIV 0
+abbrev WORD : ℕ
+WORD = leads table MUL_DIV 1
+abbrev FITS : ℕ
+FITS = leads table FULL 0
+abbrev OUT : ℕ
+OUT = leads table WORD 0
+
+abbrev returns : List lifter.Program.Instr
+returns = swap 0 ∷ jump ∷ []
+abbrev refuses : List lifter.Program.Instr
+refuses = push 1 0 ∷ dup 0 ∷ op 253 ∷ []
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (E : ℕ → List ℕ → World Rest → Result (World Rest) (Ending Rest)) (v : World Rest) where
+  abbrev M : Instructions (World Rest) (Ending Rest)
+  M = evm O (writing false C)
+  abbrev Fate : Type 0
+  Fate = Result (World Rest) (Ending Rest)
+  abbrev F : ℕ → ℕ → List ℕ → World Rest → Fate
+  F n = flow_over M E table n
+  abbrev no : Fate
+  no = halted (reverts 0 (fetch 0 v.memory 0))
+
+  abbrev out : ℕ → List ℕ → Fate
+  out y st = pace M E returns 0 (y ∷ st) v
+
+  -- What the first block finds: the upper word.
+  abbrev high : ℕ → ℕ → ℕ
+  high a b = minus (minus (a * b % (W - 1)) (b * a % W)) (bit (ltb (a * b % (W - 1)) (b * a % W)))
+
+  begins : (n a b d : ℕ) → (st : List ℕ) → len st ≤ 810 → F (suc n) MUL_DIV (d ∷ b ∷ a ∷ st) v ≡
+    cond (eqb (high a b) 0) (cond (eqb (bit (ltb 0 d)) 0) no (F n WORD (high a b ∷ b * a % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) (F n FULL (high a b ∷ b * a % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)
+  unfolding binary unary
+  begins n a b d st l = block-is M E table n MUL_DIV _ refl (d ∷ b ∷ a ∷ st) v (omega l)
+
+  leaves : (y x0 x1 x2 : ℕ) → (st : List ℕ) → len st ≤ 810 → F 1 OUT (y ∷ x0 ∷ x1 ∷ x2 ∷ st) v ≡ out y st
+  leaves y x0 x1 x2 [] l = block-is M E table 0 OUT _ refl (y ∷ x0 ∷ x1 ∷ x2 ∷ []) v omega
+  leaves y x0 x1 x2 (r ∷ st) l = block-is M E table 0 OUT _ refl (y ∷ x0 ∷ x1 ∷ x2 ∷ r ∷ st) v (omega l)
+
+  word : (n h l z d b a : ℕ) → (st : List ℕ) → len st ≤ 810 → F (suc n) WORD (h ∷ l ∷ z ∷ d ∷ b ∷ a ∷ st) v ≡ F n OUT (l / d ∷ d ∷ b ∷ a ∷ st) v
+  unfolding binary
+  word n h l z d b a st s = block-is M E table n WORD _ refl (h ∷ l ∷ z ∷ d ∷ b ∷ a ∷ st) v (omega s)
+
+  full : (n h l z d b a : ℕ) → (st : List ℕ) → len st ≤ 810 → F (suc n) FULL (h ∷ l ∷ z ∷ d ∷ b ∷ a ∷ st) v ≡ cond (eqb (bit (ltb h d)) 0) no (F n FITS (h ∷ l ∷ z ∷ d ∷ b ∷ a ∷ st) v)
+  unfolding binary
+  full n h l z d b a st s = block-is M E table n FULL _ refl (h ∷ l ∷ z ∷ d ∷ b ∷ a ∷ st) v (omega s)
+
+  -- The division, in the words that the bytecode has for it.
+  abbrev divided : ℕ → ℕ → ℕ → ℕ → ℕ
+  divided h l r d = let t : ℕ = bit_and d (minus 0 d) in times (bit_or (minus l r / t) (times (minus h (bit (ltb l r))) (plus 1 (minus 0 t / t)))) (inverse (d / t))
+
+  fits : (n h l z d b a : ℕ) → (st : List ℕ) → len st ≤ 810 → F (suc n) FITS (h ∷ l ∷ z ∷ d ∷ b ∷ a ∷ st) v ≡ F n OUT (divided h l (over d (a * b)) d ∷ d / bit_and d (minus 0 d) ∷ b ∷ a ∷ st) v
+  unfolding binary
+  fits n h l z d b a st s = block-is M E table n FITS _ refl (h ∷ l ∷ z ∷ d ∷ b ∷ a ∷ st) v (omega s)
+
+  pub mul_div : (a b d : ℕ) → a < W → b < W → d < W → (st : List ℕ) → len st ≤ 810 → (n : ℕ) × (F (suc n) MUL_DIV (d ∷ b ∷ a ∷ st) v ≡ cond (eqb (room a b d) 0) no (out (down a b d) st))
+  mul_div a b d s t u st l = by_case _ (ltb h d) fine wrong
+    where
+      h : ℕ
+      h = a * b / W
+      turn : b * a ≡ a * b
+      turn = grind
+      hi : high a b ≡ h
+      hi = (λ i. minus (minus (a * b % (W - 1)) (turn i % W)) (bit (ltb (a * b % (W - 1)) (turn i % W)))) ∙ upper a b s t
+      G : ℕ → ℕ → Fate
+      G n x = cond (eqb x 0) (cond (eqb (bit (ltb 0 d)) 0) no (F n WORD (x ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) (F n FULL (x ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)
+      first : (n : ℕ) → F (suc n) MUL_DIV (d ∷ b ∷ a ∷ st) v ≡ G n h
+      first n = begins n a b d st l ∙ (λ i. cond (eqb (hi i) 0) (cond (eqb (bit (ltb 0 d)) 0) no (F n WORD (hi i ∷ turn i % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) (F n FULL (hi i ∷ turn i % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v))
+      Goal : Bool → Type 0
+      Goal t = (n : ℕ) × (F (suc n) MUL_DIV (d ∷ b ∷ a ∷ st) v ≡ cond (eqb (bit t) 0) no (out (down a b d) st))
+      zero_or : (n : ℕ) → (t : Bool) → eqb h 0 ≡ t → G n h ≡ cond t (cond (eqb (bit (ltb 0 d)) 0) no (F n WORD (h ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) (F n FULL (h ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)
+      zero_or n t q = ap (λ x. cond x (cond (eqb (bit (ltb 0 d)) 0) no (F n WORD (h ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) (F n FULL (h ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) q
+      fine : ltb h d ≡ true → Goal (ltb h d)
+      fine q = subst Goal (sym q) (by_case _ (eqb h 0)
+        (λ z. let e : h ≡ 0 = (eqb-eq-true_iff h 0).0 z in let p : 0 < d = omega ((ltb-eq-true_iff h d).0 q) in
+          (2, first 2 ∙ zero_or 2 true z ∙ ap (λ x. cond (eqb (bit x) 0) no (F 2 WORD (h ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) ((ltb-eq-true_iff 0 d).1 p) ∙ word 1 h (a * b % W) 0 d b a st l
+            ∙ leaves (a * b % W / d) d b a st l ∙ ap (λ x. out (x / d) st) (omega e)))
+        (λ z. let p : 0 < d = omega ((ltb-eq-true_iff h d).0 q) in
+          (3, first 3 ∙ zero_or 3 false z ∙ full 2 h (a * b % W) 0 d b a st l ∙ ap (λ x. cond (eqb (bit x) 0) no (F 2 FITS (h ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) q
+            ∙ fits 1 h (a * b % W) 0 d b a st l ∙ leaves (divided h (a * b % W) (over d (a * b)) d) (d / bit_and d (minus 0 d)) b a st l
+            ∙ ap (λ x. out (divided h (a * b % W) (cond x 0 (a * b % d)) d) st) ((eqb-eq-false_iff d 0).1 (λ y. absurd (omega (y, p)))) ∙ ap (λ x. out x st) (divides (a * b) d ((ltb-eq-true_iff h d).0 q) u))))
+      wrong : ltb h d ≡ false → Goal (ltb h d)
+      wrong q = subst Goal (sym q) (by_case _ (eqb h 0)
+        (λ z. let e : h ≡ 0 = (eqb-eq-true_iff h 0).0 z in
+          (0, first 0 ∙ zero_or 0 true z ∙ ap (λ x. cond (eqb (bit x) 0) no (F 0 WORD (h ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) ((ltb-eq-false_iff 0 d).1 (omega (e, (ltb-eq-false_iff h d).0 q)))))
+        (λ z. (1, first 1 ∙ zero_or 1 false z ∙ full 0 h (a * b % W) 0 d b a st l ∙ ap (λ x. cond (eqb (bit x) 0) no (F 0 FITS (h ∷ a * b % W ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) q)))
+
+-- Where the other function goes on, where it looks at the remainder, and where it adds one.
+abbrev BACK : ℕ
+BACK = pushed table MUL_DIV_UP 1
+abbrev LOOKS : ℕ
+LOOKS = leads table BACK 0
+abbrev ADDS : ℕ
+ADDS = leads table LOOKS 1
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (E : ℕ → List ℕ → World Rest → Result (World Rest) (Ending Rest)) (v : World Rest) where
+  abbrev I : Instructions (World Rest) (Ending Rest)
+  I = evm O (writing false C)
+  abbrev End : Type 0
+  End = Result (World Rest) (Ending Rest)
+  abbrev F' : ℕ → ℕ → List ℕ → World Rest → End
+  F' n = flow_over I E table n
+  abbrev stop : End
+  stop = halted (reverts 0 (fetch 0 v.memory 0))
+  abbrev ready : ℕ → List ℕ → End
+  ready y st = pace I E returns 0 (y ∷ st) v
+
+  calls : (n a b d : ℕ) → (st : List ℕ) → len st ≤ 800 → F' (suc n) MUL_DIV_UP (d ∷ b ∷ a ∷ st) v ≡ F' n MUL_DIV (d ∷ b ∷ a ∷ BACK ∷ 0 ∷ d ∷ b ∷ a ∷ st) v
+  calls n a b d st l = block-is I E table n MUL_DIV_UP _ refl (d ∷ b ∷ a ∷ st) v (omega l)
+
+  goes_on : (n q a b d : ℕ) → (st : List ℕ) → len st ≤ 800 → F' (suc n) BACK (q ∷ 0 ∷ d ∷ b ∷ a ∷ st) v ≡ cond (eqb d 0) (halted (reverts 0 0)) (F' n LOOKS (d ∷ 0 ∷ q ∷ d ∷ b ∷ a ∷ st) v)
+  goes_on n q a b d st l = block-is I E table n BACK _ refl (q ∷ 0 ∷ d ∷ b ∷ a ∷ st) v (omega l)
+
+  looks : (n q a b d : ℕ) → (st : List ℕ) → len st ≤ 800 → F' (suc n) LOOKS (d ∷ 0 ∷ q ∷ d ∷ b ∷ a ∷ st) v ≡
+    cond (eqb (bit (eqb (bit (ltb 0 (over d (a * b)))) 0)) 0) (cond (eqb (bit (ltb q (W - 1))) 0) stop (F' n ADDS (q ∷ d ∷ b ∷ a ∷ st) v)) (F' n OUT (q ∷ d ∷ b ∷ a ∷ st) v)
+  unfolding binary unary
+  looks n q a b d st l = block-is I E table n LOOKS _ refl (d ∷ 0 ∷ q ∷ d ∷ b ∷ a ∷ st) v (omega l)
+
+  adds : (q a b d : ℕ) → (st : List ℕ) → len st ≤ 800 → F' 1 ADDS (q ∷ d ∷ b ∷ a ∷ st) v ≡ ready ((1 + q) % W) st
+  unfolding binary
+  adds q a b d [] l = block-is I E table 0 ADDS _ refl (q ∷ d ∷ b ∷ a ∷ []) v omega
+  adds q a b d (r ∷ st) l = block-is I E table 0 ADDS _ refl (q ∷ d ∷ b ∷ a ∷ r ∷ st) v (omega l)
+
+  -- After the division.
+  rounds : (a b d : ℕ) → 0 < d → down a b d < W → (st : List ℕ) → len st ≤ 800 → F' 3 BACK (down a b d ∷ 0 ∷ d ∷ b ∷ a ∷ st) v ≡ cond (eqb (bit (ltb (up a b d) W)) 0) stop (ready (up a b d) st)
+  rounds a b d p s st l =
+    goes_on 2 q a b d st l ∙ ap (λ t. cond t (halted (reverts 0 0)) (F' 2 LOOKS (d ∷ 0 ∷ q ∷ d ∷ b ∷ a ∷ st) v)) not_zero ∙ looks 1 q a b d st l
+      ∙ ap (λ t. tested (cond t 0 (a * b % d))) not_zero ∙ by_case _ (ltb 0 (a * b % d)) more even
+    where
+      q : ℕ
+      q = down a b d
+      not_zero : eqb d 0 ≡ false
+      not_zero = (eqb-eq-false_iff d 0).1 (λ y. absurd (omega (y, p)))
+      tested : ℕ → End
+      tested r = cond (eqb (bit (eqb (bit (ltb 0 r)) 0)) 0) (cond (eqb (bit (ltb q (W - 1))) 0) stop (F' 1 ADDS (q ∷ d ∷ b ∷ a ∷ st) v)) (F' 1 OUT (q ∷ d ∷ b ∷ a ∷ st) v)
+      Goal : Bool → Type 0
+      Goal t = cond (eqb (bit (eqb (bit t) 0)) 0) (cond (eqb (bit (ltb q (W - 1))) 0) stop (F' 1 ADDS (q ∷ d ∷ b ∷ a ∷ st) v)) (F' 1 OUT (q ∷ d ∷ b ∷ a ∷ st) v)
+        ≡ cond (eqb (bit (ltb (q + bit t) W)) 0) stop (ready (q + bit t) st)
+      end : (x : ℕ) → (t : Bool) → ltb x W ≡ t → cond (eqb (bit t) 0) stop (ready x st) ≡ cond (eqb (bit (ltb x W)) 0) stop (ready x st)
+      end x t e = ap (λ t. cond (eqb (bit t) 0) stop (ready x st)) (sym e)
+      more : ltb 0 (a * b % d) ≡ true → Goal (ltb 0 (a * b % d))
+      more t = subst Goal (sym t) (by_case _ (ltb q (W - 1))
+        (λ u. ap (λ t. cond (eqb (bit t) 0) stop (F' 1 ADDS (q ∷ d ∷ b ∷ a ∷ st) v)) u ∙ adds q a b d st l ∙ ap (λ x. ready x st) {x = (1 + q) % W} {y = q + 1} (omega ((ltb-eq-true_iff q (W - 1)).0 u))
+          ∙ end (q + 1) true ((ltb-eq-true_iff (q + 1) W).1 (omega ((ltb-eq-true_iff q (W - 1)).0 u))))
+        (λ u. ap (λ t. cond (eqb (bit t) 0) stop (F' 1 ADDS (q ∷ d ∷ b ∷ a ∷ st) v)) u ∙ end (q + 1) false ((ltb-eq-false_iff (q + 1) W).1 (omega ((ltb-eq-false_iff q (W - 1)).0 u)))))
+      even : ltb 0 (a * b % d) ≡ false → Goal (ltb 0 (a * b % d))
+      even t = subst Goal (sym t) (leaves O C E v q d b a st (omega l) ∙ ap (λ x. ready x st) {x = q} {y = q + 0} omega ∙ end (q + 0) true ((ltb-eq-true_iff (q + 0) W).1 (omega s)))
+
+  pub mul_div_up : (a b d : ℕ) → a < W → b < W → d < W → (st : List ℕ) → len st ≤ 800 → (n : ℕ) × (F' (suc n) MUL_DIV_UP (d ∷ b ∷ a ∷ st) v ≡ cond (eqb (up_room a b d) 0) stop (ready (up a b d) st))
+  mul_div_up a b d s t u st l =
+    let r : (n : ℕ) × (flow_over I (F' 3) table (suc n) MUL_DIV (d ∷ b ∷ a ∷ BACK ∷ 0 ∷ d ∷ b ∷ a ∷ st) v ≡ cond (eqb (room a b d) 0) stop (pace I (F' 3) returns 0 (down a b d ∷ BACK ∷ 0 ∷ d ∷ b ∷ a ∷ st) v)) =
+      mul_div O C (F' 3) v a b d s t u (BACK ∷ 0 ∷ d ∷ b ∷ a ∷ st) (omega l) in
+    (suc (r.0) + 3, calls (suc (r.0) + 3) a b d st l ∙ (λ i. sym (over-over I E table (suc (r.0)) 3) i MUL_DIV (d ∷ b ∷ a ∷ BACK ∷ 0 ∷ d ∷ b ∷ a ∷ st) v) ∙ r.1 ∙ by_case _ (ltb (a * b / W) d)
+      (λ q. subst (λ t. cond (eqb (bit t) 0) stop (F' 3 BACK (down a b d ∷ 0 ∷ d ∷ b ∷ a ∷ st) v) ≡ cond (eqb (bit (t && ltb (up a b d) W)) 0) stop (ready (up a b d) st)) (sym q)
+        (let p : a * b / W < d = (ltb-eq-true_iff _ _).0 q in rounds a b d (omega p) (one_word (a * b) d p) st l))
+      (λ q. subst (λ t. cond (eqb (bit t) 0) stop (F' 3 BACK (down a b d ∷ 0 ∷ d ∷ b ∷ a ∷ st) v) ≡ cond (eqb (bit (t && ltb (up a b d) W)) 0) stop (ready (up a b d) st)) (sym q) refl))
+
+abbrev part_of : ℕ → ℕ → Part
+part_of l k = record { label = l; name = k; takes = 3; well = returns; ill = refuses }
+
+-- That these are the names of what the two functions do.
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  abbrev J : Instructions (World Rest) (Ending Rest)
+  J = evm O (writing false C)
+
+  gone : (E : ℕ → List ℕ → World Rest → Result (World Rest) (Ending Rest)) → (v : World Rest) → (st : List ℕ) → len st ≤ 800 → (t : Bool) → (x : Result (World Rest) (Ending Rest)) →
+    cond (eqb (bit t) 0) (stop O C E v) x ≡ cond (eqb (bit t) 0) (pace J E refuses 0 st v) x
+  gone E v st s t x = ap (λ y. cond (eqb (bit t) 0) y x) (sym (loose-is J E refuses 0 st v (omega s)))
+
+  down-fits : Fits J table names (part_of MUL_DIV 0)
+  down-fits E xs st v h w l = three xs h w (λ d b a ld lb la e.
+    subst (λ xs. (n : ℕ) × (flow_over J E table (suc n) MUL_DIV (xs ++ st) v ≡ done_by J names (part_of MUL_DIV 0) E xs st v)) (sym e)
+      (let r : _ = mul_div O C E v a b d la lb ld st (omega l) in
+        (r.0, r.1 ∙ gone E v st l (ltb (a * b / W) d) _
+          ∙ matches J E given (part_of MUL_DIV 0) d b a (down a b d) (ltb (a * b / W) d) ld lb la st v refl refl (λ q. one_word (a * b) d ((ltb-eq-true_iff _ _).0 q)))))
+
+  up-fits : Fits J table names (part_of MUL_DIV_UP 2)
+  up-fits E xs st v h w l = three xs h w (λ d b a ld lb la e.
+    subst (λ xs. (n : ℕ) × (flow_over J E table (suc n) MUL_DIV_UP (xs ++ st) v ≡ done_by J names (part_of MUL_DIV_UP 2) E xs st v)) (sym e)
+      (let r : _ = mul_div_up O C E v a b d la lb ld st l in
+        (r.0, r.1 ∙ gone E v st l (ltb (a * b / W) d && ltb (up a b d) W) _
+          ∙ matches J E given (part_of MUL_DIV_UP 2) d b a (up a b d) (ltb (a * b / W) d && ltb (up a b d) W) ld lb la st v refl refl (λ q. (ltb-eq-true_iff _ _).0 ((both_true _ _ q).1)))))
+
+abbrev pub parts : List Part
+parts = part_of MUL_DIV 0 ∷ part_of MUL_DIV_UP 2 ∷ []
+
+pub parts-fit : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → C.reads ≡ false → All_fit (evm O C) table names parts
+parts-fit O C h = subst (λ t. All_fit (evm O (writing t C)) table names parts) (sym h) (down-fits O C, (up-fits O C, tt))
+
+pub cut-right : {Rest : Type 0} → Outside Rest → (C : Call) → C.reads ≡ false → Unit {0}
+cut-right O C h = tt
+
+-- Whom the pool takes for its factory, and what it trades.
+abbrev pub factory : Call → ℕ
+factory C = 0x1f98431c8ad98523631ae4a59f267346ea31f984
+abbrev pub token0 : Call → ℕ
+token0 C = 0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48
+abbrev pub token1 : Call → ℕ
+token1 C = 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2
+abbrev pub FACTORY : Exp
+FACTORY = num 0x1f98431c8ad98523631ae4a59f267346ea31f984
+abbrev pub TOKEN0 : Exp
+TOKEN0 = num 0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48
+abbrev pub TOKEN1 : Exp
+TOKEN1 = num 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2
+pub factory-is : {Rest : Type 0} → (G : Scene Rest) → eval G FACTORY ≡ factory G.call
+factory-is G = refl
+pub token0-is : {Rest : Type 0} → (G : Scene Rest) → eval G TOKEN0 ≡ token0 G.call
+token0-is G = refl
+pub token1-is : {Rest : Type 0} → (G : Scene Rest) → eval G TOKEN1 ≡ token1 G.call
+token1-is G = refl
+
+-- What it takes of a million, and what it is itself.
+abbrev pub fee : Call → ℕ
+fee C = 500
+abbrev pub FEE : Exp
+FEE = num 500
+pub fee-is : {Rest : Type 0} → (G : Scene Rest) → eval G FEE ≡ fee G.call
+fee-is G = refl
+abbrev pub SELF : Exp
+SELF = num 0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640
+
+-- Where the pool keeps what it owes on a position of the caller's between two ticks, as this compiler works it out.
+abbrev tick : Exp → Exp
+tick a = duo 6 (duo 4 (duo 27 (num 232) a) (num (2 ^ 232))) (num (2 ^ 24))
+abbrev whole_number : Exp → Exp
+whole_number a = duo 11 (num 2) a
+abbrev owed_on : Exp → Exp → Exp
+owed_on lower upper = duo 1 (num 3) (hashed (part 32 (hashed (part 20 (duo 6 (duo 4 (duo 22 (num (2 ^ 256 - 2 ^ 96)) (duo 27 (num 96) (atom 0))) (num (2 ^ 96))) (num (2 ^ 160))) (part 3 (tick lower) (part 3 (tick upper) empty)))) (part 32 (num 7) empty)))
+abbrev pub POSITION : Exp
+POSITION = owed_on (whole_number (whole_number (input (num 36)))) (whole_number (whole_number (input (num 68))))
+-- The same in `burn`.
+abbrev pub BURNT : Exp
+BURNT = owed_on (whole_number (whole_number (whole_number (input (num 4))))) (whole_number (whole_number (whole_number (input (num 36)))))
+
+-- The stretches of the pool's work that have a proof of their own: what brings a position up to date, for `burn` and
+-- for `mint`, and the steps of `swap`, from its first one on. This is what is on the stack and in memory when one of
+-- them begins and when it ends, as this compiler has it. A check finds whether that is so.
+
+-- at UPDATES: dest ∷ push 1 1 ∷ op 84 ∷ push 1 2 ∷ op 84 ∷ swap 1 ∷ swap 2 ∷ pop ∷ swap 0 ∷ push 1 0 ∷ dup 0 ∷ push 1 15 ∷ dup 7
+-- at UPDATED: dest ∷ swap 3 ∷ pop ∷ dup 4 ∷ push 1 96 ∷ op 1 ∷ op 81 ∷ push 1 15 ∷ op 11 ∷ push 1 0 ∷ op 20
+-- at BURNS: dest ∷ swap 2 ∷ pop ∷ swap 2 ∷ pop ∷ swap 2 ∷ pop ∷ dup 1 ∷ push 1 0 ∷ op 3 ∷ swap 4 ∷ pop
+-- at MINTS: dest ∷ swap 2 ∷ pop ∷ swap 2 ∷ pop ∷ pop ∷ dup 1 ∷ swap 3 ∷ pop ∷ dup 0 ∷ swap 2 ∷ pop ∷ push 1 0 ∷ dup 0
+-- at STEPS: dest ∷ dup 0 ∷ op 81 ∷ op 21 ∷ dup 0 ∷ op 21 ∷ swap 0 ∷ push 2 _ ∷ jumpi ∷ pop ∷ dup 8 ∷ push 1 1 ∷ push 1 1
+-- at SWAPS: dest ∷ swap 0 ∷ swap 6 ∷ pop ∷ swap 4 ∷ pop ∷ dup 10 ∷ op 21 ∷ push 2 _ ∷ jumpi
+
+-- A word that stays as it was, with so many above it.
+abbrev same : ℕ → Span
+same k = record { lo = 0; hi = W - 1; grows = false; tag = suc k; above = 0 }
+
+-- Bringing up to date the position whose place is on top, to go on there. Memory is used from 538 on.
+abbrev updating : ℕ → Stage
+updating l = record { label = UPDATES; until = l; forks = false;
+  takes = same 0 ∷ just 0 ∷ ANY ∷ ANY ∷ ANY ∷ ANY ∷ ANY ∷ just UPDATED ∷ just 256 ∷ just 0 ∷ just 0 ∷ just 0 ∷ just 128 ∷ just l ∷ [];
+  finds = (64, rising 538) ∷ []; keeps = (96, 256) ∷ [];
+  gives = ANY ∷ ANY ∷ same 0 ∷ []; leaves = (64, record { lo = 538; hi = 1100; grows = true; tag = 0; above = 0 }) ∷ [] }
+abbrev pub BURN : List Stage
+BURN = updating BURNS ∷ []
+abbrev pub MINT : List Stage
+MINT = updating MINTS ∷ []
+abbrev kept_words : List Span
+kept_words = same 6 ∷ same 7 ∷ same 8 ∷ same 9 ∷ same 10 ∷ same 11 ∷ []
+abbrev pub SWAP : List Stage
+SWAP = record { label = STEPS; until = SWAPS; forks = false;
+  takes = just 544 ∷ same 1 ∷ just 352 ∷ just 128 ∷ just 0 ∷ just 0 ∷ kept_words; finds = (64, rising 768) ∷ []; keeps = (96, 128) ∷ [];
+  gives = ANY ∷ ANY ∷ just 544 ∷ same 1 ∷ just 352 ∷ just 128 ∷ just 0 ∷ just 0 ∷ kept_words; leaves = (64, rising 768) ∷ [] } ∷ []
+
+-- Which of the words there are the position's owner, its ticks and the change of its liquidity, and which of those that
+-- come out are the amounts of the two tokens.
+abbrev pub WHO : ℕ
+WHO = 6
+abbrev pub LOWER : ℕ
+LOWER = 5
+abbrev pub UPPER : ℕ
+UPPER = 4
+abbrev pub CHANGE : ℕ
+CHANGE = 3
+abbrev pub WORTH0 : ℕ
+WORTH0 = 1
+abbrev pub WORTH1 : ℕ
+WORTH1 = 0
+abbrev pub TRADED0 : ℕ
+TRADED0 = 1
+abbrev pub TRADED1 : ℕ
+TRADED1 = 0

@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The functions that touch no market: each writes at most one slot, which is no market's.
+from lifter.Terms use atom, input, num
+from package.proofs.Books use Book
+from package.proofs.Calls use calling, under
+from package.proofs.Rules use Right_for_others
+from std.List use [], ◌∷◌
+from std.Path use refl
+
+pub setOwner-right : Right_for_others (calling 0x13af4035) (num 0 ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setOwner-right = (refl, refl)
+pub setFeeRecipient-right : Right_for_others (calling 0xe74b981b) (num 1 ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setFeeRecipient-right = (refl, refl)
+pub enableIrm-right : Right_for_others (calling 0x5a64f51e) (under (input (num 4)) (num 4) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+enableIrm-right = (refl, refl)
+pub enableLltv-right : Right_for_others (calling 0x4d98a93b) (under (input (num 4)) (num 5) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+enableLltv-right = (refl, refl)
+pub setAuthorization-right : Right_for_others (calling 0xeecea000) (under (input (num 4)) (under (atom 0) (num 6)) ∷ []) ([])
+unfolding lifter.World.binary lifter.World.unary
+setAuthorization-right = (refl, refl)
+
+-- A flash loan moves tokens but nothing in the books: what was sent out has come back by the end.
+abbrev pub LENT : Book
+LENT = record { plus = []; minus = []; token = input (num 4); other = num 0; receiver = atom 0 }
+pub flashLoan-right : Right_for_others (calling 0xe0232b42) ([]) (LENT ∷ [])
+unfolding lifter.World.binary lifter.World.unary
+flashLoan-right = (refl, refl)
+
+-- These only look.
+pub owner-right : Right_for_others (calling 0x8da5cb5b) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+owner-right = (refl, refl)
+pub feeRecipient-right : Right_for_others (calling 0x46904840) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+feeRecipient-right = (refl, refl)
+pub position-right : Right_for_others (calling 0x93c52062) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+position-right = (refl, refl)
+pub market-right : Right_for_others (calling 0x5c60e39a) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+market-right = (refl, refl)
+pub isIrmEnabled-right : Right_for_others (calling 0xf2b863ce) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+isIrmEnabled-right = (refl, refl)
+pub isLltvEnabled-right : Right_for_others (calling 0xb485f3b8) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+isLltvEnabled-right = (refl, refl)
+pub isAuthorized-right : Right_for_others (calling 0x65e4ad9e) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+isAuthorized-right = (refl, refl)
+pub nonce-right : Right_for_others (calling 0x70ae92d2) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+nonce-right = (refl, refl)
+pub idToMarketParams-right : Right_for_others (calling 0x2c3c9157) ([]) ([])
+unfolding lifter.World.binary lifter.World.unary
+idToMarketParams-right = (refl, refl)

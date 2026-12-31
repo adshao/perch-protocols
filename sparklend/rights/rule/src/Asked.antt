@@ -1,0 +1,202 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The pool's tokens as those who are asked. In front, what somebody has was only said to be somewhere. Here it is in the storage of
+-- the tokens, and what a token makes of a request is a run of its code. So what the pool's rule asks of the tokens follows from what
+-- their code does.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Entries use some-same
+from lifter.Kept use Among, calls_to
+from lifter.Machine use Code, at, ended, nth, run
+from lifter.Places use both_true, by_case
+from lifter.Terms use Ordinary, Words
+from lifter.World use Call, Chain, Outside, Request, W, begun, evm, fetch, gives_back
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from rights.Asking use Asks
+from rights.Held use entry, under
+from rights.Inside use inside
+from rights.Rights use All_given, Given, Request_as, Rightful_request, Rights, address, caller, named, says
+from rights.Spared use Accounts, No_worse, Nobody_else, Takes_from, listed_for, one_of
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The tokens of each asset, the deposits' and the debts', and the storage of each contract in what isn't the pool's own.
+pub record Tokens (Rest : Type 0) : Type 0 where
+  pub deposits : ℕ → ℕ
+  pub debts : ℕ → ℕ
+  pub store : ℕ → Rest → ℕ → ℕ
+
+-- What somebody has, as the tokens keep it: shares, not amounts.
+abbrev pub accounts : {Rest : Type 0} → Outside Rest → Tokens Rest → Accounts Rest
+accounts O T = record {
+  deposit = λ t u r. T.store (T.deposits t) r (entry O 52 u) % 2 ^ 128;
+  debt = λ t u r. T.store (T.debts t) r (entry O 56 u) % 2 ^ 128;
+  allowed = λ t u b r. T.store (T.debts t) r (under O 54 u b) }
+
+abbrev pub MINT : ℕ
+MINT = 0xB3F1C93D
+-- What only a signature or the start of a token allows: `delegationWithSig`, and `initialize` of either token. The pool never asks for
+-- it. A list is tidy if that is so, if all its requests are CALLs, if each request at somebody's expense names the caller or an address
+-- first, and if a mint names the caller as the one who asks for it, or the same address twice, so that they get what they ask for.
+abbrev NEVER : List ℕ
+NEVER = 0x0B52D558 ∷ 0xC222EC8A ∷ 0x183FB413 ∷ []
+abbrev whom : Bool → List Given → Bool
+whom mint (says caller ∷ gs) = true
+whom false (says (address n) ∷ gs) = true
+whom true (says (address n) ∷ says (address k) ∷ gs) = eqb n k
+whom _ _ = false
+abbrev pub HARMS : List ℕ
+HARMS = 0xD7020D0A ∷ 0xF866C319 ∷ MINT ∷ 0x23B872DD ∷ []
+abbrev tidy_one : Request_as → Bool
+tidy_one a = (eqb a.kind 241 && ltb a.function (2 ^ 32)) && (cond (one_of NEVER a.function) false true && cond (one_of HARMS a.function) (whom (eqb a.function MINT) a.words) true)
+abbrev pub tidy : List Request_as → Bool
+tidy [] = true
+tidy (a ∷ rs) = tidy_one a && tidy rs
+abbrev pub all_tidy : List (ℕ × Rights) → Bool
+all_tidy [] = true
+all_tidy (x ∷ xs) = tidy x.1.requests && all_tidy xs
+
+-- What a request of a tidy list is.
+pub record Tidy (C : Call) (u : ℕ) (r : Request) : Type 0 where
+  pub function : ℕ
+  pub words : List ℕ
+  pub asked : Asks r 241 function words
+  pub short : function < 2 ^ 32
+  pub never : one_of NEVER function ≡ false
+  -- If it is at somebody's expense, then that isn't `u`, and a mint is asked for by the caller, or by who gets it.
+  pub spares : one_of HARMS function ≡ true → (x : ℕ) × ((nth 0 words ≡ some x) × ((x < 2 ^ 160) × ((x ≡ u → ⊥) × (function ≡ MINT → (x ≡ C.caller) ⊎ (nth 1 words ≡ some x)))))
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (u : ℕ) (Come : Chain Rest → Type 0) (r : Request) (free : Takes_from u r → ⊥) where
+  pub tidied : (rs : List Request_as) → tidy rs ≡ true → Rightful_request O C Come rs r → Tidy C u r
+  tidied [] h w = absurd w
+  tidied (a ∷ rs) h (inr w) = tidied rs ((both_true _ _ h).1) w
+  tidied (a ∷ rs) h (inl (to, (xs, (asked, all)))) =
+    let v : _ = both_true _ _ ((both_true _ _ h).0) in let k : _ = both_true _ _ (v.0) in let n : _ = both_true _ _ (v.1) in
+    let theirs : Asks r 241 a.function xs = subst (λ o. Asks r o a.function xs) ((eqb-eq-true_iff _ _).0 (k.0)) asked in
+    record { function = a.function; words = xs; asked = theirs; short = (ltb-eq-true_iff _ _).0 (k.1); never = off (one_of NEVER a.function) (n.0);
+      spares = λ g. first (eqb a.function MINT) refl a.words (subst (λ b. cond b (whom (eqb a.function MINT) a.words) true ≡ true) g (n.1)) xs all theirs g }
+    where
+      off : (b : Bool) → cond b false true ≡ true → b ≡ false
+      off true q = absurd (grind_qf q)
+      off false q = refl
+      Found : List ℕ → Type 0
+      Found xs = (x : ℕ) × ((nth 0 xs ≡ some x) × ((x < 2 ^ 160) × ((x ≡ u → ⊥) × (a.function ≡ MINT → (x ≡ C.caller) ⊎ (nth 1 xs ≡ some x)))))
+      not_u : (x : ℕ) → (xs : List ℕ) → Asks r 241 a.function (x ∷ xs) → one_of HARMS a.function ≡ true → x ≡ u → ⊥
+      not_u x xs asked g e = free (a.function, (g, (xs, subst (λ y. Asks r 241 a.function (y ∷ xs)) e asked)))
+      first : (m : Bool) → eqb a.function MINT ≡ m → (gs : List Given) → whom m gs ≡ true → (xs : List ℕ) → All_given O C Come gs xs → Asks r 241 a.function xs → one_of HARMS a.function ≡ true → Found xs
+      first m q (says caller ∷ gs) w (x ∷ xs) all asked g = (x, (refl, (subst (λ t. t < 2 ^ 160) (sym (all.0)) ord.caller, (not_u x xs asked g, λ e. inl (all.0)))))
+      first false q (says (address n) ∷ gs) w (x ∷ xs) all asked g = (x, (refl, (subst (λ t. t < 2 ^ 160) (sym (all.0)) (mod-lt _ omega), (not_u x xs asked g, λ e. absurd ((eqb-eq-false_iff _ _).0 q e)))))
+      first true q (says (address n) ∷ says (address k) ∷ gs) w (x ∷ y ∷ xs) all asked g = (x, (refl, (subst (λ t. t < 2 ^ 160) (sym (all.0)) (mod-lt _ omega), (not_u x (y ∷ xs) asked g,
+        λ e. inr (ap some (all.1.0 ∙ sym (ap (λ n. named C (address n)) ((eqb-eq-true_iff n k).0 w)) ∙ sym (all.0)))))))
+      first m q gs w xs all asked g = absurd (grind_qf w)
+
+-- What it is for a contract's code to run when it is asked: in a world of its own, `I`, with the same hashes, from its own storage as
+-- it is then. The one who calls it is who asked, and the input is what they sent. A proxy in between changes none of this.
+pub record Ran {Rest : Type 0} (R2 : Type 0) (O : Outside Rest) (C : Call) (before after : ℕ → ℕ) (code : Code) (r : Request) : Type 0 where
+  pub I : Outside R2
+  pub D : Call
+  pub start : Chain R2
+  pub end : Chain R2
+  pub hash : I.hash ≡ O.hash
+  pub ordinary : Ordinary I D
+  pub words : Words start
+  pub size : D.size ≡ r.size
+  pub input : fetch D.size D.input 0 ≡ r.input
+  pub caller : D.caller ≡ C.self
+  pub before_is : start.storage ≡ before
+  pub after_is : end.storage ≡ after
+  pub ends : (m n b : ℕ) × (run (evm I D) code m (at 0 [] (begun I D start)) ≡ ended (gives_back n b end))
+
+-- What may have to be asked of such a run's own world.
+abbrev pub Around_run : Type 0 → Type 1
+Around_run R2 = (I : Outside R2) → (D : Call) → (c : Chain R2) → Ordinary I D → Words c → Type 0
+
+-- A contract with this code at an address. A CALL to it leaves its storage as it is, if it is undone, or is such a run, of which
+-- `Calm` holds too. That is for what has to be asked of the run's own world.
+-- It is said of all requests, but it matters only for those that the pool makes. A run looks at nothing else in `O`. So for a request
+-- that it doesn't make one may take a world in which that is undone, and there it holds.
+abbrev pub Token_at : {Rest : Type 0} → (R2 : Type 0) → Outside Rest → Call → (Rest → ℕ → ℕ) → ℕ → Code → (Around_run R2) → Type 0
+Token_at {Rest = Rest} R2 O C store a code Calm = (r : Request) → r.kind ≡ 241 → r.target ≡ a % W → (d : Chain Rest) → Words d →
+  (store d.rest ≡ store (O.calls r d).chain.rest) ⊎ ((x : Ran R2 O C (store d.rest) (store (O.calls r d).chain.rest) code r) × Calm x.I x.D x.start x.ordinary x.words)
+
+-- What such a run finds in its input.
+mod _ {Rest R2 : Type 0} {O : Outside Rest} {C : Call} {before after : ℕ → ℕ} {code : Code} {r : Request} (u : ℕ) (t : Tidy C u r) (x : Ran R2 O C before after code r) where
+  reads : Among (calls_to t.function) x.D × ((k y : ℕ) → nth k t.words ≡ some y → fetch 32 x.D.input (4 + 32 * k) ≡ y)
+  reads = inside x.I x.D x.D r (record { ordinary = x.ordinary; size = x.size; input = x.input; caller = refl; self = refl }) 241 t.function t.words t.short t.asked
+  pub long-enough : ltb x.D.size 4 ≡ false
+  long-enough = reads.0.0
+  -- The function that runs is the one that was asked for.
+  pub the-function : (n : ℕ) → n < 2 ^ 32 → Among (calls_to n) x.D → t.function ≡ n
+  the-function n l to = sym (mod-eq_of_lt (omega t.short)) ∙ sym (reads.0.1) ∙ to.1 ∙ mod-eq_of_lt (omega l)
+  pub first-word : one_of HARMS t.function ≡ true → (named x.D (address 4) ≡ u → ⊥) × (t.function ≡ MINT → (named x.D (address 4) ≡ C.caller) ⊎ (named x.D (address 36) ≡ named x.D (address 4)))
+  first-word g = let s : _ = t.spares g in let e : named x.D (address 4) ≡ s.0 = ap (λ z. z % 2 ^ 160) (reads.1 0 (s.0) (s.1.0)) ∙ mod-eq_of_lt (s.1.1.0) in
+    (λ q. s.1.1.1.0 (sym e ∙ q), λ m. either (reads.1 0 (s.0) (s.1.0)) e (s.1.1.1.1 m))
+    where
+      either : {z : ℕ} → fetch 32 x.D.input 4 ≡ z → named x.D (address 4) ≡ z → (z ≡ C.caller) ⊎ (nth 1 t.words ≡ some z) → (named x.D (address 4) ≡ C.caller) ⊎ (named x.D (address 36) ≡ named x.D (address 4))
+      either a e (inl h) = inl (e ∙ h)
+      either a e (inr h) = inr (ap (λ z. z % 2 ^ 160) (reads.1 1 _ h ∙ sym a))
+  pub not-never : (n : ℕ) → n < 2 ^ 32 → one_of NEVER n ≡ true → Among (calls_to n) x.D → ⊥
+  not-never n l g to = grind_qf (t.never, g, ap (one_of NEVER) (the-function n l to))
+  pub harms : (n : ℕ) → n < 2 ^ 32 → one_of HARMS n ≡ true → Among (calls_to n) x.D → named x.D (address 4) ≡ u → ⊥
+  harms n l g to = (first-word (ap (one_of HARMS) (the-function n l to) ∙ g)).0
+  pub asks-for-self : Among (calls_to MINT) x.D → (named x.D (address 4) ≡ C.caller) ⊎ (named x.D (address 36) ≡ named x.D (address 4))
+  asks-for-self to = (first-word (ap (one_of HARMS) (the-function MINT omega to))).1 (the-function MINT omega to)
+
+mod _ {Rest R2 : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (T : Tokens Rest) (u : ℕ) where
+  abbrev A : Accounts Rest
+  A = accounts O T
+  abbrev pub Deposit_kept : ℕ → Rest → Rest → Type 0
+  Deposit_kept t d e = A.deposit t u d ≤ A.deposit t u e
+  abbrev pub Debt_kept : ℕ → Rest → Rest → Type 0
+  Debt_kept t d e = A.debt t u e + A.allowed t u C.caller e ≤ A.debt t u d + A.allowed t u C.caller d
+
+  -- What is left to ask of others: that being asked for something isn't a way to change what `u` has in a token that wasn't asked. It is
+  -- the same as before, only that it is no longer said of the token that is asked.
+  abbrev pub Elsewhere : Chain Rest → Rights → Type 0
+  Elsewhere c S = (d : Chain Rest) → Words d → No_worse A u C.caller c d → (r : Request) → Rightful_request O C (No_worse A u C.caller c) S.requests r → (Takes_from u r → ⊥) → (t : ℕ) →
+    ((r.target ≡ T.deposits t % W → ⊥) → Deposit_kept t d.rest (O.calls r d).chain.rest) × ((r.target ≡ T.debts t % W → ⊥) → Debt_kept t d.rest (O.calls r d).chain.rest)
+
+  -- What the code of a token has to do, when it runs so.
+  abbrev pub Keeps_deposits : Code → (Around_run R2) → Type 0
+  Keeps_deposits code Calm = (before after : ℕ → ℕ) → (r : Request) → Tidy C u r → (x : Ran R2 O C before after code r) → Calm x.I x.D x.start x.ordinary x.words →
+    before (entry O 52 u) % 2 ^ 128 ≤ after (entry O 52 u) % 2 ^ 128
+  abbrev pub Keeps_debts : Code → (Around_run R2) → Type 0
+  Keeps_debts code Calm = (before after : ℕ → ℕ) → (r : Request) → Tidy C u r → (x : Ran R2 O C before after code r) → Calm x.I x.D x.start x.ordinary x.words →
+    after (entry O 56 u) % 2 ^ 128 + after (under O 54 u C.caller) ≤ before (entry O 56 u) % 2 ^ 128 + before (under O 54 u C.caller)
+
+  -- Then nobody else makes `u` worse off either, if they don't by a token that they weren't asked for.
+  pub nobody-else : (S : Rights) → tidy S.requests ≡ true → (c : Chain Rest) → (deposit_code debt_code : Code) → (Calm_1 Calm_2 : Around_run R2) →
+    Keeps_deposits deposit_code Calm_1 → Keeps_debts debt_code Calm_2 →
+    ((t : ℕ) → Token_at R2 O C (T.store (T.deposits t)) (T.deposits t) deposit_code Calm_1 × Token_at R2 O C (T.store (T.debts t)) (T.debts t) debt_code Calm_2) →
+    Elsewhere c S → Nobody_else O C A u c S
+  nobody-else S neat c deposit_code debt_code Calm_1 Calm_2 one two there others d w now r asked free t =
+    (by_case _ (eqb r.target (T.deposits t % W)) (λ q. first ((eqb-eq-true_iff _ _).0 q)) (λ q. rest.0 ((eqb-eq-false_iff _ _).0 q)),
+     by_case _ (eqb r.target (T.debts t % W)) (λ q. second ((eqb-eq-true_iff _ _).0 q)) (λ q. rest.1 ((eqb-eq-false_iff _ _).0 q)))
+    where
+      rest : ((r.target ≡ T.deposits t % W → ⊥) → Deposit_kept t d.rest (O.calls r d).chain.rest) × ((r.target ≡ T.debts t % W → ⊥) → Debt_kept t d.rest (O.calls r d).chain.rest)
+      rest = others d w now r asked free t
+      y : Tidy C u r
+      y = tidied O C ord u (No_worse A u C.caller c) r free S.requests neat asked
+      first : r.target ≡ T.deposits t % W → Deposit_kept t d.rest (O.calls r d).chain.rest
+      first e = go ((there t).0 r y.asked.kind e d w)
+        where
+          go : (T.store (T.deposits t) d.rest ≡ T.store (T.deposits t) (O.calls r d).chain.rest) ⊎ ((x : Ran R2 O C (T.store (T.deposits t) d.rest) (T.store (T.deposits t) (O.calls r d).chain.rest) deposit_code r) × Calm_1 x.I x.D x.start x.ordinary x.words) → Deposit_kept t d.rest (O.calls r d).chain.rest
+          go (inl same) = subst (λ s. T.store (T.deposits t) d.rest (entry O 52 u) % 2 ^ 128 ≤ s (entry O 52 u) % 2 ^ 128) same omega
+          go (inr (x, calm)) = one _ _ r y x calm
+      second : r.target ≡ T.debts t % W → Debt_kept t d.rest (O.calls r d).chain.rest
+      second e = go ((there t).1 r y.asked.kind e d w)
+        where
+          go : (T.store (T.debts t) d.rest ≡ T.store (T.debts t) (O.calls r d).chain.rest) ⊎ ((x : Ran R2 O C (T.store (T.debts t) d.rest) (T.store (T.debts t) (O.calls r d).chain.rest) debt_code r) × Calm_2 x.I x.D x.start x.ordinary x.words) → Debt_kept t d.rest (O.calls r d).chain.rest
+          go (inl same) = subst (λ s. s (entry O 56 u) % 2 ^ 128 + s (under O 54 u C.caller) ≤ T.store (T.debts t) d.rest (entry O 56 u) % 2 ^ 128 + T.store (T.debts t) d.rest (under O 54 u C.caller)) same omega
+          go (inr (x, calm)) = two _ _ r y x calm
+
+-- Each list of a table that is tidy.
+pub tidy-at : (T : List (ℕ × Rights)) → all_tidy T ≡ true → (f : ℕ) → (S : Rights) → listed_for T f ≡ some S → tidy S.requests ≡ true
+tidy-at [] h f S e = absurd (grind_qf e)
+tidy-at (x ∷ xs) h f S e = go (tidy-at xs ((both_true _ _ h).1) f S) (eqb x.0 f) e
+  where
+    go : (listed_for xs f ≡ some S → tidy S.requests ≡ true) → (t : Bool) → cond t (some x.1) (listed_for xs f) ≡ some S → tidy S.requests ≡ true
+    go rest true e = subst (λ (R : Rights). tidy R.requests ≡ true) (some-same e) ((both_true _ _ h).0)
+    go rest false e = rest e

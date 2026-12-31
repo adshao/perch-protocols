@@ -1,0 +1,162 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Changed from morpho/proofs/src/Every.antt.
+-- What holds of every run of the market's bytecode, whatever is sent and whatever other contracts do.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Course use Course, Rule, whole
+from lifter.Places use Facts, Known
+from lifter.Terms use Exp, atom, Ordinary, Scene, Words, eval, input, num
+from lifter.World use Call, Chain, Outside, Request, W, binary, bit, fetch
+from native.Bool use ltb-eq-false_iff
+from native.Nat use mod-eq_of_lt
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from package.proofs.Books use Covered, Gauge, Tokens, amount, covered, ins, outs, tokens_of
+from package.proofs.Borrowing use borrow-right
+from package.proofs.Expiry use Evens, Forced, expiry
+from package.proofs.Calls use liquidateExpiredUSL, loan, Entry, MARKET, accrueInterest, borrow, calling, createMarket, facts_of, liquidate, under, repay, setFee, supply, supplyCollateral, withdraw, withdrawCollateral
+from package.proofs.Liquidating use liquidate-right
+from package.proofs.Market use Law, Law_but_for_losses, law-chained
+from package.proofs.Others use LENT, DOMAIN_SEPARATOR-right, enableIrm-right, enableLltv-right, enableLtv-right, feeRecipient-right, flashLoan-right, getUserPosition-right, idToMarketParams-right, isAuthorized-right, isIrmEnabled-right, isLltvEnabled-right, isLtvEnabled-right, market-right, marketConstants-right, nonce-right, owner-right, position-right, setAuthorization-right, setFeeRecipient-right, setOwner-right, setUslLiquidator-right, uslLiquidator-right
+from package.proofs.Pledging use supplyCollateral-right, withdrawCollateral-right
+from package.proofs.Repaying use repay-right
+from package.proofs.Rules use Debts_fair, Losses_fair, Right_for_others, Right_for_others_if_named, Stays_healthy, Stays_in_limit, Taken_by_right, Was_unhealthy, Let_supply, for_all, for_all_if_unhealthy, for_holder, for_holder_if_healthy, for_named, for_others, for_others_if_named, for_whitelisted
+from package.proofs.Duties use Named
+from package.proofs.Runs use Both, Keeps, Runs, scene_of
+from package.proofs.Stretch use Holders, Leaves, all_slots
+from package.proofs.Supplying use supply-right, withdraw-right
+from package.proofs.Tending use accrueInterest-right, createMarket-right, setFee-right
+
+-- The call is one to the function with this selector.
+abbrev pub To : ℕ → Call → Type 0
+To s C = (4 ≤ C.size) × (fetch 32 C.input 0 / 2 ^ 224 ≡ s)
+
+joined : {Rest : Type 0} → (G : Scene Rest) → (f g : Facts) → Known G f → Known G g → Known G (f ++ g)
+joined G [] g h k = k
+joined G (p ∷ f) g h k = (h.0, joined G f g (h.1) k)
+
+calling-is : {Rest : Type 0} → (G : Scene Rest) → (s : ℕ) → s < 2 ^ 32 → To s G.call → Known G (calling s)
+unfolding binary
+calling-is G s l to = (to.1 ∙ sym (mod-eq_of_lt {n = s} {m = W} (omega l)), (ap bit ((ltb-eq-false_iff G.call.size 4).1 (to.0)), tt))
+
+-- For the functions with a market: `C` is the call, `c` what it finds, and `O` all others, who may do as they
+-- like, also call back. `ks` are the slots of all who hold shares of the market, `ds` of all who owe it.
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (ks ds : List ℕ) where
+  abbrev at : Entry → Scene Rest
+  at e = scene_of O C o c w (facts_of e)
+
+  -- If it is a call to this function, no two hashes that it uses come close, and these are all who have a part
+  -- in the market, then the run ends, and if it isn't undone: it wrote only the function's slots, each stretch
+  -- of its writes keeps to R, it sent and took tokens as the books say, and there is `More`.
+  abbrev pub Holds : Entry → Rule → (Chain Rest → Type 0) → Type 0
+  Holds e R More = To e.selector C → Known (at e) e.hashes → Holders (at e) e.slots ks ds → Runs O C c (Keeps (at e) (all_slots e.slots) e.books R More)
+  abbrev LAW : Entry → Rule
+  LAW e = Both (Law ks ds (eval (at e) MARKET)) (Debts_fair (at e))
+
+  known : (e : Entry) → e.selector < 2 ^ 32 → To e.selector C → Known (at e) e.hashes → Known (at e) (facts_of e)
+  known e l to k = joined (at e) (calling e.selector) e.hashes (calling-is (at e) e.selector l to) k
+
+  pub supply-holds : Holds supply (LAW supply) (λ d. Let_supply (at supply))
+  supply-holds to k own = for_whitelisted O C o c w supply ks ds supply-right (known supply omega to k) own
+  pub withdraw-holds : Holds withdraw (LAW withdraw) (λ d. Taken_by_right (at withdraw) 292)
+  withdraw-holds to k own = for_holder O C o c w withdraw ks ds 292 withdraw-right (known withdraw omega to k) own
+  pub borrow-holds : Holds borrow (LAW borrow) (λ d. Taken_by_right (at borrow) 292 × (Stays_healthy (at borrow) 292 d × Stays_in_limit (at borrow) 292 d))
+  borrow-holds to k own = for_holder_if_healthy O C o c w borrow ks ds 292 borrow-right (known borrow omega to k) own
+  pub repay-holds : Holds repay (LAW repay) (λ d. Unit)
+  repay-holds to k own = for_all O C o c w repay ks ds repay-right (known repay omega to k) own
+  pub supplyCollateral-holds : Holds supplyCollateral (LAW supplyCollateral) (λ d. Unit)
+  supplyCollateral-holds to k own = for_all O C o c w supplyCollateral ks ds supplyCollateral-right (known supplyCollateral omega to k) own
+  pub withdrawCollateral-holds : Holds withdrawCollateral (LAW withdrawCollateral) (λ d. Taken_by_right (at withdrawCollateral) 260 × (Stays_healthy (at withdrawCollateral) 260 d × Stays_in_limit (at withdrawCollateral) 260 d))
+  withdrawCollateral-holds to k own = for_holder_if_healthy O C o c w withdrawCollateral ks ds 260 withdrawCollateral-right (known withdrawCollateral omega to k) own
+  pub accrueInterest-holds : Holds accrueInterest (LAW accrueInterest) (λ d. Unit)
+  accrueInterest-holds to k own = for_all O C o c w accrueInterest ks ds accrueInterest-right (known accrueInterest omega to k) own
+  pub setFee-holds : Holds setFee (LAW setFee) (λ d. Named (at setFee) 0)
+  setFee-holds to k own = for_named O C o c w setFee ks ds 0 omega setFee-right (known setFee omega to k) own
+  pub createMarket-holds : Holds createMarket (LAW createMarket) (λ d. Named (at createMarket) 0)
+  createMarket-holds to k own = for_named O C o c w createMarket ks ds 0 omega createMarket-right (known createMarket omega to k) own
+  pub liquidate-holds : Holds liquidate (Both (Law_but_for_losses ks ds (eval (at liquidate) MARKET)) (Losses_fair (at liquidate) (eval (at liquidate) liquidate.slots.debt))) (λ d. Was_unhealthy (at liquidate) 228 d)
+  liquidate-holds to k own = for_all_if_unhealthy O C o c w liquidate ks ds 228 liquidate-right (known liquidate omega to k) own
+
+  -- The liquidation after the end: `Forced` says all that it does.
+  pub liquidateExpiredUSL-holds : To 0xe1c025b9 C → Known (at liquidateExpiredUSL) liquidateExpiredUSL.hashes → Holders (at liquidateExpiredUSL) liquidateExpiredUSL.slots ks ds → let G : Scene Rest = at liquidateExpiredUSL in
+    Runs O C c (Keeps G (all_slots liquidateExpiredUSL.slots) liquidateExpiredUSL.books (Evens ks ds (eval G MARKET)) (λ d. Forced G d × Covered G.outside (tokens_of G (loan (atom 0))) (amount G (loan (atom 0)).plus) (amount G (loan (atom 0)).minus) G.first d))
+  liquidateExpiredUSL-holds to k own = expiry O C o c w ks ds (known liquidateExpiredUSL omega to k) own
+
+-- A flash loan writes nothing, and takes back what it sent out.
+pub flashLoan-holds : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → To 0xe0232b42 C →
+  let G : Scene Rest = scene_of O C o c w (calling 0xe0232b42) in Runs O C c (Keeps G [] (LENT ∷ []) (λ s t. Unit) (λ d. Unit))
+flashLoan-holds O C o c w to = for_others O C o c w (calling 0xe0232b42) [] (LENT ∷ []) flashLoan-right (calling-is (scene_of O C o c w (calling 0xe0232b42)) 0xe0232b42 omega to)
+
+-- The other functions: such a call writes these slots only, which are no market's.
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  abbrev pub Writes_only : ℕ → List Exp → Type 0
+  Writes_only s keys = To s C → Runs O C c (Keeps (scene_of O C o c w (calling s)) keys [] (λ s t. Unit) (λ d. Unit))
+  writes_only : (s : ℕ) → s < 2 ^ 32 → (keys : List Exp) → Right_for_others (calling s) keys [] → Writes_only s keys
+  writes_only s l keys right to = for_others O C o c w (calling s) keys [] right (calling-is (scene_of O C o c w (calling s)) s l to)
+
+  -- The same, and only for whom slot k names.
+  abbrev pub Writes_if_named : ℕ → ℕ → List Exp → Type 0
+  Writes_if_named k s keys = To s C → let G : Scene Rest = scene_of O C o c w (calling s) in Runs O C c (Keeps G keys [] (λ s t. Unit) (λ d. Named G k))
+  writes_if_owner : (s : ℕ) → s < 2 ^ 32 → (keys : List Exp) → Right_for_others_if_named 0 (calling s) keys → Writes_if_named 0 s keys
+  writes_if_owner s l keys right to = for_others_if_named O C o c w (calling s) keys 0 omega right (calling-is (scene_of O C o c w (calling s)) s l to)
+
+  pub setOwner-holds : Writes_if_named 0 0x13af4035 (num 0 ∷ [])
+  setOwner-holds = writes_if_owner 0x13af4035 omega (num 0 ∷ []) setOwner-right
+  pub setUslLiquidator-holds : Writes_if_named 0 0xc1247b3a (num 1 ∷ [])
+  setUslLiquidator-holds = writes_if_owner 0xc1247b3a omega (num 1 ∷ []) setUslLiquidator-right
+  pub setFeeRecipient-holds : Writes_if_named 0 0xe74b981b (num 2 ∷ [])
+  setFeeRecipient-holds = writes_if_owner 0xe74b981b omega (num 2 ∷ []) setFeeRecipient-right
+  pub enableIrm-holds : Writes_if_named 0 0x5a64f51e (under (input (num 4)) (num 5) ∷ [])
+  enableIrm-holds = writes_if_owner 0x5a64f51e omega (under (input (num 4)) (num 5) ∷ []) enableIrm-right
+  pub enableLtv-holds : Writes_if_named 0 0x335fd223 (under (input (num 4)) (num 6) ∷ [])
+  enableLtv-holds = writes_if_owner 0x335fd223 omega (under (input (num 4)) (num 6) ∷ []) enableLtv-right
+  pub enableLltv-holds : Writes_if_named 0 0x4d98a93b (under (input (num 4)) (num 7) ∷ [])
+  enableLltv-holds = writes_if_owner 0x4d98a93b omega (under (input (num 4)) (num 7) ∷ []) enableLltv-right
+  pub setAuthorization-holds : Writes_only 0xeecea000 (under (input (num 4)) (under (atom 0) (num 8)) ∷ [])
+  setAuthorization-holds = writes_only 0xeecea000 omega (under (input (num 4)) (under (atom 0) (num 8)) ∷ []) setAuthorization-right
+  pub owner-holds : Writes_only 0x8da5cb5b []
+  owner-holds = writes_only 0x8da5cb5b omega [] owner-right
+  pub uslLiquidator-holds : Writes_only 0x3f0caafc []
+  uslLiquidator-holds = writes_only 0x3f0caafc omega [] uslLiquidator-right
+  pub feeRecipient-holds : Writes_only 0x46904840 []
+  feeRecipient-holds = writes_only 0x46904840 omega [] feeRecipient-right
+  pub position-holds : Writes_only 0x93c52062 []
+  position-holds = writes_only 0x93c52062 omega [] position-right
+  pub market-holds : Writes_only 0x5c60e39a []
+  market-holds = writes_only 0x5c60e39a omega [] market-right
+  pub isIrmEnabled-holds : Writes_only 0xf2b863ce []
+  isIrmEnabled-holds = writes_only 0xf2b863ce omega [] isIrmEnabled-right
+  pub isLtvEnabled-holds : Writes_only 0x9e0f5d62 []
+  isLtvEnabled-holds = writes_only 0x9e0f5d62 omega [] isLtvEnabled-right
+  pub isLltvEnabled-holds : Writes_only 0xb485f3b8 []
+  isLltvEnabled-holds = writes_only 0xb485f3b8 omega [] isLltvEnabled-right
+  pub isAuthorized-holds : Writes_only 0x65e4ad9e []
+  isAuthorized-holds = writes_only 0x65e4ad9e omega [] isAuthorized-right
+  pub nonce-holds : Writes_only 0x70ae92d2 []
+  nonce-holds = writes_only 0x70ae92d2 omega [] nonce-right
+  pub idToMarketParams-holds : Writes_only 0x2c3c9157 []
+  idToMarketParams-holds = writes_only 0x2c3c9157 omega [] idToMarketParams-right
+  pub marketConstants-holds : Writes_only 0x0fefd817 []
+  marketConstants-holds = writes_only 0x0fefd817 omega [] marketConstants-right
+  pub DOMAIN_SEPARATOR-holds : Writes_only 0x3644e515 []
+  DOMAIN_SEPARATOR-holds = writes_only 0x3644e515 omega [] DOMAIN_SEPARATOR-right
+  pub getUserPosition-holds : Writes_only 0x1ac3574d []
+  getUserPosition-holds = writes_only 0x1ac3574d omega [] getUserPosition-right
+
+-- If what others do while the market waits for them keeps to the law too, as it does when they can change the market's
+-- storage only by calls to these functions and no bad debt is written off, then the law holds from the start of the run to its end. `More` is
+-- what else holds of each stretch.
+pub from_start_to_end : {Rest : Type 0} → (O : Outside Rest) → (keys : List Exp) → (G : Scene Rest) → (ks ds : List ℕ) → (m : ℕ) → (More : Rule) →
+  ((r : Request) → (d : Chain Rest) → Law ks ds m d.storage (O.calls r d).chain.storage) →
+  (n : ℕ) → (c e : Chain Rest) → Course O (Both (Leaves keys G) (Both (Law ks ds m) More)) n c e → Law ks ds m c.storage e.storage
+from_start_to_end {Rest = Rest} O keys G ks ds m More others n c e h = whole O (Law ks ds m) (law-chained ks ds m) others n c e (second n e h)
+  where
+    second : (n : ℕ) → (e : Chain Rest) → Course O (Both (Leaves keys G) (Both (Law ks ds m) More)) n c e → Course O (Law ks ds m) n c e
+    second zero e h = h.1.0
+    second (suc n) e h = (h.0, (second n h.0 (h.1.0), (h.1.1.0, h.1.1.1.1.0)))
+
+-- And if they leave these books alone: what is owed at the end, with what was sent out, is no more than what
+-- was owed at the start, with what came in.
+pub never_owes_more : {Rest : Type 0} → (O : Outside Rest) → (k : Tokens) → (plus minus : Gauge) →
+  ((r : Request) → (d : Chain Rest) → (plus (O.calls r d).chain.storage ≡ plus d.storage) × (minus (O.calls r d).chain.storage ≡ minus d.storage)) →
+  (c e : Chain Rest) → (h : Covered O k plus minus c e) → plus e.storage + minus c.storage + outs h.0 ≤ plus c.storage + minus e.storage + ins h.0
+never_owes_more O k plus minus same c e h = omega (covered O k plus minus same h.0 (h.1.0) (h.1.1.0) c e (h.1.1.1.0), h.1.1.1.1)

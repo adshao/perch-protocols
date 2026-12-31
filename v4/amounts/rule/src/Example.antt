@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- That all which the rule asks of others can be so at once: a world with one token, of which the contract has some, that says so
+-- when it is asked, and that takes away what the contract transfers. No proof about a contract rests on this.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from booking.Booking use Keep_funds, if_in
+from booking.Checks use TRANSFER
+from booking.Funds use Desk, Funded, View
+from lifter.Entries use among
+from lifter.Memory use fetch-within
+from lifter.Places use both_true
+from lifter.World use Chain, Outside, Request, W, blank, store
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What there is of the world: how much of the token this contract has.
+abbrev pub has : ℕ → ℕ
+has r = r % W
+
+mod _ (token : ℕ) (D : Desk) (back : List ℕ) (self : ℕ) where
+  abbrev pub paid : Request → Bool
+  paid r = (eqb r.kind 241 && eqb r.target token) && (eqb r.size 68 && eqb (r.input / W / W) TRANSFER)
+  abbrev pub after : Request → ℕ → ℕ
+  after r s = cond (paid r) (has s - r.input % W) s
+
+  abbrev pub world : Outside ℕ
+  world = record { hash = λ n x. 0; asks = λ o a k r. 0; calls = λ r c. record { result = 1; size = 32; bytes = store 32 blank 0 (has c.rest); chain = record c { rest = after r c.rest } } }
+
+  abbrev pub V : ℕ → View ℕ
+  V level = record { currency = token; wealth = has; theirs = λ r. 0; level = level }
+
+  mod _ (level : ℕ) where
+    -- What takes at most `a` away keeps the funds if there is that much to spare.
+    keeps : (r : Request) → (a : ℕ) → (c : Chain ℕ) → has c.rest ≤ has (after r c.rest) + a → Funded world D (V level) c a → Funded world D (V level) (world.calls r c).chain 0
+    keeps r a c h k = (omega (h, k.0), k.1)
+
+    idle : (r : Request) → paid r ≡ false → (c : Chain ℕ) → has c.rest ≤ has (after r c.rest) + 0
+    idle r e c = subst (λ b. has c.rest ≤ has (cond b (has c.rest - r.input % W) c.rest) + 0) (sym e) omega
+
+    least : (r : Request) → (a : ℕ) → r.input % W ≡ a → (c : Chain ℕ) → has c.rest ≤ has (after r c.rest) + a
+    least r a q c = go (paid r)
+      where
+        less : (h x : ℕ) → h < W → h ≤ (h - x) % W + x
+        less h x l = omega l
+        go : (b : Bool) → has c.rest ≤ has (cond b (has c.rest - r.input % W) c.rest) + a
+        go true = subst (λ x. has c.rest ≤ (has c.rest - r.input % W) % W + x) q (less (has c.rest) (r.input % W) (mod-lt (c.rest) omega))
+        go false = omega
+
+    not_paid : (r : Request) → (paid r ≡ true → ⊥) → paid r ≡ false
+    not_paid r h = go (paid r) refl
+      where
+        go : (b : Bool) → paid r ≡ b → paid r ≡ false
+        go true e = absurd (h e)
+        go false e = e
+
+    -- A selector and 64 bytes.
+    head_of : (r : Request) → (n m rest : ℕ) → rest < 256 ^ m → r.size ≡ 4 + m → r.input ≡ n * 256 ^ m + rest → r.size ≡ 68 → r.input / W / W ≡ n
+    head_of r n m rest l e q s = ap (λ i. i / W / W) q ∙ go m (omega (e, s)) l
+      where
+        go : (m : ℕ) → m ≡ 64 → rest < 256 ^ m → (n * 256 ^ m + rest) / W / W ≡ n
+        go m k l = subst (λ m. rest < 256 ^ m → (n * 256 ^ m + rest) / W / W ≡ n) (sym k) (λ l. omega l) l
+
+    pub all-so : among TRANSFER back ≡ false → Keep_funds world D (V level) back self
+    all-so off = record {
+        tells = λ _ r _ _ _ _ c _ _. fetch-within 32 0 32 blank 0 (has c.rest) 0 omega omega ∙ whole (has c.rest) (mod-lt (c.rest) omega);
+        sends = λ r _ e c. keeps r _ c (more (has c.rest) _ _ (idle r (not_paid r (λ h. empty_one (size_of r h) e)) c));
+        transfers = λ r _ _ _ to amount l q c. keeps r _ c (moved r to amount l q c (eqb r.target token) refl);
+        returns = λ r _ _ n a o c. keeps r _ c (idle r (not_paid r (λ h. off_list n a (sym (head_of r n o.behind o.rest o.few o.size o.bytes (size_of r h)) ∙ name_of r h))) c) }
+      where
+        whole : (x : ℕ) → x < W → x / 256 ^ 0 % 256 ^ 32 ≡ x
+        whole x l = omega l
+        more : (a b k : ℕ) → a ≤ b + 0 → a ≤ b + k
+        more a b k h = omega h
+        size_of : (r : Request) → paid r ≡ true → r.size ≡ 68
+        size_of r h = (eqb-eq-true_iff _ _).0 ((both_true _ _ ((both_true _ _ h).1)).0)
+        name_of : (r : Request) → paid r ≡ true → r.input / W / W ≡ TRANSFER
+        name_of r h = (eqb-eq-true_iff _ _).0 ((both_true _ _ ((both_true _ _ h).1)).1)
+        empty_one : {n : ℕ} → n ≡ 68 → n ≡ 0 → ⊥
+        empty_one a b = omega (a, b)
+        no : {b : Bool} → b ≡ true → b ≡ false → ⊥
+        no h k = grind_qf (h, k)
+        off_list : (n : ℕ) → among n back ≡ true → n ≡ TRANSFER → ⊥
+        off_list n a q = no (ap (λ i. among i back) (sym q) ∙ a) off
+        last : (a b : ℕ) → b < W → (a * 256 ^ 32 + b) % W ≡ b
+        last a b l = omega l
+        moved : (r : Request) → (to amount : ℕ) → amount < W → r.input ≡ (TRANSFER * 256 ^ 32 + to) * 256 ^ 32 + amount → (c : Chain ℕ) → (t : Bool) → eqb r.target token ≡ t → has c.rest ≤ has (after r c.rest) + if_in token r.target amount
+        moved r to amount l q c true e = subst (λ t. has c.rest ≤ has (after r c.rest) + cond t amount 0) (sym e) (least r amount (ap (λ i. i % W) q ∙ last (TRANSFER * 256 ^ 32 + to) amount l) c)
+        moved r to amount l q c false e = more (has c.rest) _ _ (idle r (not_paid r (λ h. no ((both_true _ _ ((both_true _ _ h).0)).1) e)) c)
+
+    -- It does take something: a call of `transfer` with this amount, if there is that much.
+    abbrev pub asking_for : ℕ → Request
+    asking_for a = record { kind = 241; gas = 0; target = token; value = 0; size = 68; input = (TRANSFER * W + 1) * W + a; salt = 0 }
+    pub takes_some : (a s : ℕ) → a < W → s < W → a ≤ s → after (asking_for a) s ≡ s - a
+    takes_some a s l k m = ap (λ t. cond t (has s - ((TRANSFER * W + 1) * W + a) % W) s) known ∙ omega (l, k, m)
+      where
+        known : paid (asking_for a) ≡ true
+        known = (λ i. ((true && (eqb-eq-true_iff token token).1 refl i)) && (true && eqb (selector i) TRANSFER))
+          where
+            selector : ((TRANSFER * W + 1) * W + a) / W / W ≡ TRANSFER
+            selector = omega l

@@ -1,0 +1,27 @@
+name = "pair"
+interface = "interface/IUniswapV2Pair.sol"
+contract = "IUniswapV2Pair"
+calls = ["IUniswapV2Callee", "IFactory", "IBalance"]
+loose = true
+
+[texts]
+name = "Uniswap V2"
+symbol = "UNI-V2"
+
+[reasons]
+add_overflow = "ds-math-add-overflow"
+sub_underflow = "ds-math-sub-underflow"
+mul_overflow = "ds-math-mul-overflow"
+expired = "UniswapV2: EXPIRED"
+invalid_signature = "UniswapV2: INVALID_SIGNATURE"
+locked = "UniswapV2: LOCKED"
+transfer_failed = "UniswapV2: TRANSFER_FAILED"
+forbidden = "UniswapV2: FORBIDDEN"
+overflow = "UniswapV2: OVERFLOW"
+insufficient_liquidity_minted = "UniswapV2: INSUFFICIENT_LIQUIDITY_MINTED"
+insufficient_liquidity_burned = "UniswapV2: INSUFFICIENT_LIQUIDITY_BURNED"
+insufficient_output_amount = "UniswapV2: INSUFFICIENT_OUTPUT_AMOUNT"
+insufficient_liquidity = "UniswapV2: INSUFFICIENT_LIQUIDITY"
+invalid_to = "UniswapV2: INVALID_TO"
+insufficient_input_amount = "UniswapV2: INSUFFICIENT_INPUT_AMOUNT"
+k = "UniswapV2: K"

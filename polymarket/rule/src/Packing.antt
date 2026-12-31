@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- How much of an order is left, and whether it is filled, in one word: the number left, 256 times, and 1 instead if none is.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.World use W, bit
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm, bit_or-zero, zero-bit_or
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The last byte of a word.
+pub last-byte : (x : ℕ) → bit_and 255 x ≡ x % 256
+last-byte x = bit_and_comm 255 x ∙ bit_and-two-pow-sub-one 8 x
+
+-- What the order's word may become, if it has begun: it stays begun, never has more left, and once filled it never changes.
+abbrev pub Down : ℕ → ℕ → Type 0
+Down x y = (x ≡ 0 → ⊥) → (y ≡ 0 → ⊥) × ((y ≤ x) × ((x % 256 ≡ 0 → ⊥) → y ≡ x))
+
+pub down-same : (x : ℕ) → Down x x
+down-same x f = (f, (omega, λ _. refl))
+
+pub down-on : (x y z : ℕ) → Down x y → Down y z → Down x z
+down-on x y z a b f = let u : _ = a f in let v : _ = b (u.0) in
+  (v.0, (omega (u.1.0, v.1.0), λ h. let e : y ≡ x = u.1.1 h in v.1.1 (λ q. h (ap (λ t. t % 256) (sym e) ∙ q)) ∙ e))
+
+-- The word that is written: so many are left.
+abbrev pub packing : ℕ → ℕ
+packing r = bit_or (r * 2 ^ 8 % W) (bit (eqb r 0))
+
+pub packing-is : (x r : ℕ) → x < W → (x ≡ 0 → ⊥) → x % 256 ≡ 0 → r ≤ x / 2 ^ 8 → (packing r ≡ 0 → ⊥) × (packing r ≤ x)
+packing-is x r l f h k = go (eqb r 0) refl
+  where
+    go : (t : Bool) → eqb r 0 ≡ t → (bit_or (r * 2 ^ 8 % W) (bit t) ≡ 0 → ⊥) × (bit_or (r * 2 ^ 8 % W) (bit t) ≤ x)
+    go true e = let z : r ≡ 0 = (eqb-eq-true_iff r 0).0 e in let q : bit_or (r * 2 ^ 8 % W) 1 ≡ 1 = ap (λ r. bit_or (r * 2 ^ 8 % W) 1) z ∙ zero-bit_or 1 in
+      (λ y. absurd (omega (q, y)), omega (q, f, h))
+    go false e = let z : r ≡ 0 → ⊥ = (eqb-eq-false_iff r 0).0 e in let q : bit_or (r * 2 ^ 8 % W) 0 ≡ r * 256 = bit_or-zero (r * 2 ^ 8 % W) ∙ omega (l, k) in
+      (λ y. absurd (omega (q, y, z)), omega (q, k))
+
+-- One fill. What was left is what the word says, if the order had begun, and no more than that is taken.
+pub filling : (x r m : ℕ) → x < W → bit_and 255 x ≡ 0 → ((x / 2 ^ 8 ≡ 0 → ⊥) → r ≡ x / 2 ^ 8) → m ≤ r → Down x (packing (r - m))
+filling x r m l h e k f = let z : x % 256 ≡ 0 = sym (last-byte x) ∙ h in let q : r ≡ x / 2 ^ 8 = e (λ y. f (omega (y, z))) in
+  let u : _ = packing-is x (r - m) l f z (omega q) in (u.0, (u.1, λ g. absurd (g z)))

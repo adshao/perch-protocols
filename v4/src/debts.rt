@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! What each account owes during a transaction. After `Lock`, `CurrencyDelta`, `CurrencyReserves` and `NonzeroDeltaCount`.
+
+use crate::delta::Delta;
+use crate::input::Key;
+use evm::{Address, Bytes, Env, I256, U256};
+
+fn unlocked_slot() -> U256 {
+    U256::new(0xc090fc4683624cfc3884e9d8de5eca13, 0x2f2d0ec062aff75d43c0465d5ceeab23)
+}
+
+fn count_slot() -> U256 {
+    U256::new(0x7d4b3164c6e45b97e7d87b7125a44c58, 0x28d005af88f9d751cfd78729c5d99a0b)
+}
+
+fn currency_slot() -> U256 {
+    U256::new(0x27e098c505d44ec3574004bca052aabf, 0x76bd35004c182099d8c575fb238593b9)
+}
+
+fn reserves_slot() -> U256 {
+    U256::new(0x1e0745a7db1623981f0b2a5d4232364c, 0x00787266eb75ad546f190e6cebe9bd95)
+}
+
+pub fn is_unlocked(env: &Env) -> bool {
+    env.temporary(unlocked_slot()) != U256::ZERO
+}
+
+pub fn set_unlocked(env: &mut Env, unlocked: bool) {
+    env.set_temporary(unlocked_slot(), if unlocked { U256::ONE } else { U256::ZERO });
+}
+
+/// How many debts there are.
+pub fn count(env: &Env) -> U256 {
+    env.temporary(count_slot())
+}
+
+fn slot(target: Address, currency: Address) -> U256 {
+    Bytes::of_two(target.bits(), currency.bits()).hash()
+}
+
+/// What this account may still take, or still has to pay if it is negative.
+pub fn owed(env: &Env, currency: Address, target: Address) -> I256 {
+    I256::of(env.temporary(slot(target, currency)))
+}
+
+pub fn account(env: &mut Env, currency: Address, change: i128, target: Address) {
+    if change == 0 {
+        return;
+    }
+    let place = slot(target, currency);
+    let before = I256::of(env.temporary(place));
+    let after = before + I256::from(change);
+    env.set_temporary(place, after.bits());
+    if after == I256::ZERO {
+        env.set_temporary(count_slot(), count(env).wrapping_sub(U256::ONE));
+    } else if before == I256::ZERO {
+        env.set_temporary(count_slot(), count(env).wrapping_add(U256::ONE));
+    }
+}
+
+pub fn account_both(env: &mut Env, key: &Key, change: Delta, target: Address) {
+    account(env, key.currency0, change.first, target);
+    account(env, key.currency1, change.second, target);
+}
+
+/// The currency whose balance was read last, to see later how much was paid.
+pub fn synced_currency(env: &Env) -> Address {
+    Address::of(env.temporary(currency_slot()))
+}
+
+pub fn synced_reserves(env: &Env) -> U256 {
+    env.temporary(reserves_slot())
+}
+
+pub fn forget_currency(env: &mut Env) {
+    env.set_temporary(currency_slot(), U256::ZERO);
+}
+
+pub fn sync(env: &mut Env, currency: Address, balance: U256) {
+    env.set_temporary(currency_slot(), currency.bits());
+    env.set_temporary(reserves_slot(), balance);
+}

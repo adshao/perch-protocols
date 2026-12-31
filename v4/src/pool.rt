@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! One pool: its price, its liquidity and what that earns. After `Pool`.
+
+use crate::bitmap::{Bitmap, flip, next};
+use crate::delta::{Delta, NOTHING, amount, negated, short};
+use crate::fail::{Outcome, plain, with, with_two};
+use crate::fees::{of_direction, overrides, together, without_flag};
+use crate::liquidity::changed;
+use crate::position::{Position, key};
+use crate::price::{change0, change1, to_signed};
+use crate::slot0::Slot0;
+use crate::step::{MAX_FEE, step, target};
+use crate::tick::{MAX_TICK, MIN_TICK, max_price, min_price, price_at, tick_at, word_of};
+use evm::refuse::overflow;
+use evm::{Address, I256, Map, Slot, Stored, U256};
+
+#[derive(Drop)]
+pub struct Tick {
+    /// The liquidity of all ranges that end here in the low half, and what crossing upward adds in the high half.
+    pub liquidity: Slot,
+    /// The growth of the fees on the other side of this tick from the price.
+    pub outside0: Slot,
+    pub outside1: Slot,
+}
+
+impl Stored for Tick {
+    fn empty() -> Tick {
+        Tick { liquidity: Slot::empty(), outside0: Slot::empty(), outside1: Slot::empty() }
+    }
+}
+
+#[derive(Drop)]
+pub struct Pool {
+    pub slot0: Slot,
+    /// All fees per unit of liquidity since the start, with 128 bits after the point.
+    pub growth0: Slot,
+    pub growth1: Slot,
+    pub liquidity: Slot,
+    pub ticks: Map<Tick>,
+    pub bitmap: Bitmap,
+    pub positions: Map<Position>,
+}
+
+impl Stored for Pool {
+    fn empty() -> Pool {
+        Pool {
+            slot0: Slot::empty(),
+            growth0: Slot::empty(),
+            growth1: Slot::empty(),
+            liquidity: Slot::empty(),
+            ticks: Map::empty(),
+            bitmap: Map::empty(),
+            positions: Map::empty(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Range {
+    pub owner: Address,
+    pub lower: i32,
+    pub upper: i32,
+    pub change: i128,
+    pub spacing: i32,
+    pub salt: U256,
+}
+
+#[derive(Clone, Copy)]
+pub struct Order {
+    /// Negative if it is what the caller pays, and else what it gets.
+    pub amount: I256,
+    pub spacing: i32,
+    pub zero_for_one: bool,
+    pub limit: U256,
+    /// A fee from the hook, with a flag if it counts.
+    pub fee: u32,
+}
+
+/// How a swap ended.
+#[derive(Clone, Copy)]
+pub struct Swapped {
+    pub delta: Delta,
+    pub for_protocol: U256,
+    pub fee: u32,
+    pub price: U256,
+    pub tick: i32,
+    pub liquidity: u128,
+}
+
+fn check_ticks(lower: i32, upper: i32) -> Outcome<()> {
+    if lower >= upper {
+        return Err(with_two(0xc4433ed5, word_of(lower), word_of(upper)));
+    }
+    if lower < MIN_TICK {
+        return Err(with(0xd5e2f7ab, word_of(lower)));
+    }
+    if upper > MAX_TICK {
+        return Err(with(0x1ad777f8, word_of(upper)));
+    }
+    Ok(())
+}
+
+/// The most liquidity for each tick, so that all of them together have 128 bits.
+fn most_per_tick(spacing: i32) -> u128 {
+    let below = MIN_TICK / spacing;
+    let below = if MIN_TICK % spacing < 0 { below - 1 } else { below };
+    let count = MAX_TICK / spacing - below + 1;
+    u128::MAX / (count as u128)
+}
+
+/// Solidity's checked sum of an `int128`.
+pub fn checked(x: I256) -> i128 {
+    let low = x.low();
+    if I256::from(low) != x {
+        overflow();
+    }
+    low
+}
+
+impl Pool {
+    pub fn check_initialized(&self) -> Outcome<()> {
+        if Slot0::of(self.slot0.get()).price() == U256::ZERO { Err(plain(0x486aa307)) } else { Ok(()) }
+    }
+
+    pub fn initialize(&mut self, price: U256, fee: u32) -> Outcome<i32> {
+        if Slot0::of(self.slot0.get()).price() != U256::ZERO {
+            return Err(plain(0x7983c051));
+        }
+        let tick = tick_at(price)?;
+        self.slot0.set(Slot0::new(price, tick, fee).word());
+        Ok(tick)
+    }
+
+    pub fn set_protocol_fee(&mut self, fee: u32) -> Outcome<()> {
+        self.check_initialized()?;
+        self.slot0.set(Slot0::of(self.slot0.get()).with_protocol_fee(fee).word());
+        Ok(())
+    }
+
+    pub fn set_fee(&mut self, fee: u32) -> Outcome<()> {
+        self.check_initialized()?;
+        self.slot0.set(Slot0::of(self.slot0.get()).with_fee(fee).word());
+        Ok(())
+    }
+
+    /// Whether the tick starts or stops having liquidity, and how much ends there now.
+    fn update_tick(&mut self, tick: i32, change: i128, upper: bool) -> Outcome<(bool, u128)> {
+        let now = Slot0::of(self.slot0.get()).tick();
+        let info = self.ticks.at_mut(word_of(tick));
+        let word = info.liquidity.get();
+        let before = word.low();
+        let after = changed(before, change)?;
+        if before == 0 && tick <= now {
+            info.outside0.set(self.growth0.get());
+            info.outside1.set(self.growth1.get());
+        }
+        let (net, change) = (I256::of(word).right(128), I256::from(change));
+        let net = checked(if upper { net.wrapping_sub(change) } else { net.wrapping_add(change) });
+        info.liquidity.set((I256::from(net).bits() << 128) | U256::from(after));
+        Ok(((after == 0) != (before == 0), after))
+    }
+
+    fn clear_tick(&mut self, tick: i32) {
+        let info = self.ticks.at_mut(word_of(tick));
+        info.liquidity.set(U256::ZERO);
+        info.outside0.set(U256::ZERO);
+        info.outside1.set(U256::ZERO);
+    }
+
+    /// The growth of the fees between two ticks.
+    fn growth_inside(&self, lower: i32, upper: i32) -> (U256, U256) {
+        let now = Slot0::of(self.slot0.get()).tick();
+        let (low, high) = (self.ticks.at(word_of(lower)), self.ticks.at(word_of(upper)));
+        let (low0, low1) = (low.outside0.get(), low.outside1.get());
+        let (high0, high1) = (high.outside0.get(), high.outside1.get());
+        if now < lower {
+            (low0.wrapping_sub(high0), low1.wrapping_sub(high1))
+        } else if now >= upper {
+            (high0.wrapping_sub(low0), high1.wrapping_sub(low1))
+        } else {
+            let (all0, all1) = (self.growth0.get(), self.growth1.get());
+            (all0.wrapping_sub(low0).wrapping_sub(high0), all1.wrapping_sub(low1).wrapping_sub(high1))
+        }
+    }
+
+    /// What the caller gets for a change of liquidity, and the fees that it is owed.
+    pub fn modify(&mut self, range: &Range) -> Outcome<(Delta, Delta)> {
+        let Range { owner, lower, upper, change, spacing, salt } = *range;
+        check_ticks(lower, upper)?;
+        let (mut flips_lower, mut flips_upper) = (false, false);
+        if change != 0 {
+            let (flips, at_lower) = self.update_tick(lower, change, false)?;
+            flips_lower = flips;
+            let (flips, at_upper) = self.update_tick(upper, change, true)?;
+            flips_upper = flips;
+            if change >= 0 {
+                let most = most_per_tick(spacing);
+                if at_lower > most {
+                    return Err(with(0xb8e3c385, word_of(lower)));
+                }
+                if at_upper > most {
+                    return Err(with(0xb8e3c385, word_of(upper)));
+                }
+            }
+            if flips_lower {
+                flip(&mut self.bitmap, lower, spacing)?;
+            }
+            if flips_upper {
+                flip(&mut self.bitmap, upper, spacing)?;
+            }
+        }
+        let (inside0, inside1) = self.growth_inside(lower, upper);
+        let position = self.positions.at_mut(key(owner, lower, upper, salt));
+        let (fees0, fees1) = position.update(change, inside0, inside1)?;
+        let fees = Delta { first: amount(fees0)?, second: amount(fees1)? };
+        if change < 0 {
+            if flips_lower {
+                self.clear_tick(lower);
+            }
+            if flips_upper {
+                self.clear_tick(upper);
+            }
+        }
+        if change == 0 {
+            return Ok((NOTHING, fees));
+        }
+        let now = Slot0::of(self.slot0.get());
+        let (tick, price) = (now.tick(), now.price());
+        let (from, to) = (price_at(lower)?, price_at(upper)?);
+        let delta = if tick < lower {
+            Delta { first: short(change0(from, to, change)?)?, second: 0 }
+        } else if tick < upper {
+            let first = short(change0(price, to, change)?)?;
+            let second = short(change1(from, price, change)?)?;
+            self.liquidity.set(U256::from(changed(self.liquidity.get().low(), change)?));
+            Delta { first, second }
+        } else {
+            Delta { first: 0, second: short(change1(from, to, change)?)? }
+        };
+        Ok((delta, fees))
+    }
+
+    /// Go over a tick, and give the liquidity that this adds if it is upward.
+    fn cross(&mut self, tick: i32, growth0: U256, growth1: U256) -> i128 {
+        let info = self.ticks.at_mut(word_of(tick));
+        info.outside0.set(growth0.wrapping_sub(info.outside0.get()));
+        info.outside1.set(growth1.wrapping_sub(info.outside1.get()));
+        I256::of(info.liquidity.get()).right(128).low()
+    }
+
+    pub fn swap(&mut self, order: &Order) -> Outcome<Swapped> {
+        let Order { amount: wanted, spacing, zero_for_one, limit, fee } = *order;
+        let start = Slot0::of(self.slot0.get());
+        let protocol_fee = of_direction(start.protocol_fee(), zero_for_one);
+        let own_fee = if overrides(fee) { without_flag(fee)? } else { start.fee() };
+        let fee = if protocol_fee == 0 { own_fee } else { together(protocol_fee, own_fee) };
+        let pays = wanted.is_negative();
+        if fee >= MAX_FEE && wanted > I256::ZERO {
+            return Err(plain(0x96206246));
+        }
+        let (mut price, mut tick) = (start.price(), start.tick());
+        let mut liquidity = self.liquidity.get().low();
+        let mut for_protocol = U256::ZERO;
+        if wanted == I256::ZERO {
+            return Ok(Swapped { delta: NOTHING, for_protocol, fee, price, tick, liquidity });
+        }
+        if if zero_for_one { limit >= price } else { limit <= price } {
+            return Err(with_two(0x7c9c6e8f, price, limit));
+        }
+        if if zero_for_one { limit <= min_price() } else { limit >= max_price() } {
+            return Err(with(0x9e4d7cc7, limit));
+        }
+
+        let mut growth = if zero_for_one { self.growth0.get() } else { self.growth1.get() };
+        let (mut remaining, mut other) = (wanted, I256::ZERO);
+        while remaining != I256::ZERO && price != limit {
+            let from = price;
+            let (next_tick, has_liquidity) = next(&self.bitmap, tick, spacing, zero_for_one);
+            let next_tick = if next_tick < MIN_TICK {
+                MIN_TICK
+            } else if next_tick > MAX_TICK {
+                MAX_TICK
+            } else {
+                next_tick
+            };
+            let next_price = price_at(next_tick)?;
+            let done = step(price, target(zero_for_one, next_price, limit), liquidity, remaining, fee)?;
+            price = done.price;
+            if pays {
+                remaining = remaining.wrapping_add(to_signed(done.paid.wrapping_add(done.fee))?);
+                other = other + to_signed(done.received)?;
+            } else {
+                remaining = remaining.wrapping_sub(to_signed(done.received)?);
+                other = other - to_signed(done.paid + done.fee)?;
+            }
+            let mut earned = done.fee;
+            if protocol_fee > 0 {
+                let share = if fee == protocol_fee {
+                    earned
+                } else {
+                    let rate = U256::from(protocol_fee as u128);
+                    done.paid.wrapping_add(done.fee).wrapping_mul(rate).over(U256::from(1_000_000))
+                };
+                earned = earned.wrapping_sub(share);
+                for_protocol = for_protocol.wrapping_add(share);
+            }
+            if liquidity > 0 {
+                growth = growth.wrapping_add((earned << 128).over(U256::from(liquidity)));
+            }
+            if price == next_price {
+                if has_liquidity {
+                    let (growth0, growth1) = if zero_for_one {
+                        (growth, self.growth1.get())
+                    } else {
+                        (self.growth0.get(), growth)
+                    };
+                    let net = self.cross(next_tick, growth0, growth1);
+                    liquidity = changed(liquidity, if zero_for_one { negated(net) } else { net })?;
+                }
+                tick = if zero_for_one { next_tick - 1 } else { next_tick };
+            } else if price != from {
+                tick = tick_at(price)?;
+            }
+        }
+
+        self.slot0.set(start.at(price, tick).word());
+        if self.liquidity.get().low() != liquidity {
+            self.liquidity.set(U256::from(liquidity));
+        }
+        if zero_for_one {
+            self.growth0.set(growth);
+        } else {
+            self.growth1.set(growth);
+        }
+        let done = wanted.wrapping_sub(remaining);
+        let delta = if zero_for_one != pays {
+            Delta { first: short(other)?, second: short(done)? }
+        } else {
+            Delta { first: short(done)?, second: short(other)? }
+        };
+        Ok(Swapped { delta, for_protocol, fee, price, tick, liquidity })
+    }
+
+    /// Give both amounts to the liquidity at the price, as fees.
+    pub fn donate(&mut self, amount0: U256, amount1: U256) -> Outcome<Delta> {
+        let liquidity = U256::from(self.liquidity.get().low());
+        if liquidity == U256::ZERO {
+            return Err(plain(0xa74f97ab));
+        }
+        let delta = Delta { first: negated(amount(amount0)?), second: negated(amount(amount1)?) };
+        if amount0 != U256::ZERO {
+            self.growth0.set(self.growth0.get().wrapping_add((amount0 << 128).over(liquidity)));
+        }
+        if amount1 != U256::ZERO {
+            self.growth1.set(self.growth1.get().wrapping_add((amount1 << 128).over(liquidity)));
+        }
+        Ok(delta)
+    }
+}

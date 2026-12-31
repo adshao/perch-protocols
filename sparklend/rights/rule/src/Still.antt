@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A world in which nobody whom a contract asks changes anything keeps to all that `Joined.antt` and `Spared.antt` ask of others. So
+-- what they ask can be so, whoever `u` is and whatever the codes are.
+from Prim.Native.Nat use ℕ
+from lifter.Machine use Code
+from lifter.World use Call, Chain, Outside, Request
+from rights.Joined use Delegated
+from rights.Rights use Rights
+from rights.Spared use Accounts, No_worse, Nobody_else
+from std.Logic use inl
+from std.Path use subst, sym, ◌≡◌
+
+mod _ {Rest : Type 0} (O : Outside Rest) (still : (r : Request) → (d : Chain Rest) → (O.calls r d).chain ≡ d) (C : Call) where
+  pub runs-nothing : (a : ℕ) → (code : Code) → Delegated O C a code
+  runs-nothing a code r k t d w = let e : _ = sym (still r d) in inl ((λ i. (e i).storage), (λ i. (e i).rest))
+  pub nobody-does : (A : Accounts Rest) → (u : ℕ) → (c : Chain Rest) → (S : Rights) → Nobody_else O C A u c S
+  nobody-does A u c S d w now r h free = subst (No_worse A u C.caller d) (sym (still r d)) (λ t. (omega, omega))

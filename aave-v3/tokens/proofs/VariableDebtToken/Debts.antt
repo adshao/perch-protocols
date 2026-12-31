@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The token for debts, VariableDebtToken, from the bytecode that Solidity makes of the original: whatever is sent and
+-- whatever others do, only the pool makes shares of a debt and takes them away, as many as the amount is worth but for
+-- half a share, and nothing is paid. Who borrows for another uses up what that one allowed.
+from Prim.Native.Nat use ℕ
+from lifter.Cases use Step
+from lifter.Course use Rule
+from lifter.Places use Facts, Known, both_true
+from lifter.Sums use affirmed, or, or-is
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, chain_at, duo, eval, input, num
+from lifter.Facts use chain_of
+from lifter.Walk use SChain
+from lifter.World use Call, Chain, Outside
+from reading use scene, shown
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from package.proofs.Layout use ALLOWED, TOTAL
+from package.proofs.Orders use Both, Done, Order, Right, Runs, To, address, called, done, free, same-is, shown-is
+from package.proofs.Shares use Made, Spent, Taken, made, made-is, spent, spent-is, taken, taken-is
+from package.proofs.Slots use apart, away, calling, under, under_word, user_of
+
+-- Who borrows, who owes it, and how much the first may borrow for the second.
+abbrev borrower : Exp
+borrower = input (num 4)
+abbrev debtor : Exp
+debtor = input (num 36)
+abbrev pub allowance : Exp
+allowance = under_word (under ALLOWED debtor) borrower
+
+-- mint(user, onBehalfOf, amount, index)
+abbrev pub minting : Order
+minting = record { who = debtor; to = num 0; amount = input (num 68); writes = user_of debtor ∷ num TOTAL ∷ allowance ∷ [] }
+-- burn(from, amount, index)
+abbrev pub burning : Order
+burning = record { who = input (num 4); to = num 0; amount = input (num 36); writes = user_of (input (num 4)) ∷ num TOTAL ∷ [] }
+
+abbrev MINT : ℕ
+MINT = 0xb3f1c93d
+abbrev BURN : ℕ
+BURN = 0xf5298aca
+
+-- That no two of the words that it uses come close.
+abbrev pub minting_apart : Facts
+minting_apart = apart (user_of debtor) ++ (apart allowance ++ away (user_of debtor) allowance)
+abbrev pub burning_apart : Facts
+burning_apart = apart (user_of burning.who)
+
+-- The one who owes it borrows it, or has allowed it, and now allows that much less.
+abbrev pub Allowed : {Rest : Type 0} → Scene Rest → Rule
+Allowed G s t = (address (eval G borrower) ≡ address (eval G debtor)) ⊎ Spent (eval G allowance) (eval G minting.amount) s t
+abbrev allowed : Facts → SChain → Bool
+allowed f s = or (affirmed f (duo 20 (shown borrower) (shown debtor))) (or (affirmed f (duo 20 (shown debtor) (shown borrower))) (spent f allowance minting.amount s))
+
+abbrev lent : Facts → List Step → SChain → Bool
+lent f p s = allowed f s && made f (user_of debtor) minting.amount (input (num 100)) p s
+
+mint-right : Right (calling MINT ++ minting_apart) minting free lent
+unfolding lifter.World.binary lifter.World.unary
+mint-right = (refl, refl)
+burn-right : Right (calling BURN ++ burning_apart) burning free (λ f. taken f (user_of burning.who) burning.amount (input (num 68)))
+unfolding lifter.World.binary lifter.World.unary
+burn-right = (refl, refl)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ok : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  abbrev at : ℕ → Facts → Scene Rest
+  at s f = scene O C ok c w (calling s ++ f)
+
+  -- If it is a call to this function, and no two of the words that it uses come close, then the run ends, and if it isn't
+  -- undone: the pool called, the shares of the debt changed so, once, and nothing was asked of others but to note it.
+  pub mint-holds : let G : Scene Rest = at MINT minting_apart in To MINT C → Known G minting_apart →
+    Runs O C c (Done G minting free (Both (Allowed G) (Made (eval G (user_of debtor)) (eval G minting.amount) (eval G (input (num 100))))))
+  mint-holds to k = done O C ok c w (calling MINT ++ minting_apart) minting free _ _ mint-right (called G MINT omega minting_apart to k)
+    (λ fair t kn p w s h. let x : _ = both_true _ _ h in (allowed-is fair t kn s (x.0), made-is G fair t kn (user_of debtor) minting.amount (input (num 100)) p w s (x.1)))
+    where
+      G : Scene Rest
+      G = at MINT minting_apart
+      same : Fair G → (t : Facts) → Known G t → (a b : Exp) → affirmed t (duo 20 (shown a) (shown b)) ≡ true → address (eval G a) ≡ address (eval G b)
+      same fair t kn a b h = sym (shown-is G fair t kn minting a) ∙ same-is G fair t kn (shown a) (shown b) h ∙ shown-is G fair t kn minting b
+      allowed-is : (fair : Fair G) → (t : Facts) → Known G t → (s : SChain) → allowed t s ≡ true → Allowed G (chain_at G s.epoch).storage (chain_of G s).storage
+      allowed-is fair t kn s = or-is _ _ (λ q. inl (same fair t kn borrower debtor q)) (or-is _ _ (λ q. inl (sym (same fair t kn debtor borrower q)))
+        (λ q. inr (spent-is G fair t kn allowance minting.amount s q)))
+  pub burn-holds : let G : Scene Rest = at BURN burning_apart in To BURN C → Known G burning_apart →
+    Runs O C c (Done G burning free (Taken (eval G (user_of burning.who)) (eval G burning.amount) (eval G (input (num 68)))))
+  burn-holds to k = done O C ok c w (calling BURN ++ burning_apart) burning free _ _ burn-right (called (at BURN burning_apart) BURN omega burning_apart to k)
+    (λ fair t kn p w s h. taken-is (at BURN burning_apart) fair t kn (user_of burning.who) burning.amount (input (num 68)) p w s h)

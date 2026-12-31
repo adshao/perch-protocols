@@ -1,0 +1,126 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A debt that the pool has the token make for `u`, when someone else borrows for them: it is no larger, in shares, than what this uses
+-- up of the leave that `u` gave for it. The exact proofs about the token say how many shares are made: as many as the amount is worth,
+-- but for half a share. So they are no more than the amount, once the index is at least one ray, as it is from the start.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from variabledebttoken_code use code
+from debt_exact.Debts use Allowed, allowance, mint-holds, minting, minting_apart
+from debt_exact.Orders use Asks, Both, Done, If_done, Means, Only, Runs, To, Trail, free
+from debt_exact.Rounding use RAY
+from debt_exact.Shares use Made
+from debt_exact.Slots use calling, user_of
+from debt_reading use scene, shown
+from lifter.Facts use binary-low
+from lifter.Kept use Among, calls_to
+from lifter.Machine use State, at, ended, run, step
+from lifter.Places use Known, by_case
+from lifter.Terms use Exp, Ordinary, Scene, Words, empty, eval, hashed, input, num, part
+from lifter.World use Call, Chain, Ending, Outside, Request, W, World, begun, evm, fetch, gives_back, reverts
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use le_refl, mul-le-mul, suc-add, zero-add
+from rights.Held use entry, under
+from rights.Rights use address, named
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev MINT : ℕ
+MINT = 0xB3F1C93D
+
+-- The debt of `u` and what `b` may still borrow for them, together: no more than before.
+abbrev pub Owes_no_more : {Rest : Type 0} → Outside Rest → ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Owes_no_more O u b s t = t (entry O 56 u) % 2 ^ 128 + t (under O 54 u b) ≤ s (entry O 56 u) % 2 ^ 128 + s (under O 54 u b)
+
+-- So many shares, each worth at least one unit, for this amount.
+few-shares : (q a i : ℕ) → RAY ≤ i → 2 * (q * i) ≤ 2 * (RAY * a) + i → q ≤ a
+few-shares q a i r h = by_case (q ≤ a) (ltb a q) (λ e. absurd (too_many ((ltb-eq-true_iff a q).0 e))) (λ e. omega ((ltb-eq-false_iff a q).0 e))
+  where
+    too_many : a < q → ⊥
+    too_many l = let m : (a + 1) * i ≤ q * i = mul-le-mul (omega l) (le_refl i) in let n : a * RAY ≤ a * i = mul-le-mul (le_refl a) r in
+      let e : (a + 1) * i ≡ a * i + i = grind in let k : RAY * a ≡ a * RAY = grind in omega (h, r, m, n, e, k)
+
+-- A run that has ended stays so. So it has one end, however long one waits for it.
+stays : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (k : ℕ) → (e : Ending Rest) → run (evm O C) code k (ended e) ≡ ended e
+stays O C zero e = refl
+stays O C (suc k) e = stays O C k e
+run-more : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (m k : ℕ) → (s : State (World Rest) (Ending Rest)) → run (evm O C) code (m + k) s ≡ run (evm O C) code k (run (evm O C) code m s)
+run-more O C zero k s = ap (λ t. run (evm O C) code t s) (zero-add k)
+run-more O C (suc m) k s = ap (λ t. run (evm O C) code t s) (suc-add m k) ∙ run-more O C m k (step (evm O C) code s)
+abbrev as_end : {Rest : Type 0} → Ending Rest → State (World Rest) (Ending Rest)
+as_end e = ended e
+one-end : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (m n : ℕ) → (s : State (World Rest) (Ending Rest)) → (d e : Ending Rest) → run (evm O C) code m s ≡ ended d → run (evm O C) code n s ≡ ended e → as_end d ≡ as_end e
+one-end O C m n s d e p q = sym (stays O C n d) ∙ sym (ap (run (evm O C) code n) p) ∙ sym (run-more O C m n s) ∙ ap (λ t. run (evm O C) code t s) {x = m + n} {y = n + m} omega ∙ run-more O C n m s ∙ ap (run (evm O C) code m) q ∙ stays O C m e
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  abbrev G : Scene Rest
+  G = scene O C ord c w (calling MINT ++ minting_apart)
+
+  -- What is asked of such a call: that no two of the words that it uses come close, so that no hashes are the same by chance, that the
+  -- index which the pool gives is at least one ray, and that whom the token tells of the debt leaves the two words no worse.
+  pub record Lent_calmly (u b : ℕ) : Type 0 where
+    pub places : Known G minting_apart
+    pub index : RAY ≤ fetch 32 C.input 100
+    pub others : (d : Chain Rest) → (m : Asks) → (r : Request) → Means G minting c.storage d.storage m r → Owes_no_more O u b d.storage (O.calls r d).chain.storage
+
+  -- The two words, by the exact proof's names for them.
+  masked : (n : ℕ) → eval G (shown (input (num n))) ≡ named C (address n)
+  masked n = binary-low 160 (fetch 32 C.input (n % W))
+  entry-at : (x m : Exp) → eval G (hashed (part 32 x (part 32 m empty))) ≡ O.hash 64 (eval G x * 256 ^ 32 + eval G m)
+  entry-at x m = ap (λ t. O.hash 64 (t * 256 ^ 32 + eval G m)) {x = 0 * 256 ^ 32 + eval G x} {y = eval G x} omega
+  abbrev Its : ℕ
+  Its = eval G (user_of (input (num 36)))
+  abbrev Leave : ℕ
+  Leave = eval G allowance
+  its-is : (u : ℕ) → named C (address 36) ≡ u → Its ≡ entry O 56 u
+  its-is u e = entry-at (shown (input (num 36))) (num 56) ∙ ap (λ t. O.hash 64 (t * 256 ^ 32 + 56)) (masked 36 ∙ e)
+  leave-is : (u b : ℕ) → named C (address 36) ≡ u → named C (address 4) ≡ b → Leave ≡ under O 54 u b
+  leave-is u b e f = entry-at (shown (input (num 4))) (hashed (part 32 (shown (input (num 36))) (part 32 (num 54) empty)))
+    ∙ (λ i. O.hash 64 ((masked 4 ∙ f) i * 256 ^ 32 + (entry-at (shown (input (num 36))) (num 54) ∙ ap (λ t. O.hash 64 (t * 256 ^ 32 + 54)) (masked 36 ∙ e)) i))
+
+  abbrev Changed : (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+  Changed = Both (Both (Allowed G) (Made (eval G (user_of (input (num 36)))) (eval G minting.amount) (eval G (input (num 100))))) (Only G minting.writes)
+
+  -- So the debt grows by no more than what was allowed gets less.
+  pub lent : (u b : ℕ) → Among (calls_to MINT) C → named C (address 36) ≡ u → named C (address 4) ≡ b → (b ≡ u → ⊥) → Lent_calmly u b →
+    (m n k : ℕ) → (e : Chain Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended (gives_back n k e) → Owes_no_more O u b c.storage e.storage
+  unfolding fetch lifter.World.binary
+  lent u b to owes borrows other calm m n k e ends = go (mint-holds O C ord c w asked calm.places)
+    where
+      asked : To MINT C
+      asked = (omega ((ltb-eq-false_iff C.size 4).0 (to.0)), to.1)
+      changed : (s t : ℕ → ℕ) → Changed s t → Owes_no_more O u b s t
+      changed s t h = both_of (h.0.0)
+        where
+          made : Made Its (fetch 32 C.input 68) (fetch 32 C.input 100) s t
+          made = h.0.1
+          few : made.0 ≤ fetch 32 C.input 68
+          few = few-shares (made.0) (fetch 32 C.input 68) (fetch 32 C.input 100) calm.index (made.1.0.0.0)
+          both_of : Allowed G s t → Owes_no_more O u b s t
+          both_of (inl same) = absurd (other (sym borrows ∙ same ∙ owes))
+          both_of (inr spent) = subst (λ k. t k % 2 ^ 128 + t (under O 54 u b) ≤ s k % 2 ^ 128 + s (under O 54 u b)) (its-is u owes)
+            (subst (λ l. t Its % 2 ^ 128 + t l ≤ s Its % 2 ^ 128 + s l) (leave-is u b owes borrows) (sum spent (made.1.1.0)))
+            where
+              sum : t Leave + fetch 32 C.input 68 ≡ s Leave → t Its % 2 ^ 128 ≡ s Its % 2 ^ 128 + made.0 → t Its % 2 ^ 128 + t Leave ≤ s Its % 2 ^ 128 + s Leave
+              sum p q = omega (p, q, few)
+      along : (ms : List Asks) → (d : Chain Rest) → Trail G minting Changed ms c d → Owes_no_more O u b c.storage d.storage
+      along [] d h = changed _ _ h
+      along (m ∷ ms) d (f, (r, (before, (means, same)))) = joined (along ms f before) (calm.others f m r means)
+        where
+          joined : Owes_no_more O u b c.storage f.storage → Owes_no_more O u b f.storage (O.calls r f).chain.storage → Owes_no_more O u b c.storage d.storage
+          joined p q = omega (p, q, ap (λ z. z % 2 ^ 128) (same (entry O 56 u)), same (under O 54 u b))
+      go : Runs O C c (Done G minting free (Both (Allowed G) (Made (eval G (user_of (input (num 36)))) (eval G minting.amount) (eval G (input (num 100)))))) → Owes_no_more O u b c.storage e.storage
+      go (x, ((j, comes), done)) = by_end x comes done
+        where
+          Q : Chain Rest → Type 0
+          Q = Done G minting free (Both (Allowed G) (Made (eval G (user_of (input (num 36)))) (eval G minting.amount) (eval G (input (num 100)))))
+          given_back : Ending Rest → Type 0
+          given_back (gives_back _ _ d) = Owes_no_more O u b c.storage d.storage
+          given_back (reverts _ _) = Unit
+          If_ended : State (World Rest) (Ending Rest) → Type 0
+          If_ended (ended x) = given_back x
+          If_ended _ = Unit
+          fits : (x : Ending Rest) → If_done Q x → given_back x
+          fits (gives_back _ _ d) (ms, (trail, _)) = along ms d trail
+          fits (reverts _ _) h = tt
+          by_end : (x : Ending Rest) → run (evm O C) code j (at 0 [] (begun O C c)) ≡ ended x → If_done Q x → Owes_no_more O u b c.storage e.storage
+          by_end x comes done = subst If_ended (one-end O C j m (at 0 [] (begun O C c)) x (gives_back n k e) comes ends) (fits x done)

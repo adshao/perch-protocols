@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! After `SafeTransferLib` of Morpho Blue: tokens that give nothing back are as good as those that give `true`.
+
+use crate::abi::reasons;
+use evm::abi::flag;
+use evm::{Address, Bytes, Env, Outcome, U256};
+
+/// What a token answers that did as it was told: nothing, or `true`.
+fn agreed(env: &Env) -> Outcome<bool> {
+    if env.answered() == 0 {
+        return Ok(true);
+    }
+    if env.answered() < 32 {
+        return Err(Bytes::new(0));
+    }
+    flag(&env.answer(), 0)
+}
+
+pub fn send<S>(env: &mut Env, state: &mut S, token: Address, to: Address, value: U256) -> Outcome<()> {
+    if env.code_size(token) == 0 {
+        return Err(reasons::no_code());
+    }
+    let mut data = Bytes::new(68);
+    data.set_start(0xa9059cbb);
+    data.set_word(4, to.bits());
+    data.set_word(36, value);
+    if !env.call(state, token, U256::ZERO, &data) {
+        return Err(reasons::transfer_reverted());
+    }
+    if agreed(env)? { Ok(()) } else { Err(reasons::transfer_returned_false()) }
+}
+
+pub fn take<S>(env: &mut Env, state: &mut S, token: Address, from: Address, value: U256) -> Outcome<()> {
+    if env.code_size(token) == 0 {
+        return Err(reasons::no_code());
+    }
+    let mut data = Bytes::new(100);
+    data.set_start(0x23b872dd);
+    data.set_word(4, from.bits());
+    data.set_word(36, env.this().bits());
+    data.set_word(68, value);
+    if !env.call(state, token, U256::ZERO, &data) {
+        return Err(reasons::transfer_from_reverted());
+    }
+    if agreed(env)? { Ok(()) } else { Err(reasons::transfer_from_returned_false()) }
+}

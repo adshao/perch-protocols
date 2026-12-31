@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- What is borrowed from a market.
+from lifter.Terms use input, num
+from package.proofs.Calls use BROKER, allowed_at, borrow, list_at, listed, provider_of
+from package.proofs.Rules use Right_if_backed, Who, _and, _or, if_none, if_open, in_list, the_user, theirs
+from std.Path use refl
+
+-- The market's broker if there is one, else its provider for the token, else the user or whom they allowed. A broker and a
+-- provider get the loan themselves.
+abbrev pub TO_BORROW : Who
+TO_BORROW = _and if_open (_and (in_list (list_at 11) (listed 11 (input (num 228))))
+  (_or (theirs BROKER (input (num 260))) (_and (if_none BROKER) (_or (theirs (provider_of 4) (input (num 260))) (the_user (input (num 228)) (allowed_at 228))))))
+
+pub borrow-right : Right_if_backed TO_BORROW 228 borrow
+unfolding lifter.World.binary lifter.World.unary
+borrow-right = (refl, refl)

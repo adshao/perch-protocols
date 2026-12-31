@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What `Latching.antt` finds of each way through a leg, for `fills.py`. Nothing is proved here, and no proof rests on this.
+from latching.Latching use Desk, beside, filled_to, look, track
+from Prim.Native.Nat use ℕ, suc
+from lifter.Cases use Step, call, staged, test, worked
+from lifter.Kept use own_code
+from lifter.Legs use Post, find_post
+from lifter.Places use numbered
+from lifter.Entries use key_data
+from lifter.Terms use Data, Exp
+from lifter.Walk use SChain, Sym, Tree, asking, back, clouding, fails, gives, noting, split, staging, undone, working
+from native.Bool use eqb
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- Where a way came to: the end of the call, a post, or a place where nothing is known.
+pub data Where : Type 0 where
+  ended : Where
+  post : ℕ → Where
+  nowhere : Where
+
+-- A write that isn't right: where, what, and what was there if that is known.
+pub data Wrong : Type 0 where
+  at_word : Exp → Exp → Option Exp → Wrong
+  others_code : Wrong
+
+-- Where a way goes, whether it is right, the writes that aren't, what was found on the way if there are any, and if there are
+-- none the data whose hashes the proof compares with the word of an order.
+abbrev pub Found : Type 0
+Found = Where × List Wrong × List Step × List Data
+
+abbrev bad : List Step → Desk → ℕ → List (Exp × Exp) → List Wrong
+bad w D e [] = []
+bad w D e (x ∷ ws) = cond (cond (beside w D x.0) true (elim (look w D e ws x.0) [ none ↦ false | some y ↦ filled_to w y x.1 ])) (bad w D e ws) (at_word x.0 x.1 (look w D e ws x.0) ∷ bad w D e ws)
+
+abbrev all_bad : List Step → Desk → ℕ → List Step → SChain → List Wrong
+all_bad w D b [] s = bad w D s.epoch s.stored
+all_bad w D b (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (bad w D s.epoch s.stored ++ (cond (own_code q.kind) (all_bad w D b p t) (others_code ∷ []))) (all_bad w D b p s)
+all_bad w D b (_ ∷ p) s = all_bad w D b p s
+
+abbrev comes : List Post → List Exp → Sym → Where
+comes ps [] s = nowhere
+comes ps (x ∷ xs) s = elim (numbered x) [ none ↦ nowhere | some l ↦ elim (find_post ps 0 l.0 xs s) [ none ↦ nowhere | some i ↦ post i ] ]
+
+abbrev writes_data : List (Exp × Exp) → List Data
+writes_data [] = []
+writes_data (w ∷ ws) = key_data w.0 ++ writes_data ws
+
+abbrev all_data : List Step → SChain → List Data
+all_data [] s = writes_data s.stored
+all_data (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (writes_data s.stored ++ all_data p t) (all_data p s)
+all_data (_ ∷ p) s = all_data p s
+
+-- With the data of this way.
+abbrev with_data : Desk → List Data → Desk
+with_data D L = record { orders = D.orders; others = D.others; hashes = L }
+
+abbrev say : Desk → ℕ → List Step → Where → SChain → Found
+say D b p to s = let L : List Data = all_data p s in cond (track p (with_data D L) b p s) (to, [], [], L) (to, all_bad p (with_data D L) b p s, p, [])
+
+abbrev pub unlatched : Desk → List Post → ℕ → List Step → Tree → List Found
+unlatched D ps b p (split e t u) = unlatched D ps b (test e false ∷ p) t ++ unlatched D ps b (test e true ∷ p) u
+unlatched D ps b p (asking i q c t) = unlatched D ps b (call i q c ∷ p) t
+unlatched D ps b p (noting i m Z a k t) = unlatched D ps b p t
+unlatched D ps b p (clouding i e t) = unlatched D ps b p t
+unlatched D ps b p (working i k xs t) = unlatched D ps b (worked i k xs ∷ p) t
+unlatched D ps b p (staging i k xs s l h zs t) = unlatched D ps b (staged i k xs s l h zs ∷ p) t
+unlatched D ps b p (gives d c) = say D b p ended c ∷ []
+unlatched D ps b p (undone d) = []
+unlatched D ps b p fails = []
+unlatched D ps b p (back xs s) = say D b p (comes ps xs s) s.chain ∷ []
+unlatched D ps b p _ = (nowhere, [], [], []) ∷ []

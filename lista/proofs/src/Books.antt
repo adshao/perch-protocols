@@ -1,0 +1,501 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- The books against the tokens: every call to another contract is accounted for, and the market never comes to
+-- owe more than what came in for it.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use End, Step, Went, call, gave, refused, test, staged, worked
+from lifter.Course use value-is, value_at
+from lifter.Facts use chain_of, request_of
+from lifter.Memory use source-small
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, left, more-not, none-not, numbered, some-is
+from lifter.Sums use is, is-is, or, or-is, takes, takes-is, total_of, within, within-is
+from lifter.Terms use atom, bytes_from, chain_at, Data, duo, empty, eval, eval-small, Exp, Fair, fetch-small, fill, gap, held, num, part, same_data, Scene, slice, total, width
+from lifter.Walk use SChain, SRequest
+from lifter.World use Chain, Outside, Request, W, binary, fetch
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Nat use div-eq_of_lt, le_refl, mod-eq_of_lt, mul-add-div_right, mul-le-mul, one-le-pow, pow-add
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Market use In
+from package.proofs.Stretch use Pairs, high-is, low-is
+from package.proofs.Checks use high, low
+
+abbrev TRANSFER : ℕ
+TRANSFER = 0xa9059cbb
+abbrev TRANSFER_FROM : ℕ
+TRANSFER_FROM = 0x23b872dd
+-- What Moolah says to others besides: it asks for the rate, tells the caller that it may act now, and tells a provider
+-- of a liquidation.
+abbrev pub NOTICES : List ℕ
+NOTICES = 0x9451fed4 ∷ 0x5d812e05 ∷ 0x5b66a68d ∷ 0x869f8a1b ∷ 0xe69d06ff ∷ 0x13a1a562 ∷ 0x771b51d2 ∷ []
+-- The library that asks for prices. It runs in Moolah's own name, by DELEGATECALL.
+abbrev pub LIBRARY : ℕ
+LIBRARY = 0xdb2c1a0259e021980bd6b003eb7d776a8804b7a0
+
+-- What a call to another contract means for the books.
+pub data Move : Type 0 where
+  -- So many tokens are sent out, or taken from the caller.
+  out paid : ℕ → Move
+  -- It is to the other token of the market, whose books are not these.
+  foreign : Move
+  -- It is one of the notices.
+  notice : Move
+  -- The library is run.
+  by_library : Move
+
+pub record Tokens : Type 0 where
+  pub token : ℕ
+  pub other : ℕ
+  pub caller : ℕ
+  pub self : ℕ
+  pub receiver : ℕ
+
+-- All but the library are asked by CALL.
+abbrev pub Way_of : Move → ℕ
+Way_of (out a) = 241
+Way_of (paid a) = 241
+Way_of foreign = 241
+Way_of notice = 241
+Way_of by_library = 244
+abbrev Says : Tokens → Request → Move → Type 0
+Says k r (out a) = (r.target ≡ k.token % 2 ^ 160) × ((r.input ≡ (TRANSFER * W + k.receiver) * W + a) × (r.size ≡ 68))
+Says k r (paid a) = (r.target ≡ k.token % 2 ^ 160) × ((r.input ≡ ((TRANSFER_FROM * W + k.caller) * W + k.self) * W + a) × (r.size ≡ 100))
+Says k r foreign = r.target ≡ k.other % 2 ^ 160
+Says k r notice = In (r.input / 256 ^ (r.size - 4)) NOTICES
+Says k r by_library = r.target ≡ LIBRARY
+abbrev pub Means : Tokens → Request → Move → Type 0
+Means k r m = (r.kind ≡ Way_of m) × Says k r m
+
+abbrev pub outs : List Move → ℕ
+outs [] = 0
+outs (out a ∷ ms) = a + outs ms
+outs (paid a ∷ ms) = outs ms
+outs (foreign ∷ ms) = outs ms
+outs (notice ∷ ms) = outs ms
+outs (by_library ∷ ms) = outs ms
+abbrev pub ins : List Move → ℕ
+ins [] = 0
+ins (paid a ∷ ms) = a + ins ms
+ins (out a ∷ ms) = ins ms
+ins (foreign ∷ ms) = ins ms
+ins (notice ∷ ms) = ins ms
+ins (by_library ∷ ms) = ins ms
+
+-- What the books say is owed, as a sum of halves of slots, less another.
+abbrev pub Gauge : Type 0
+Gauge = (ℕ → ℕ) → ℕ
+
+-- A run from c to e that made these calls. `x` less `y` is by how much all that it wrote itself raised what is owed.
+abbrev pub Trail : {Rest : Type 0} → Outside Rest → Tokens → Gauge → Gauge → List Move → ℕ → ℕ → Chain Rest → Chain Rest → Type 0
+Trail O k plus minus [] x y c e = (x ≡ plus e.storage + minus c.storage) × (y ≡ plus c.storage + minus e.storage)
+Trail O k plus minus (m ∷ ms) x y c e = (d : Chain _) × ((r : Request) × ((x' : ℕ) × ((y' : ℕ) × (Trail O k plus minus ms x' y' c d × (Means k r m ×
+  ((x ≡ plus e.storage + minus (O.calls r d).chain.storage + x') × (y ≡ plus (O.calls r d).chain.storage + minus e.storage + y')))))))
+
+-- What it raised what is owed by, with all that was sent out, is no more than what came in.
+abbrev pub Covered : {Rest : Type 0} → Outside Rest → Tokens → Gauge → Gauge → Chain Rest → Chain Rest → Type 0
+Covered O k plus minus c e = (ms : List Move) × ((x : ℕ) × ((y : ℕ) × (Trail O k plus minus ms x y c e × (x + outs ms ≤ y + ins ms))))
+
+-- So if calls to others leave the books as they are, this holds from the start to the end.
+pub covered : {Rest : Type 0} → (O : Outside Rest) → (k : Tokens) → (plus minus : Gauge) → ((r : Request) → (d : Chain Rest) → (plus (O.calls r d).chain.storage ≡ plus d.storage) × (minus (O.calls r d).chain.storage ≡ minus d.storage)) →
+  (ms : List Move) → (x y : ℕ) → (c e : Chain Rest) → Trail O k plus minus ms x y c e → x + (plus c.storage + minus e.storage) ≡ y + (plus e.storage + minus c.storage)
+covered O k plus minus same [] x y c e t = omega (t.0, t.1)
+covered O k plus minus same (m ∷ ms) x y c e t =
+  let d : Chain _ = t.0 in let r : Request = t.1.0 in let u : _ = t.1.1.1.1 in
+  omega (covered O k plus minus same ms (t.1.1.0) (t.1.1.1.0) c d (u.0), u.1.1.0, u.1.1.1, (same r d).0, (same r d).1)
+
+-- The halves that are added up: a key, and whether it is the low one.
+abbrev pub Halves : Type 0
+Halves = List (Exp × Bool)
+
+pub record Book : Type 0 where
+  pub plus : Halves
+  pub minus : Halves
+  pub token : Exp
+  pub other : Exp
+  pub receiver : Exp
+
+abbrev pub is_data : Data → Data → Bool
+is_data d e = elim (same_data d e) [ some _ ↦ true | none ↦ false ]
+abbrev pub is_data-is : (d e : Data) → is_data d e ≡ true → d ≡ e
+is_data-is d e h = go (same_data d e) h
+  where
+    go : (o : Option (d ≡ e)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → d ≡ e
+    go none h = absurd (grind_qf h)
+    go (some q) h = q
+
+-- The last 32 bytes, if the data ends with a word.
+abbrev last_word : Data → Exp
+last_word empty = num 0
+last_word (part n a empty) = a
+last_word (part n a d) = last_word d
+last_word (slice r a n d) = last_word d
+last_word (fill n d) = last_word d
+
+abbrev sent_out : Exp → Exp → Data
+sent_out to a = part 4 (num TRANSFER) (part 32 to (part 32 a empty))
+abbrev taken_in : Exp → Data
+taken_in a = part 4 (num TRANSFER_FROM) (part 32 (atom 0) (part 32 (atom 2) (part 32 a empty)))
+
+-- Whether all but the first part are whole words or bytes that were sent.
+abbrev pub tame : Data → Bool
+tame empty = true
+tame (part n a d) = eqb n 32 && tame d
+tame (slice r a n d) = tame d
+tame (fill n d) = tame d
+
+abbrev known_in : ℕ → List ℕ → Bool
+known_in n [] = false
+known_in n (x ∷ xs) = or (eqb n x) (known_in n xs)
+abbrev is_notice : Data → Bool
+is_notice (part n e d) = elim (numbered e) [ none ↦ false | some s ↦ (eqb n 4 && (ltb s.0 W && known_in s.0 NOTICES)) && tame d ]
+is_notice _ = false
+
+pub data SMove : Type 0 where
+  s_out s_paid : Exp → SMove
+  s_foreign s_notice s_library : SMove
+
+abbrev plain : Book → SRequest → Option SMove
+plain b q = cond (is_notice q.input) (some s_notice) (cond (is q.target b.other) (some s_foreign) (cond (is q.target b.token)
+  (let a : Exp = last_word q.input in cond (is_data q.input (sent_out b.receiver a)) (some (s_out a)) (cond (is_data q.input (taken_in a)) (some (s_paid a)) none)) none))
+
+abbrev meaning : Book → SRequest → Option SMove
+meaning b q = cond (eqb q.kind 241) (plain b q) (cond (eqb q.kind 244 && is q.target (num LIBRARY)) (some s_library) none)
+
+abbrev s_outs : List SMove → List Exp
+s_outs [] = []
+s_outs (s_out a ∷ ms) = a ∷ s_outs ms
+s_outs (s_paid a ∷ ms) = s_outs ms
+s_outs (s_foreign ∷ ms) = s_outs ms
+s_outs (s_notice ∷ ms) = s_outs ms
+s_outs (s_library ∷ ms) = s_outs ms
+abbrev s_ins : List SMove → List Exp
+s_ins [] = []
+s_ins (s_paid a ∷ ms) = a ∷ s_ins ms
+s_ins (s_out a ∷ ms) = s_ins ms
+s_ins (s_foreign ∷ ms) = s_ins ms
+s_ins (s_notice ∷ ms) = s_ins ms
+s_ins (s_library ∷ ms) = s_ins ms
+
+abbrev half_of : Facts → Bool → Exp → Exp
+half_of f b e = cond b (low f e) (high f e)
+abbrev before : Facts → ℕ → Halves → List Exp
+before f n [] = []
+before f n (h ∷ hs) = half_of f h.1 (held n h.0) ∷ before f n hs
+abbrev now : Facts → ℕ → Pairs → Halves → Option (List Exp)
+now f n ws [] = some []
+now f n ws (h ∷ hs) = elim (value_at f n h.0 ws) [ none ↦ none | some v ↦ elim (now f n ws hs) [ none ↦ none | some vs ↦ some (half_of f h.1 v ∷ vs) ] ]
+
+pub record Entries : Type 0 where
+  pub rises : List Exp
+  pub falls : List Exp
+  pub moves : List SMove
+
+abbrev own_entry : List Exp → List Exp → List Exp → List Exp → Entries → Entries
+own_entry p' m' p0 m0 r = record { rises = p' ++ (m0 ++ r.rises); falls = p0 ++ (m' ++ r.falls); moves = r.moves }
+
+abbrev stretch_entry : Facts → Book → SChain → Entries → Option Entries
+stretch_entry f b s r = elim (now f s.epoch s.stored b.plus) [ none ↦ none | some p' ↦ elim (now f s.epoch s.stored b.minus) [ none ↦ none
+  | some m' ↦ some (own_entry p' m' (before f s.epoch b.plus) (before f s.epoch b.minus) r) ] ]
+
+abbrev nothing : Entries
+nothing = record { rises = []; falls = []; moves = [] }
+abbrev with_move : SMove → Entries → Entries
+with_move m r = record { rises = r.rises; falls = r.falls; moves = m ∷ r.moves }
+
+-- All that the run wrote and all that it asked of others.
+abbrev pub entries : Facts → Book → List Step → SChain → Option Entries
+entries f b [] s = cond (eqb s.epoch 0) (stretch_entry f b s nothing) none
+entries f b (worked i n xs ∷ p) s = entries f b p s
+entries f b (staged i k xs t l g zs ∷ p) s = none
+entries f b (test e t ∷ p) s = entries f b p s
+entries f b (call i q t ∷ p) s = cond (eqb s.epoch (suc i))
+  (elim (meaning b q) [ none ↦ none | some m ↦ elim (entries f b p t) [ none ↦ none | some r ↦ stretch_entry f b s (with_move m r) ] ])
+  (cond (eqb q.kind 250) (entries f b p s) none)
+
+-- Whether the facts say that x is no more than y.
+abbrev pub no_more : Facts → Exp → Exp → Bool
+no_more f x y = or (denied f (duo 17 x y)) (takes f y x)
+-- Whether the first words add up to no more than the second ones, given that x is no more than y.
+abbrev helped : Facts → List Exp → List Exp → Exp → Exp → Bool
+helped f xs ys x y = no_more f x y && within f (y ∷ xs) (x ∷ ys)
+
+-- What was sent out isn't more than one of these: a collateral that is used up.
+abbrev by_falls : Facts → List Exp → List Exp → Exp → List Exp → Bool
+by_falls f xs ys a [] = false
+by_falls f xs ys a (c ∷ cs) = or (helped f xs ys a c) (by_falls f xs ys a cs)
+abbrev by_outs : Facts → List Exp → List Exp → List Exp → List Exp → Bool
+by_outs f xs ys cs [] = false
+by_outs f xs ys cs (a ∷ more) = or (by_falls f xs ys a cs) (by_outs f xs ys cs more)
+-- What came in isn't less than something that was compared with it: a debt that is paid back in full.
+abbrev by_facts : Facts → List Exp → List Exp → Exp → Facts → Bool
+by_facts f xs ys a [] = false
+by_facts f xs ys a (c ∷ cs) = or (is c.0 (duo 17 (left c.0) a) && helped f xs ys (left c.0) a) (by_facts f xs ys a cs)
+abbrev by_ins : Facts → List Exp → List Exp → List Exp → Bool
+by_ins f xs ys [] = false
+by_ins f xs ys (a ∷ more) = or (by_facts f xs ys a f) (by_ins f xs ys more)
+
+abbrev even_books : Facts → Entries → Bool
+even_books f r = let xs : List Exp = r.rises ++ s_outs r.moves in let ys : List Exp = r.falls ++ s_ins r.moves in
+  or (within f xs ys) (or (by_outs f xs ys r.falls (s_outs r.moves)) (by_ins f xs ys (s_ins r.moves)))
+
+abbrev pub booked : Facts → Book → List Step → SChain → Bool
+booked f b p s = elim (entries f b p s) [ none ↦ false | some r ↦ even_books f r ]
+
+-- Where the first four bytes of the data end.
+lead : (acc v n q r : ℕ) → v < n → r < q → ((acc * n + v) * q + r ≡ acc * (n * q) + (v * q + r)) × (v * q + r < n * q)
+lead acc v n q r a b = let m : (1 + v) * q ≤ n * q = mul-le-mul (omega a) (le_refl q) in let e : (1 + v) * q ≡ q + v * q = grind in (grind, omega (m, e, b))
+
+known_in-is : (n : ℕ) → (xs : List ℕ) → known_in n xs ≡ true → In n xs
+known_in-is n [] h = grind_qf h
+known_in-is n (x ∷ xs) h = or-is (eqb n x) (known_in n xs) (λ q. inl ((eqb-eq-true_iff n x).0 q)) (λ q. inr (known_in-is n xs q)) h
+
+abbrev pub amount : {Rest : Type 0} → Scene Rest → Halves → Gauge
+amount G [] s = 0
+amount G (h ∷ hs) s = cond h.1 (s (eval G h.0) % 2 ^ 128) (s (eval G h.0) / 2 ^ 128) + amount G hs s
+
+abbrev pub tokens_of : {Rest : Type 0} → Scene Rest → Book → Tokens
+tokens_of G b = record { token = eval G b.token; other = eval G b.other; caller = G.call.caller; self = G.call.self; receiver = eval G b.receiver }
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  tail : (d : Data) → tame d ≡ true → (acc : ℕ) → (r : ℕ) × ((total G d acc ≡ acc * 256 ^ width G d + r) × (r < 256 ^ width G d))
+  tail empty h acc = (0, (omega, omega))
+  tail (part n a d) h acc = let u : _ = both_true _ _ h in let e : n ≡ 32 = (eqb-eq-true_iff n 32).0 (u.0) in
+    subst (λ n. (r : ℕ) × ((total G d (acc * 256 ^ n + va a) ≡ acc * 256 ^ (n + width G d) + r) × (r < 256 ^ (n + width G d)))) (sym e)
+      (longer 32 (va a) (eval-small G fair a) (tail d (u.1) (acc * 256 ^ 32 + va a)))
+    where
+      longer : (n v : ℕ) → v < 256 ^ n → (r : ℕ) × ((total G d (acc * 256 ^ n + v) ≡ (acc * 256 ^ n + v) * 256 ^ width G d + r) × (r < 256 ^ width G d)) →
+        (r : ℕ) × ((total G d (acc * 256 ^ n + v) ≡ acc * 256 ^ (n + width G d) + r) × (r < 256 ^ (n + width G d)))
+      longer n v l t = let k : _ = lead acc v (256 ^ n) (256 ^ width G d) (t.0) l (t.1.1) in let e : 256 ^ (n + width G d) ≡ 256 ^ n * 256 ^ width G d = pow-add 256 n (width G d) in
+        (v * 256 ^ width G d + t.0, (t.1.0 ∙ k.0 ∙ ap (λ z. acc * z + (v * 256 ^ width G d + t.0)) (sym e), subst (λ z. v * 256 ^ width G d + t.0 < z) (sym e) (k.1)))
+  tail (slice o a n d) h acc = longer (va n) (fetch (va n) (bytes_from G o) (va a)) (fetch-small (va n) (bytes_from G o) (va a) (source-small G fair o)) (tail d h (acc * 256 ^ va n + fetch (va n) (bytes_from G o) (va a)))
+    where
+      longer : (n v : ℕ) → v < 256 ^ n → (r : ℕ) × ((total G d (acc * 256 ^ n + v) ≡ (acc * 256 ^ n + v) * 256 ^ width G d + r) × (r < 256 ^ width G d)) →
+        (r : ℕ) × ((total G d (acc * 256 ^ n + v) ≡ acc * 256 ^ (n + width G d) + r) × (r < 256 ^ (n + width G d)))
+      longer n v l t = let k : _ = lead acc v (256 ^ n) (256 ^ width G d) (t.0) l (t.1.1) in let e : 256 ^ (n + width G d) ≡ 256 ^ n * 256 ^ width G d = pow-add 256 n (width G d) in
+        (v * 256 ^ width G d + t.0, (t.1.0 ∙ k.0 ∙ ap (λ z. acc * z + (v * 256 ^ width G d + t.0)) (sym e), subst (λ z. v * 256 ^ width G d + t.0 < z) (sym e) (k.1)))
+  tail (fill n d) h acc = let t : _ = tail d h (acc * 256 ^ gap (va n)) in let e : 256 ^ (gap (va n) + width G d) ≡ 256 ^ gap (va n) * 256 ^ width G d = pow-add 256 (gap (va n)) (width G d) in
+    let k : _ = lead acc 0 (256 ^ gap (va n)) (256 ^ width G d) (t.0) (one-le-pow (gap (va n)) 256 omega) (t.1.1) in
+    (t.0, (t.1.0 ∙ even acc (256 ^ gap (va n)) (256 ^ width G d) (t.0) ∙ ap (λ z. acc * z + t.0) (sym e), subst (λ z. t.0 < z) (sym e) (omega (k.1))))
+    where
+      even : (a n q r : ℕ) → a * n * q + r ≡ a * (n * q) + r
+      even a n q r = grind
+
+  pub ahead : (d : Data) → tame d ≡ true → (acc : ℕ) → total G d acc / 256 ^ width G d ≡ acc
+  ahead d h acc = let t : _ = tail d h acc in let p : 0 < 256 ^ width G d = one-le-pow (width G d) 256 omega in
+    ap (λ z. z / 256 ^ width G d) (t.1.0) ∙ mul-add-div_right p acc (t.0) ∙ omega (gone (256 ^ width G d) (t.0) (t.1.1))
+    where
+      gone : (p b : ℕ) → b < p → b / p ≡ 0
+      gone p b h = div-eq_of_lt h
+
+  abbrev move_of : SMove → Move
+  move_of (s_out a) = out (va a)
+  move_of (s_paid a) = paid (va a)
+  move_of s_foreign = foreign
+  move_of s_notice = notice
+  move_of s_library = by_library
+  abbrev moves_of : List SMove → List Move
+  moves_of [] = []
+  moves_of (m ∷ ms) = move_of m ∷ moves_of ms
+
+  outs-are : (ms : List SMove) → outs (moves_of ms) ≡ total_of G (s_outs ms)
+  outs-are [] = refl
+  outs-are (s_out a ∷ ms) = ap (λ z. va a + z) (outs-are ms)
+  outs-are (s_paid a ∷ ms) = outs-are ms
+  outs-are (s_foreign ∷ ms) = outs-are ms
+  outs-are (s_notice ∷ ms) = outs-are ms
+  outs-are (s_library ∷ ms) = outs-are ms
+  ins-are : (ms : List SMove) → ins (moves_of ms) ≡ total_of G (s_ins ms)
+  ins-are [] = refl
+  ins-are (s_paid a ∷ ms) = ap (λ z. va a + z) (ins-are ms)
+  ins-are (s_out a ∷ ms) = ins-are ms
+  ins-are (s_foreign ∷ ms) = ins-are ms
+  ins-are (s_notice ∷ ms) = ins-are ms
+  ins-are (s_library ∷ ms) = ins-are ms
+
+  named_notice : (n s : ℕ) → (d : Data) → ((eqb n 4 && (ltb s W && known_in s NOTICES)) && tame d) ≡ true → In (total G (part n (num s) d) 0 / 256 ^ (width G (part n (num s) d) - 4)) NOTICES
+  named_notice n s d h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let x : _ = both_true _ _ (v.1) in
+    let l : s < W = (ltb-eq-true_iff s W).0 (x.0) in
+    let e : n ≡ 4 = (eqb-eq-true_iff n 4).0 (v.0) in
+    subst (λ n. In (total G d (0 * 256 ^ n + s % W) / 256 ^ (n + width G d - 4)) NOTICES) (sym e)
+      (subst (λ z. In z NOTICES) (sym (ap (λ k. total G d (0 * 256 ^ 4 + s % W) / 256 ^ k) {x = 4 + width G d - 4} {y = width G d} omega ∙ ahead d (u.1) (0 * 256 ^ 4 + s % W) ∙ omega l)) (known_in-is s NOTICES (x.1)))
+
+  notice-is : (b : Book) → (q : SRequest) → is_notice q.input ≡ true → Says (tokens_of G b) (request_of G q) notice
+  notice-is b q h = go q.input h
+    where
+      go : (d : Data) → is_notice d ≡ true → In (total G d 0 / 256 ^ (width G d - 4)) NOTICES
+      go empty h = absurd (grind_qf h)
+      go (slice o a n d) h = absurd (grind_qf h)
+      go (fill n d) h = absurd (grind_qf h)
+      go (part n e d) h = with_number (numbered e) h
+        where
+          with_number : (o : Option ((s : ℕ) × (e ≡ num s))) → elim o [ none ↦ false | some s ↦ (eqb n 4 && (ltb s.0 W && known_in s.0 NOTICES)) && tame d ] ≡ true → In (total G (part n e d) 0 / 256 ^ (width G (part n e d) - 4)) NOTICES
+          with_number none h = absurd (grind_qf h)
+          with_number (some s) h = subst (λ e. In (total G (part n e d) 0 / 256 ^ (width G (part n e d) - 4)) NOTICES) (sym (s.1)) (named_notice n s.0 d h)
+
+  abbrev Plain : Book → SRequest → SMove → Type 0
+  Plain b q x = (241 ≡ Way_of (move_of x)) × Says (tokens_of G b) (request_of G q) (move_of x)
+  plain-is : (b : Book) → (q : SRequest) → (m : SMove) → plain b q ≡ some m → Plain b q m
+  plain-is b q m h = by_case _ (is_notice q.input)
+      (λ e. subst (λ x. Plain b q x) (some-is s_notice m (subst (λ t. cond t (some s_notice) R1 ≡ some m) e h)) (refl, notice-is b q e))
+      (λ e. let h1 : R1 ≡ some m = subst (λ t. cond t (some s_notice) R1 ≡ some m) e h in by_case _ (is q.target b.other)
+        (λ e. subst (λ x. Plain b q x) (some-is s_foreign m (subst (λ t. cond t (some s_foreign) R2 ≡ some m) e h1)) (refl, ap (λ z. va z % 2 ^ 160) (is-is q.target b.other e)))
+        (λ e. let h2 : R2 ≡ some m = subst (λ t. cond t (some s_foreign) R2 ≡ some m) e h1 in by_case _ (is q.target b.token)
+          (λ e. let at_token : va q.target % 2 ^ 160 ≡ va b.token % 2 ^ 160 = ap (λ z. va z % 2 ^ 160) (is-is q.target b.token e) in
+            let h3 : R3 ≡ some m = subst (λ t. cond t R3 none ≡ some m) e h2 in by_case _ (is_data q.input (sent_out b.receiver a))
+              (λ e. subst (λ x. Plain b q x) (some-is (s_out a) m (subst (λ t. cond t (some (s_out a)) R4 ≡ some m) e h3))
+                (refl, (at_token, (ap (λ d. total G d 0) (is_data-is q.input _ e), ap (width G) (is_data-is q.input _ e)))))
+              (λ e. let h4 : R4 ≡ some m = subst (λ t. cond t (some (s_out a)) R4 ≡ some m) e h3 in by_case _ (is_data q.input (taken_in a))
+                (λ e. subst (λ x. Plain b q x) (some-is (s_paid a) m (subst (λ t. cond t (some (s_paid a)) none ≡ some m) e h4))
+                  (refl, (at_token, (ap (λ d. total G d 0) (is_data-is q.input _ e), ap (width G) (is_data-is q.input _ e)))))
+                (λ e. absurd (none-not m (subst (λ t. cond t (some (s_paid a)) none ≡ some m) e h4)))))
+          (λ e. absurd (none-not m (subst (λ t. cond t R3 none ≡ some m) e h2)))))
+    where
+      a : Exp
+      a = last_word q.input
+      R4 : Option SMove
+      R4 = cond (is_data q.input (taken_in a)) (some (s_paid a)) none
+      R3 : Option SMove
+      R3 = cond (is_data q.input (sent_out b.receiver a)) (some (s_out a)) R4
+      R2 : Option SMove
+      R2 = cond (is q.target b.token) R3 none
+      R1 : Option SMove
+      R1 = cond (is q.target b.other) (some s_foreign) R2
+
+  meaning-is : (b : Book) → (q : SRequest) → (m : SMove) → meaning b q ≡ some m → Means (tokens_of G b) (request_of G q) (move_of m)
+  meaning-is b q m h = by_case _ (eqb q.kind 241)
+      (λ e. let u : _ = plain-is b q m (subst (λ t. cond t (plain b q) Rest_of ≡ some m) e h) in ((eqb-eq-true_iff q.kind 241).0 e ∙ u.0, u.1))
+      (λ e. let k : Rest_of ≡ some m = subst (λ t. cond t (plain b q) Rest_of ≡ some m) e h in by_case _ (eqb q.kind 244 && is q.target (num LIBRARY))
+        (λ e. let u : _ = both_true _ _ e in subst (λ x. Means (tokens_of G b) (request_of G q) (move_of x)) (some-is s_library m (subst (λ t. cond t (some s_library) none ≡ some m) e k))
+          ((eqb-eq-true_iff q.kind 244).0 (u.0), ap (λ z. va z % 2 ^ 160) (is-is q.target (num LIBRARY) (u.1))))
+        (λ e. absurd (none-not m (subst (λ t. cond t (some s_library) none ≡ some m) e k))))
+    where
+      Rest_of : Option SMove
+      Rest_of = cond (eqb q.kind 244 && is q.target (num LIBRARY)) (some s_library) none
+
+  mod _ (f : Facts) (kn : Known G f) where
+    half-is : (t : Bool) → (e : Exp) → va (half_of f t e) ≡ cond t (va e % 2 ^ 128) (va e / 2 ^ 128)
+    half-is true e = low-is G fair f kn e
+    half-is false e = high-is G fair f kn e
+
+    before-is : (n : ℕ) → (hs : Halves) → total_of G (before f n hs) ≡ amount G hs (chain_at G n).storage
+    before-is n [] = refl
+    before-is n (h ∷ hs) = λ i. half-is h.1 (held n h.0) i + before-is n hs i
+
+    now-is : (s : SChain) → (hs : Halves) → (vs : List Exp) → now f s.epoch s.stored hs ≡ some vs → total_of G vs ≡ amount G hs (chain_of G s).storage
+    now-is s [] vs h = ap (total_of G) (sym (some-is [] vs h))
+    now-is s (k ∷ hs) vs h = first (now-is s hs) (value_at f s.epoch k.0 s.stored) refl h
+      where
+        first : ((vs : List Exp) → now f s.epoch s.stored hs ≡ some vs → total_of G vs ≡ amount G hs (chain_of G s).storage) → (o : Option Exp) → value_at f s.epoch k.0 s.stored ≡ o →
+          elim o [ none ↦ none | some v ↦ elim (now f s.epoch s.stored hs) [ none ↦ none | some vs ↦ some (half_of f k.1 v ∷ vs) ] ] ≡ some vs → total_of G vs ≡ amount G (k ∷ hs) (chain_of G s).storage
+        first rest none e h = absurd (none-not vs h)
+        first rest (some v) e h = second (now f s.epoch s.stored hs) refl h
+          where
+            second : (o : Option (List Exp)) → now f s.epoch s.stored hs ≡ o → elim o [ none ↦ none | some vs ↦ some (half_of f k.1 v ∷ vs) ] ≡ some vs → total_of G vs ≡ amount G (k ∷ hs) (chain_of G s).storage
+            second none e' h = absurd (none-not vs h)
+            second (some us) e' h = ap (total_of G) (sym (some-is _ vs h)) ∙ (λ i. half-is k.1 v i + rest us e' i) ∙
+              ap (λ z. cond k.1 (z % 2 ^ 128) (z / 2 ^ 128) + amount G hs (chain_of G s).storage) (sym (value-is G fair f kn s.epoch k.0 s.stored v e))
+
+    pub no_more-is : (x y : Exp) → no_more f x y ≡ true → va x ≤ va y
+    no_more-is x y h = or-is (denied f (duo 17 x y)) (takes f y x) (λ q. more-not _ _ (denied-is G fair f kn (duo 17 x y) q)) (λ q. (takes-is G fair f kn y x q).0) h
+
+    helped-is : (xs ys : List Exp) → (x y : Exp) → helped f xs ys x y ≡ true → total_of G xs ≤ total_of G ys
+    helped-is xs ys x y h = let u : _ = both_true _ _ h in let i : va y + total_of G xs ≤ va x + total_of G ys = within-is G fair f kn (y ∷ xs) (x ∷ ys) (u.1) in omega (no_more-is x y (u.0), i)
+
+    by_falls-is : (xs ys : List Exp) → (a : Exp) → (cs : List Exp) → by_falls f xs ys a cs ≡ true → total_of G xs ≤ total_of G ys
+    by_falls-is xs ys a [] h = absurd (grind_qf h)
+    by_falls-is xs ys a (c ∷ cs) h = or-is (helped f xs ys a c) (by_falls f xs ys a cs) (helped-is xs ys a c) (by_falls-is xs ys a cs) h
+    by_outs-is : (xs ys cs bs : List Exp) → by_outs f xs ys cs bs ≡ true → total_of G xs ≤ total_of G ys
+    by_outs-is xs ys cs [] h = absurd (grind_qf h)
+    by_outs-is xs ys cs (a ∷ bs) h = or-is (by_falls f xs ys a cs) (by_outs f xs ys cs bs) (by_falls-is xs ys a cs) (by_outs-is xs ys cs bs) h
+    by_facts-is : (xs ys : List Exp) → (a : Exp) → (cs : Facts) → by_facts f xs ys a cs ≡ true → total_of G xs ≤ total_of G ys
+    by_facts-is xs ys a [] h = absurd (grind_qf h)
+    by_facts-is xs ys a (c ∷ cs) h = or-is (is c.0 (duo 17 (left c.0) a) && helped f xs ys (left c.0) a) (by_facts f xs ys a cs)
+      (λ q. helped-is xs ys (left c.0) a ((both_true _ _ q).1)) (by_facts-is xs ys a cs) h
+    by_ins-is : (xs ys bs : List Exp) → by_ins f xs ys bs ≡ true → total_of G xs ≤ total_of G ys
+    by_ins-is xs ys [] h = absurd (grind_qf h)
+    by_ins-is xs ys (a ∷ bs) h = or-is (by_facts f xs ys a f) (by_ins f xs ys bs) (by_facts-is xs ys a f) (by_ins-is xs ys bs) h
+
+    joined-total : (xs ys : List Exp) → total_of G (xs ++ ys) ≡ total_of G xs + total_of G ys
+    joined-total [] ys = omega
+    joined-total (x ∷ xs) ys = omega (joined-total xs ys)
+
+    even_books-is : (r : Entries) → even_books f r ≡ true → total_of G r.rises + outs (moves_of r.moves) ≤ total_of G r.falls + ins (moves_of r.moves)
+    even_books-is r h = let xs : List Exp = r.rises ++ s_outs r.moves in let ys : List Exp = r.falls ++ s_ins r.moves in
+      let i : total_of G xs ≤ total_of G ys = or-is (within f xs ys) (or (by_outs f xs ys r.falls (s_outs r.moves)) (by_ins f xs ys (s_ins r.moves))) (within-is G fair f kn xs ys)
+        (or-is (by_outs f xs ys r.falls (s_outs r.moves)) (by_ins f xs ys (s_ins r.moves)) (by_outs-is xs ys r.falls (s_outs r.moves)) (by_ins-is xs ys (s_ins r.moves))) h in
+      omega (i, joined-total r.rises (s_outs r.moves), joined-total r.falls (s_ins r.moves), outs-are r.moves, ins-are r.moves)
+
+    mod _ (b : Book) where
+      -- What one stretch adds to the books.
+      stretch-is : (s : SChain) → (r e : Entries) → stretch_entry f b s r ≡ some e → let g : ℕ → ℕ = (chain_at G s.epoch).storage in let h : ℕ → ℕ = (chain_of G s).storage in
+        (total_of G e.rises ≡ amount G b.plus h + amount G b.minus g + total_of G r.rises) × ((total_of G e.falls ≡ amount G b.plus g + amount G b.minus h + total_of G r.falls) × (e.moves ≡ r.moves))
+      stretch-is s r e q = first (now f s.epoch s.stored b.plus) refl q
+        where
+          Goal : Type 0
+          Goal = let g : ℕ → ℕ = (chain_at G s.epoch).storage in let h : ℕ → ℕ = (chain_of G s).storage in
+            (total_of G e.rises ≡ amount G b.plus h + amount G b.minus g + total_of G r.rises) × ((total_of G e.falls ≡ amount G b.plus g + amount G b.minus h + total_of G r.falls) × (e.moves ≡ r.moves))
+          first : (o : Option (List Exp)) → now f s.epoch s.stored b.plus ≡ o → elim o [ none ↦ none | some p' ↦ elim (now f s.epoch s.stored b.minus) [ none ↦ none
+            | some m' ↦ some (own_entry p' m' (before f s.epoch b.plus) (before f s.epoch b.minus) r) ] ] ≡ some e → Goal
+          first none a q = absurd (none-not e q)
+          first (some p') a q = second (now f s.epoch s.stored b.minus) refl q
+            where
+              second : (o : Option (List Exp)) → now f s.epoch s.stored b.minus ≡ o → elim o [ none ↦ none | some m' ↦ some (own_entry p' m' (before f s.epoch b.plus) (before f s.epoch b.minus) r) ] ≡ some e → Goal
+              second none c q = absurd (none-not e q)
+              second (some m') c q =
+                let p0 : List Exp = before f s.epoch b.plus in let m0 : List Exp = before f s.epoch b.minus in
+                let i : own_entry p' m' p0 m0 r ≡ e = some-is _ e q in
+                let a' : _ = now-is s b.plus p' a in let c' : _ = now-is s b.minus m' c in let d : _ = before-is s.epoch b.plus in let d' : _ = before-is s.epoch b.minus in
+                (ap (λ x. total_of G x.rises) (sym i) ∙ omega (joined-total p' (m0 ++ r.rises), joined-total m0 r.rises, a', d'),
+                  (ap (λ x. total_of G x.falls) (sym i) ∙ omega (joined-total p0 (m' ++ r.falls), joined-total m' r.falls, c', d), ap (λ x. x.moves) (sym i)))
+
+      abbrev Told : Entries → Chain Rest → Type 0
+      Told r e = Trail G.outside (tokens_of G b) (amount G b.plus) (amount G b.minus) (moves_of r.moves) (total_of G r.rises) (total_of G r.falls) G.first e
+
+      entries-is : (p : List Step) → (s : SChain) → (r : Entries) → entries f b p s ≡ some r → Went G p → Told r (chain_of G s)
+      entries-is [] s r h w = by_case _ (eqb s.epoch 0)
+        (λ q. let t : _ = stretch-is s nothing r (subst (λ z. cond z (stretch_entry f b s nothing) none ≡ some r) q h) in
+          let e : s.epoch ≡ 0 = (eqb-eq-true_iff s.epoch 0).0 q in
+          subst (λ ms. Trail G.outside (tokens_of G b) (amount G b.plus) (amount G b.minus) ms (total_of G r.rises) (total_of G r.falls) G.first (chain_of G s)) (ap moves_of (sym (t.1.1)))
+            (t.0 ∙ omega ∙ ap (λ k. amount G b.plus (chain_of G s).storage + amount G b.minus (chain_at G k).storage) e,
+              t.1.0 ∙ omega ∙ ap (λ k. amount G b.plus (chain_at G k).storage + amount G b.minus (chain_of G s).storage) e))
+        (λ q. absurd (none-not r (subst (λ z. cond z (stretch_entry f b s nothing) none ≡ some r) q h)))
+      entries-is (worked i n xs ∷ p) s r h w = entries-is p s r h (w.1)
+      entries-is (staged i k xs t l g zs ∷ p) s r h w = absurd (none-not r h)
+      entries-is (test e t ∷ p) s r h w = entries-is p s r h (w.1)
+      entries-is (call i q t ∷ p) s r h w = by_case _ (eqb s.epoch (suc i))
+          (λ z. first (meaning b q) refl (subst (λ y. cond y Here There ≡ some r) z h) ((eqb-eq-true_iff s.epoch (suc i)).0 z) (λ r'. λ g. entries-is p t r' g (w.1)))
+          (λ z. by_case _ (eqb q.kind 250)
+            (λ y. entries-is p s r (subst (λ x. cond x (entries f b p s) none ≡ some r) y (subst (λ y. cond y Here There ≡ some r) z h)) (w.1))
+            (λ y. absurd (none-not r (subst (λ x. cond x (entries f b p s) none ≡ some r) y (subst (λ y. cond y Here There ≡ some r) z h)))))
+        where
+          Here : Option Entries
+          Here = elim (meaning b q) [ none ↦ none | some m ↦ elim (entries f b p t) [ none ↦ none | some r ↦ stretch_entry f b s (with_move m r) ] ]
+          There : Option Entries
+          There = cond (eqb q.kind 250) (entries f b p s) none
+          first : (o : Option SMove) → meaning b q ≡ o → elim o [ none ↦ none | some m ↦ elim (entries f b p t) [ none ↦ none | some r ↦ stretch_entry f b s (with_move m r) ] ] ≡ some r →
+            s.epoch ≡ suc i → ((r' : Entries) → entries f b p t ≡ some r' → Told r' (chain_of G t)) → Told r (chain_of G s)
+          first none a h e rest = absurd (none-not r h)
+          first (some m) a h e rest = second (entries f b p t) refl h
+            where
+              second : (o : Option Entries) → entries f b p t ≡ o → elim o [ none ↦ none | some r ↦ stretch_entry f b s (with_move m r) ] ≡ some r → Told r (chain_of G s)
+              second none c h = absurd (none-not r h)
+              second (some r') c h =
+                let u : _ = stretch-is s (with_move m r') r h in
+                let at : (chain_at G s.epoch) ≡ (G.outside.calls (request_of G q) (chain_of G t)).chain = ap (chain_at G) e ∙ ap (λ x. x.chain) (w.0) in
+                subst (λ ms. Trail G.outside (tokens_of G b) (amount G b.plus) (amount G b.minus) ms (total_of G r.rises) (total_of G r.falls) G.first (chain_of G s)) (ap moves_of (sym (u.1.1)))
+                  (chain_of G t, (request_of G q, (total_of G r'.rises, (total_of G r'.falls, (rest r' c, (meaning-is b q m a,
+                    (u.0 ∙ ap (λ k. amount G b.plus (chain_of G s).storage + amount G b.minus k.storage + total_of G r'.rises) at,
+                      u.1.0 ∙ ap (λ k. amount G b.plus k.storage + amount G b.minus (chain_of G s).storage + total_of G r'.falls) at)))))))
+
+      pub booked-is : (p : List Step) → (s : SChain) → booked f b p s ≡ true → Went G p → Covered G.outside (tokens_of G b) (amount G b.plus) (amount G b.minus) G.first (chain_of G s)
+      booked-is p s h w = go (entries f b p s) refl h
+        where
+          go : (o : Option Entries) → entries f b p s ≡ o → elim o [ none ↦ false | some r ↦ even_books f r ] ≡ true → Covered G.outside (tokens_of G b) (amount G b.plus) (amount G b.minus) G.first (chain_of G s)
+          go none e h = absurd (grind_qf h)
+          go (some r) e h = (moves_of r.moves, (total_of G r.rises, (total_of G r.falls, (entries-is p s r e w, even_books-is r h))))

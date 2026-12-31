@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the words at many places add up to, such as what all addresses are owed in one currency. `f` says where the word of each
+-- is, and `g` what a word is worth. Two of them may be at the same place, if two hashes are the same: `Bad` stands for that.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌
+from lifter.World use write
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Of the first so many.
+unfoldable pub added : (ℕ → ℕ) → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ
+added g f s zero = 0
+added g f s (suc n) = added g f s n + g (s (f n))
+
+mod _ (g f : ℕ → ℕ) (Bad : Type 0) (s : ℕ → ℕ) (k v : ℕ) where
+  abbrev before : ℕ → ℕ
+  before n = added g f s n
+  abbrev after : ℕ → ℕ
+  after n = added g f (write s k v) n
+
+  -- A write elsewhere.
+  pub unmoved : (n : ℕ) → ((a : ℕ) → a < n → f a ≡ k → Bad) → Bad ⊎ (after n ≡ before n)
+  unfolding added write
+  unmoved zero h = inr refl
+  unmoved (suc n) h = go (unmoved n (λ a l. h a (omega l))) (eqb (f n) k) refl
+    where
+      go : Bad ⊎ (after n ≡ before n) → (t : Bool) → eqb (f n) k ≡ t → Bad ⊎ (after (suc n) ≡ before (suc n))
+      go _ true e = inl (h n omega ((eqb-eq-true_iff _ _).0 e))
+      go (inl b) false e = inl b
+      go (inr q) false e = inr (λ i. q i + g (cond (e i) v (s (f n))))
+
+  -- A write to the word of one of them.
+  pub moved : (n x : ℕ) → x < n → k ≡ f x → ((a : ℕ) → a < n → (a ≡ x → ⊥) → f a ≡ k → Bad) → Bad ⊎ (after n + g (s k) ≡ before n + g v)
+  unfolding added write
+  moved zero x l q h = absurd (omega l)
+  moved (suc n) x l q h = by (λ d. moved n x (omega (l, d)) q (λ a l. h a (omega l))) (eqb x n) refl
+    where
+      here : x ≡ n → Bad ⊎ (after n ≡ before n) → Bad ⊎ (after (suc n) + g (s k) ≡ before (suc n) + g v)
+      here e (inl b) = inl b
+      here e (inr r) = let u : f n ≡ k = ap f (sym e) ∙ sym q in
+        inr ((λ i. (r i + g (cond ((eqb-eq-true_iff (f n) k).1 u i) v (s (f n)))) + g (s (sym u i))) ∙ omega)
+      below : (x ≡ n → ⊥) → Bad ⊎ (after n + g (s k) ≡ before n + g v) → (t : Bool) → eqb (f n) k ≡ t → Bad ⊎ (after (suc n) + g (s k) ≡ before (suc n) + g v)
+      below d _ true e = inl (h n omega (λ z. d (sym z)) ((eqb-eq-true_iff _ _).0 e))
+      below d (inl b) false e = inl b
+      below d (inr r) false e = inr ((λ i. (after n + g (cond (e i) v (s (f n)))) + g (s k)) ∙ omega r)
+      by : ((x ≡ n → ⊥) → Bad ⊎ (after n + g (s k) ≡ before n + g v)) → (t : Bool) → eqb x n ≡ t → Bad ⊎ (after (suc n) + g (s k) ≡ before (suc n) + g v)
+      by rest true e = let r : x ≡ n = (eqb-eq-true_iff _ _).0 e in here r (unmoved n (λ a l. h a (omega l) (λ z. omega (z, r, l))))
+      by rest false e = let d : x ≡ n → ⊥ = (eqb-eq-false_iff _ _).0 e in below d (rest d) (eqb (f n) k) refl

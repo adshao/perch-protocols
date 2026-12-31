@@ -1,0 +1,559 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A rule for contracts that hold the money of many, and let anybody owe them something for as long as they are unlocked. Whatever
+-- a call does, it never leaves the contract with less, in any currency, than it owes to everybody and has to keep for others, if
+-- it had that before. It is checked leg by leg, as in `lifter/src/Kept.antt`.
+--
+-- With `Settling.antt`, which proves that nobody is owed anything once the contract is locked, it says that then the contract has
+-- at least all claims and what belongs to the pools.
+--
+-- Nobody can prove that no two hashes are the same. So what is proved is this, or the run gives an example of two such hashes, or
+-- of one that is almost one of a few numbers. `From` holds the inputs that the run hashes, and `Everybody` in `Funds.antt` those of all
+-- addresses in the one currency that is asked about. Of two inputs that clash one is always of `From`.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from booking.Checks use BALANCE, Entry, Sides, TRANSFER, add_to, address, amount_in, answer_in, apart, asks_balance, booking_checks, both, calls_back, came_to, claim_of, claim_step, claims, cleared, covered, debt_step, debts, fine_end, fine_way, funds, given, heard, heard_claim, is_claim, is_transfer, kept_word, look, minus_form, moves, nil, no_claim, no_entries, note_of, noted_now, notes, nothing_in, odd_test, odd_way, one_of, pair_of, pays, same_money, settles, small, stretch, take_out, tells, tidy_bytes, tokens, two_words, when
+from booking.Funds use Desk, Everybody, Funded, Had, Has, View, claim-moved, claim_at, claimed, claimed-same, due-moved, due_at, dues, dues-same, every-claim, every-due, every-owner, owing, worth
+from booking.Keys use address-is, apart-is, claim-from, claim-place, claim_step-is, debt_step-is, hash-rare, in_it, is-same, look-is, minus-is, no_claim-is, one_of-is, pair-from, pair-is, small-is, then, tot, tot-join, when-is
+from lifter.Cases use judge_all, ordered, End, Step, Went, call, ending, gave, refused, staged, test, worked
+from lifter.Entries use Clash_in, Odd_in, Rares_in, among, some-if, some-same, yes-if
+from lifter.Facts use chain_of, request_of, written
+from lifter.Guard use bit-one, nothing_sent, nothing_sent-is
+from lifter.Kept use Among, Calls, calls-known, facts_of, start_of
+from lifter.Legs use At, Hashed, Hashed_any, Reached, hashed_any-of, scene_at, scene_first, Post, every-run-reached, first_leg, legs_right, arrives, leg-chain, leg-order, leg_from
+from lifter.Machine use nth, Code, at, ended, run
+from lifter.Places use Facts, both_true, either_true, more-not
+from lifter.Program use Table
+from lifter.Rule use seen, seen-is
+from lifter.Sound use Closed, Right
+from lifter.Sums use is, is-is, takes, takes-is, told, told-is
+from lifter.Terms use fetch-small, gap, Data, Exp, Fair, Source, Ordinary, Scene, Words, answered, asked, atom, bytes_from, chain_at, code_at, coded, duo, empty, eval, eval-small, fill, got, hashed, held, input, kept, long, named, num, part, recalled, reply, same_data, sent, slice, theirs, total, trio, uno, width
+from lifter.Walk use SChain, SRequest, Tree
+from lifter.World use Call, Chain, Ending, Outside, Request, W, World, begun, binary, bit, evm, fetch, gives_back, reverts, unary, write
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt, mul-le-mul_right, pow-add
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- An amount, if it is in the currency that the rule is about.
+abbrev pub if_in : ℕ → ℕ → ℕ → ℕ
+if_in X y a = cond (eqb y X) a 0
+
+-- That a call has some words behind the selector `n`, or anything else.
+pub record Opens (r : Request) (n : ℕ) : Type 0 where
+  pub behind : ℕ
+  pub rest : ℕ
+  pub few : rest < 256 ^ behind
+  pub size : r.size ≡ 4 + behind
+  pub bytes : r.input ≡ n * 256 ^ behind + rest
+
+-- What is asked of the other contracts, for the currency that the rule is about. `self` is this contract, and `back` has the
+-- selectors of the functions by which it calls whoever may call it back meanwhile.
+--
+-- While another contract is called, it may call this one, as often as it likes. That such a call keeps the funds is what is
+-- proved here of each function that isn't left out, and has to be so of the others. What those do to `theirs` is up to them.
+pub record Keep_funds {Rest : Type 0} (O : Outside Rest) (D : Desk) (V : View Rest) (back : List ℕ) (self : ℕ) : Type 0 where
+  -- If the currency is a token, then its `balanceOf` says how much of it the contract has.
+  pub tells : (V.currency ≡ 0 → ⊥) → (r : Request) → r.kind ≡ 250 → r.target ≡ V.currency → r.size ≡ 36 → r.input ≡ BALANCE * 256 ^ 32 + self →
+    (c : Chain Rest) → ((O.calls r c).result ≡ 0 → ⊥) → 32 ≤ (O.calls r c).size → fetch 32 (O.calls r c).bytes 0 ≡ V.wealth c.rest
+  -- Sending ether, and nothing else, takes no more than that away.
+  pub sends : (r : Request) → r.kind ≡ 241 → r.size ≡ 0 → (c : Chain Rest) → Funded O D V c (if_in V.currency 0 r.value) → Funded O D V (O.calls r c).chain 0
+  -- The same for `transfer` of this many of a token, even if that fails.
+  pub transfers : (r : Request) → r.kind ≡ 241 → r.value ≡ 0 → r.size ≡ 68 → (to amount : ℕ) → amount < W → r.input ≡ (TRANSFER * 256 ^ 32 + to) * 256 ^ 32 + amount →
+    (c : Chain Rest) → Funded O D V c (if_in V.currency r.target amount) → Funded O D V (O.calls r c).chain 0
+  -- And calling somebody back takes nothing.
+  pub returns : (r : Request) → r.kind ≡ 241 → r.value ≡ 0 → (n : ℕ) → among n back ≡ true → Opens r n → (c : Chain Rest) → Funded O D V c 0 → Funded O D V (O.calls r c).chain 0
+
+add-zero : (a : ℕ) → a + 0 ≡ a
+add-zero a = omega
+
+-- A number, some more bytes behind it, and those behind them.
+longer_by : (k m n x : ℕ) → x < 256 ^ k → (t : ℕ) → (r : ℕ) × ((r < 256 ^ m) × (t ≡ (n * 256 ^ k + x) * 256 ^ m + r)) → (r : ℕ) × ((r < 256 ^ (k + m)) × (t ≡ n * 256 ^ (k + m) + r))
+longer_by k m n x l t (r, (s, q)) = let e : 256 ^ (k + m) ≡ 256 ^ k * 256 ^ m = pow-add 256 k m in let u : (x + 1) * 256 ^ m ≤ 256 ^ k * 256 ^ m = mul-le-mul_right (256 ^ m) (omega l) in
+    (x * 256 ^ m + r, (omega (e, u, s, one_more x (256 ^ m)), q ∙ whole n (256 ^ k) x (256 ^ m) r ∙ ap (λ i. n * i + (x * 256 ^ m + r)) (sym e)))
+  where
+    one_more : (x m : ℕ) → (x + 1) * m ≡ x * m + m
+    one_more x m = grind
+    whole : (n k x m r : ℕ) → (n * k + x) * m + r ≡ n * (k * m) + (x * m + r)
+    whole n k x m r = grind
+
+no_entries-is : (xs : List Entry) → no_entries xs ≡ true → xs ≡ []
+no_entries-is [] h = refl
+no_entries-is (x ∷ xs) h = absurd (grind_qf h)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (p : List Step) (z : Went G p) (D : Desk) (cw : D.currency < W) (nw : D.noted < W) (mw : D.claims < W) (V : View Rest) (xs : V.currency < 2 ^ 160)
+    (From : ℕ → ℕ → Type 0) (seen_by : (d : Data) → heard D d ≡ true → From (width G d) (total G d 0)) where
+  abbrev O : Outside Rest
+  O = G.outside
+  abbrev X : ℕ
+  X = V.currency
+  abbrev All : ℕ → ℕ → Type 0
+  All = Everybody O D.claims X
+  abbrev Bad : Type 0
+  Bad = Odd_in O From All D.numbers
+  abbrev T : List Entry → ℕ
+  T xs = tot G fair p z X xs
+  tiny : (n x : ℕ) → O.hash n x < W
+  tiny n x = fair.hash n x
+  wide : X < W
+  wide = omega xs
+  abbrev first_at : ℕ → Chain Rest
+  first_at e = chain_at G e
+
+  bad-or : {A : Type 0} → Rares_in O From All D.numbers ⊎ A → Bad ⊎ A
+  bad-or (inl r) = inl (inr r)
+  bad-or (inr x) = inr x
+  clash-or : {A : Type 0} → Clash_in O From All ⊎ A → Bad ⊎ A
+  clash-or (inl r) = inl (inl r)
+  clash-or (inr x) = inr x
+
+  -- What an amount adds to a side.
+  add_to-is : (r : Sides) → (up : Bool) → (x : Entry) → (T (add_to r up x).0 ≡ T r.0 + cond (eqb (eval G x.0) X) (cond up (eval G x.1) 0) 0) × (T (add_to r up x).1 ≡ T r.1 + cond (eqb (eval G x.0) X) (cond (cond up false true) (eval G x.1) 0) 0)
+  add_to-is r true x = go (eqb (eval G x.0) X)
+    where
+      go : (t : Bool) → (cond t (eval G x.1) 0 + T r.0 ≡ T r.0 + cond t (eval G x.1) 0) × (T r.1 ≡ T r.1 + cond t 0 0)
+      go true = (omega, omega)
+      go false = (omega, omega)
+  add_to-is r false x = go (eqb (eval G x.0) X)
+    where
+      go : (t : Bool) → (T r.0 ≡ T r.0 + cond t 0 0) × (cond t (eval G x.1) 0 + T r.1 ≡ T r.1 + cond t (eval G x.1) 0)
+      go true = (omega, omega)
+      go false = (omega, omega)
+
+  debts-is : (e : ℕ) → (ws : List (Exp × Exp)) → (r : Sides) → debts p D e ws ≡ some r →
+    Bad ⊎ (dues O X (written G (first_at e).transient ws) + T r.1 ≤ dues O X (first_at e).transient + T r.0)
+  debts-is e [] r h = inr (subst (λ (r : Sides). dues O X (first_at e).transient + T r.1 ≤ dues O X (first_at e).transient + T r.0) (some-same h) omega)
+  debts-is e (w ∷ ws) r h = let u : _ = some-if (debts p D e ws) h in one (u.0) (debts-is e ws (u.0) (u.1.0)) (one_of D.numbers w.0) refl (u.1.1)
+    where
+      t0 : ℕ → ℕ
+      t0 = (first_at e).transient
+      t : ℕ → ℕ
+      t = written G t0 ws
+      Was : Sides → Type 0
+      Was r = dues O X t + T r.1 ≤ dues O X t0 + T r.0
+      Goal : Sides → Type 0
+      Goal r = dues O X (write t (eval G w.0) (eval G w.1)) + T r.1 ≤ dues O X t0 + T r.0
+      one : (a : Sides) → Bad ⊎ Was a → (y : Bool) → one_of D.numbers w.0 ≡ y →
+        cond y (some a) (both (pair_of w.0) λ k. when (heard D (two_words k.0 k.1.0) && address p k.0) (both (look p D (kept e w.0) ws w.0) λ old. both (debt_step p old w.1) λ c. some (add_to a c.0 (k.1.0, c.1)))) ≡ some r → Bad ⊎ Goal r
+      one a (inl b) y q h = inl b
+      one a (inr k) true q h =
+        then (dues-same O X t (eval G w.0) (eval G w.1) Bad (λ i l u. inr (hash-rare O tiny From All D.numbers _ _ (eval G w.0) (inr (every-due O D.claims X i l)) u (one_of-is G fair p z D.numbers w.0 q)))) λ s.
+          inr (subst Goal (some-same h) (omega (s, k)))
+      one a (inr k) false q h = let u : _ = some-if (pair_of w.0) h in let v : _ = when-is (heard D (two_words (u.0.0) (u.0.1.0)) && address p (u.0.0)) (u.1.1) in let f : _ = both_true _ _ (v.0) in
+        let l : _ = some-if (look p D (kept e w.0) ws w.0) (v.1) in let c : _ = some-if (debt_step p (l.0) w.1) (l.1.1) in
+        let who : ℕ = eval G (u.0.0) in let y : ℕ = eval G (u.0.1.0) in
+        let place : eval G w.0 ≡ due_at O y who = ap (eval G) (u.0.1.1) ∙ pair-is G fair p z (u.0.0) (u.0.1.0) in
+        then (bad-or (look-is G fair p z D From All seen_by t0 (kept e w.0) w.0 refl ws (l.0) (l.1.0))) λ was.
+        then (clash-or (due-moved O tiny From D.claims X y who (eval G w.1) wide (eval-small G fair (u.0.1.0)) (address-is G fair p z (u.0.0) (f.1)) (pair-from G fair p z D From All seen_by (u.0.0) (u.0.1.0) (f.0)) t
+            (cond (cond (c.0.0) false true) (eval G (c.0.1)) 0) (cond (c.0.0) (eval G (c.0.1)) 0)
+            (debt_step-is G fair p z (l.0) w.1 (c.0) (c.1.0) ∙ ap (λ i. worth i + cond (c.0.0) (eval G (c.0.1)) 0) (sym was ∙ ap t place)))) λ s.
+          let j : _ = add_to-is a (c.0.0) (u.0.1.0, c.0.1) in
+          inr (subst Goal (some-same (c.1.1)) (omega (ap (λ i. dues O X (write t i (eval G w.1))) place, s, k, j.0, j.1)))
+
+  claims-is : (e : ℕ) → (ws : List (Exp × Exp)) → (r : Sides) → claims p D e ws ≡ some r →
+    Bad ⊎ (claimed O D.claims X (written G (first_at e).storage ws) + T r.1 ≤ claimed O D.claims X (first_at e).storage + T r.0)
+  claims-is e [] r h = inr (subst (λ (r : Sides). claimed O D.claims X (first_at e).storage + T r.1 ≤ claimed O D.claims X (first_at e).storage + T r.0) (some-same h) omega)
+  claims-is e (w ∷ ws) r h = let u : _ = some-if (claims p D e ws) h in one (u.0) (claims-is e ws (u.0) (u.1.0)) (claim_of D.claims w.0) (u.1.1)
+    where
+      m : ℕ
+      m = D.claims
+      t0 : ℕ → ℕ
+      t0 = (first_at e).storage
+      t : ℕ → ℕ
+      t = written G t0 ws
+      Was : Sides → Type 0
+      Was r = claimed O m X t + T r.1 ≤ claimed O m X t0 + T r.0
+      Goal : Sides → Type 0
+      Goal r = claimed O m X (write t (eval G w.0) (eval G w.1)) + T r.1 ≤ claimed O m X t0 + T r.0
+      Key : Type 0
+      Key = (x : Exp) × ((y : Exp) × (w.0 ≡ hashed (part 32 y (part 32 (hashed (part 32 x (part 32 (num m) empty))) empty))))
+      -- What was is less than an amount with which it would be all the same.
+      slack : (new more old up all all0 got0 give : ℕ) → (b : Bool) → new + more ≤ old + up → all + cond b (old + up - new) 0 ≡ all0 + cond b up 0 → all + cond b more 0 ≤ all0 + cond b up 0
+      slack new more old up all all0 got0 give true l q = omega (l, q)
+      slack new more old up all all0 got0 give false l q = omega (l, q)
+      one : (a : Sides) → Bad ⊎ Was a → (o : Option Key) →
+        elim o [ none ↦ when (no_claim D w.0) (some a) | some k ↦ when (heard_claim D k.0 k.1.0 && address p k.0) (both (look p D (held e w.0) ws w.0) λ old. both (claim_step p old w.1) λ c. some (add_to a c.0 (k.1.0, c.1))) ] ≡ some r → Bad ⊎ Goal r
+      one a (inl b) o h = inl b
+      one a (inr k) none h = let u : _ = when-is (no_claim D w.0) h in
+        then (claimed-same O m X t (eval G w.0) (eval G w.1) Bad (λ i l q. no_claim-is G fair p z D From All seen_by mw X i wide (inr (every-owner O m X i l)) (inr (every-claim O m X i l)) w.0 (u.0) q)) λ s. inr (subst Goal (some-same (u.1)) (omega (s, k)))
+      one a (inr k) (some g) h = let v : _ = when-is (heard_claim D (g.0) (g.1.0) && address p (g.0)) h in let f : _ = both_true _ _ (v.0) in let i : _ = claim-from G fair p z D From All seen_by mw (g.0) (g.1.0) (f.0) in
+        let l : _ = some-if (look p D (held e w.0) ws w.0) (v.1) in let c : _ = some-if (claim_step p (l.0) w.1) (l.1.1) in
+        let who : ℕ = eval G (g.0) in let y : ℕ = eval G (g.1.0) in
+        let up : ℕ = cond (c.0.0) (eval G (c.0.1)) 0 in let down : ℕ = cond (cond (c.0.0) false true) (eval G (c.0.1)) 0 in
+        let place : eval G w.0 ≡ claim_at O m y who = ap (eval G) (g.1.1) ∙ claim-place G fair p z m mw (g.0) (g.1.0) in
+        let less : eval G w.1 + down ≤ eval G (l.0) + up = claim_step-is G fair p z (l.0) w.1 (c.0) (c.1.0) in
+        then (bad-or (look-is G fair p z D From All seen_by t0 (held e w.0) w.0 refl ws (l.0) (l.1.0))) λ was.
+        then (clash-or (claim-moved O tiny From m X y who (eval G w.1) mw wide (eval-small G fair (g.1.0)) (address-is G fair p z (g.0) (f.1)) (i.0) (i.1) t
+            (eval G (l.0) + up - eval G w.1) up (omega (less, was, ap t place)))) λ s.
+          let j : _ = add_to-is a (c.0.0) (g.1.0, c.0.1) in
+          let n : _ = slack (eval G w.1) down (eval G (l.0)) up (claimed O m X (write t (claim_at O m y who) (eval G w.1))) (claimed O m X t) 0 0 (eqb y X) less s in
+          inr (subst Goal (some-same (c.1.1)) (omega (ap (λ i. claimed O m X (write t i (eval G w.1))) place, n, k, j.0, j.1)))
+
+  -- Amounts that are among others.
+  nil-is : (a : Exp) → nil p a ≡ true → eval G a ≡ 0
+  nil-is a h = go (either_true _ _ h)
+    where
+      go : (nothing_sent p a ≡ true) ⊎ (small p a && seen (minus_form a) false p ≡ true) → eval G a ≡ 0
+      go (inl h) = nothing_sent-is G fair p z a h
+      go (inr h) = let u : _ = both_true _ _ h in let l : eval G a < 2 ^ 127 = small-is G fair p z a (u.0) in omega (minus-is G fair p z a l, seen-is G (minus_form a) false p (u.1) z, l)
+
+  same_money-is : (x y : Exp) → same_money p x y ≡ true → eval G x ≡ eval G y
+  same_money-is x y h = go (either_true _ _ h)
+    where
+      go : (is x y ≡ true) ⊎ (nothing_sent p x && nothing_sent p y ≡ true) → eval G x ≡ eval G y
+      go (inl h) = is-same G fair p z x y h
+      go (inr h) = let u : _ = both_true _ _ h in nothing_sent-is G fair p z x (u.0) ∙ sym (nothing_sent-is G fair p z y (u.1))
+
+  take_out-is : (x : Entry) → (ys r : List Entry) → take_out p x ys ≡ some r → T ys ≡ in_it G fair p z X x + T r
+  take_out-is x [] r h = absurd (grind_qf h)
+  take_out-is x (y ∷ ys) r h = go (λ r. take_out-is x ys r) (same_money p x.0 y.0 && is x.1 y.1) refl h
+    where
+      I : Entry → ℕ
+      I x = in_it G fair p z X x
+      go : ((r : List Entry) → take_out p x ys ≡ some r → T ys ≡ I x + T r) → (t : Bool) → same_money p x.0 y.0 && is x.1 y.1 ≡ t → cond t (some ys) (both (take_out p x ys) λ r. some (y ∷ r)) ≡ some r → I y + T ys ≡ I x + T r
+      go rest true q h = let u : _ = both_true _ _ q in let a : eval G x.0 ≡ eval G y.0 = same_money-is x.0 y.0 (u.0) in let b : eval G x.1 ≡ eval G y.1 = is-same G fair p z x.1 y.1 (u.1) in
+        let e : I x ≡ I y = λ i. cond (eqb (a i) X) (b i) 0 in omega (ap T (some-same h), e)
+      go rest false q h = let u : _ = some-if (take_out p x ys) h in omega (rest (u.0) (u.1.0), ap T (some-same (u.1.1)))
+
+  covered-is : (xs ys : List Entry) → covered p xs ys ≡ true → T xs ≤ T ys
+  covered-is [] ys h = omega
+  covered-is (x ∷ xs) ys h = go (nil p x.1) refl (λ ys. covered-is xs ys) h
+    where
+      none_of : (t : Bool) → eval G x.1 ≡ 0 → cond t (eval G x.1) 0 ≡ 0
+      none_of true q = q
+      none_of false q = refl
+      go : (t : Bool) → nil p x.1 ≡ t → ((ys : List Entry) → covered p xs ys ≡ true → T xs ≤ T ys) → cond t (covered p xs ys) (elim (take_out p x ys) [ none ↦ false | some r ↦ covered p xs r ]) ≡ true → in_it G fair p z X x + T xs ≤ T ys
+      go true q rest h = omega (none_of (eqb (eval G x.0) X) (nil-is x.1 q), rest ys h)
+      go false q rest h = let u : _ = yes-if (take_out p x ys) h in omega (take_out-is x ys (u.0) (u.1.0), rest (u.0) (u.1.1))
+
+  tokens-is : (X ≡ 0 → ⊥) → (xs : List Entry) → T (tokens p xs) ≡ T xs
+  tokens-is n [] = refl
+  tokens-is n (x ∷ xs) = go (tokens-is n xs) (nothing_sent p x.0) refl
+    where
+      go : T (tokens p xs) ≡ T xs → (t : Bool) → nothing_sent p x.0 ≡ t → T (cond t (tokens p xs) (x ∷ tokens p xs)) ≡ in_it G fair p z X x + T xs
+      go rest true q = let e : eqb (eval G x.0) X ≡ false = (eqb-eq-false_iff _ _).1 (λ i. n (sym i ∙ nothing_sent-is G fair p z x.0 q)) in let u : in_it G fair p z X x ≡ 0 = λ i. cond (e i) (eval G x.1) 0 in omega (rest, u)
+      go rest false q = omega rest
+
+  -- What a token told of what the contract has.
+  answer_in-is : (j : ℕ) → (v : Exp) → is v (reply j 0) ≡ true → eval G v ≡ eval G (reply j 0)
+  answer_in-is j v h = is-same G fair p z v (reply j 0) h
+
+  mod _ (back : List ℕ) (others : Keep_funds O D V back G.call.self) where
+    asks-is : (q : SRequest) → (y : Exp) → asks_balance q y ≡ true → (eval G y % 2 ^ 160 ≡ X) → (X ≡ 0 → ⊥) → (c : Chain Rest) → ((O.calls (request_of G q) c).result ≡ 0 → ⊥) → 32 ≤ (O.calls (request_of G q) c).size →
+      fetch 32 (O.calls (request_of G q) c).bytes 0 ≡ V.wealth c.rest
+    asks-is q y h e n = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let w : _ = both_true _ _ (v.1) in let d : _ = yes-if (same_data q.input (part 4 (num BALANCE) (part 32 (atom 2) empty))) (w.1) in
+      others.tells n (request_of G q) ((eqb-eq-true_iff _ _).0 (u.0)) (ap (λ i. i % 2 ^ 160) (is-same G fair p z q.target y (w.0)) ∙ e) (ap (width G) (d.0)) (ap (λ d. total G d 0) (d.0) ∙ omega)
+
+    tells-is : (e j : ℕ) → (y : Exp) → (eval G y % 2 ^ 160 ≡ X) → (X ≡ 0 → ⊥) → (a : List Step) → Went G a → tells p e j y a ≡ true → eval G (reply j 0) ≡ V.wealth (first_at e).rest
+    tells-is e j y q n [] w h = absurd (grind_qf h)
+    tells-is e j y q n (test _ _ ∷ a) w h = tells-is e j y q n a (w.1) h
+    tells-is e j y q n (worked _ _ _ ∷ a) w h = tells-is e j y q n a (w.1) h
+    tells-is e j y q n (staged _ _ _ _ _ _ _ ∷ a) w h = tells-is e j y q n a (w.1) h
+    tells-is e j y q n (call i r s ∷ a) w h = go (tells-is e j y q n a (w.1)) (either_true _ _ h)
+      where
+        go : (tells p e j y a ≡ true → eval G (reply j 0) ≡ V.wealth (first_at e).rest) → (eqb i j && (eqb s.epoch e && (asks_balance r y && (seen (got i) true p && seen (duo 17 (num 32) (long i)) false p))) ≡ true) ⊎ (tells p e j y a ≡ true) →
+          eval G (reply j 0) ≡ V.wealth (first_at e).rest
+        go rest (inr h) = rest h
+        go rest (inl h) = let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in let c : _ = both_true _ _ (b.1) in let d : _ = both_true _ _ (c.1) in
+          ap (λ j. fetch 32 (G.answers j).bytes 0) (sym ((eqb-eq-true_iff _ _).0 (a.0))) ∙ ap (λ a. fetch 32 a.bytes 0) (w.0)
+            ∙ asks-is r y (c.0) q n (chain_of G s) (λ k. seen-is G (got i) true p (d.0) z (ap (λ a. a.result) (w.0) ∙ k)) (subst (λ k. 32 ≤ k) (ap (λ a. a.size) (w.0)) (long_enough (d.1)))
+            ∙ ap (λ i. V.wealth (first_at i).rest) ((eqb-eq-true_iff _ _).0 (b.0))
+          where
+            long_enough : seen (duo 17 (num 32) (long i)) false p ≡ true → 32 ≤ (G.answers i).size
+            long_enough h = more-not 32 (G.answers i).size (seen-is G (duo 17 (num 32) (long i)) false p h z)
+
+    -- The words of the note after some writes.
+    mod _ (e : ℕ) (ws : List (Exp × Exp)) where
+      abbrev t0 : ℕ → ℕ
+      t0 = (first_at e).transient
+      abbrev t1 : ℕ → ℕ
+      t1 = written G t0 ws
+
+      word-is : (k : ℕ) → k < W → (v : Exp) → look p D (kept e (num k)) ws (num k) ≡ some v → Bad ⊎ (t1 k ≡ eval G v)
+      word-is k l v h = then (bad-or (look-is G fair p z D From All seen_by t0 (kept e (num k)) (num k) refl ws v h)) λ q. inr (ap t1 (sym (mod-eq_of_lt l)) ∙ q)
+
+      kept_word-is : (k : ℕ) → k < W → kept_word p D e ws k ≡ true → Bad ⊎ (t1 k ≡ t0 k)
+      kept_word-is k l h = let u : _ = yes-if (look p D (kept e (num k)) ws (num k)) h in
+        then (word-is k l (u.0) (u.1.0)) λ q. inr (q ∙ is-same G fair p z (u.0) (kept e (num k)) (u.1.1) ∙ ap t0 (mod-eq_of_lt l))
+
+      cleared-is : cleared p D e ws ≡ true → Bad ⊎ (t1 D.currency ≡ 0)
+      cleared-is h = let u : _ = yes-if (look p D (kept e (num D.currency)) ws (num D.currency)) h in then (word-is D.currency cw (u.0) (u.1.0)) λ q. inr (q ∙ nothing_sent-is G fair p z (u.0) (u.1.1))
+
+      -- If the note is about this currency, then it says how much of it the contract has.
+      noted_now-is : noted_now p D e ws ≡ true → Bad ⊎ ((X ≡ 0 → ⊥) → t1 D.currency % 2 ^ 160 ≡ X → t1 D.noted ≡ V.wealth (first_at e).rest)
+      noted_now-is h = let u : _ = yes-if (look p D (kept e (num D.currency)) ws (num D.currency)) h in let v : _ = yes-if (look p D (kept e (num D.noted)) ws (num D.noted)) (u.1.1) in
+        let j : _ = yes-if (answer_in (v.0)) (v.1.1) in let k : _ = both_true _ _ (j.1.1) in
+        then (word-is D.currency cw (u.0) (u.1.0)) λ q. then (word-is D.noted nw (v.0) (v.1.0)) λ r.
+          inr (λ n o. r ∙ answer_in-is (j.0.0) (v.0) (k.0) ∙ tells-is e (j.0.0) (u.0) (ap (λ i. i % 2 ^ 160) (sym q) ∙ o) n p z (k.1))
+
+    -- The word of the note without what is above an address.
+    note-is : (e : ℕ) → eval G (note_of D e) ≡ (first_at e).transient D.currency % 2 ^ 160
+    unfolding binary
+    note-is e = bit_and_comm (2 ^ 160 - 1) _ ∙ bit_and-two-pow-sub-one 160 _ ∙ ap (λ i. (first_at e).transient i % 2 ^ 160) (mod-eq_of_lt cw)
+
+    -- One stretch between two calls that may change the chain.
+    mod _ (s : SChain) where
+      abbrev C0 : Chain Rest
+      C0 = first_at s.epoch
+      abbrev C1 : Chain Rest
+      C1 = chain_of G s
+
+      moves-is : (r : Sides) → moves p D s ≡ some r → Bad ⊎ (owing O D V C1 + T r.1 ≤ owing O D V C0 + T r.0)
+      moves-is r h = let a : _ = some-if (debts p D s.epoch s.passing) h in let b : _ = some-if (claims p D s.epoch s.stored) (a.1.1) in
+        then (debts-is s.epoch s.passing (a.0) (a.1.0)) λ x. then (claims-is s.epoch s.stored (b.0) (b.1.0)) λ y.
+          inr (subst (λ (r : Sides). owing O D V C1 + T r.1 ≤ owing O D V C0 + T r.0) (some-same (b.1.1))
+            (omega (x, y, tot-join G fair p z X (a.0.0) (b.0.0), tot-join G fair p z X (a.0.1) (b.0.1))))
+
+      notes-is : (r : Sides) → notes p D s.epoch s.passing r ≡ true → owing O D V C1 + T r.1 ≤ owing O D V C0 + T r.0 → Has O D V C1 0 → Had O D V C0 → Bad ⊎ Had O D V C1
+      notes-is r h m has had = one (either_true _ _ h)
+        where
+          e : ℕ
+          e = s.epoch
+          ws : List (Exp × Exp)
+          ws = s.passing
+          three : kept_word p D e ws D.currency && (kept_word p D e ws D.noted && covered p (tokens p r.0) (tokens p r.1)) ≡ true → Bad ⊎ Had O D V C1
+          three h = let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in
+            then (kept_word-is e ws D.currency cw (a.0)) λ x. then (kept_word-is e ws D.noted nw (b.0)) λ y.
+              inr (λ n q. omega (had n (ap (λ i. i % 2 ^ 160) (sym x) ∙ q), y, covered-is (tokens p r.0) (tokens p r.1) (b.1), tokens-is n r.0, tokens-is n r.1, m))
+          two : (noted_now p D e ws ≡ true) ⊎ (kept_word p D e ws D.currency && (kept_word p D e ws D.noted && covered p (tokens p r.0) (tokens p r.1)) ≡ true) → Bad ⊎ Had O D V C1
+          two (inl h) = then (noted_now-is e ws h) λ x. inr (λ n q. omega (x n q, has))
+          two (inr h) = three h
+          one : (cleared p D e ws ≡ true) ⊎ (cond (noted_now p D e ws) true (kept_word p D e ws D.currency && (kept_word p D e ws D.noted && covered p (tokens p r.0) (tokens p r.1))) ≡ true) → Bad ⊎ Had O D V C1
+          one (inl h) = then (cleared-is e ws h) λ x. inr (λ n q. absurd (n (sym q ∙ ap (λ i. i % 2 ^ 160) x)))
+          one (inr h) = two (either_true _ _ h)
+
+      -- Somebody is given what came since the note.
+      given-is : (x : Entry) → given p D s.epoch x ≡ true → Has O D V C0 0 → Had O D V C0 → owing O D V C0 + in_it G fair p z X x ≤ V.wealth C0.rest + V.level
+      given-is x h has had = let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in let c : _ = both_true _ _ (b.1) in let d : _ = both_true _ _ (c.1) in let j : _ = yes-if (answer_in (left_of x)) (d.1) in let k : _ = both_true _ _ (j.1.1) in
+          go (is-same G fair p z x.0 (note_of D s.epoch) (a.0)) (seen-is G (note_of D s.epoch) true p (b.0) z) (is-same G fair p z x.1 (duo 3 (left_of x) noted) (c.0)) (takes-is G fair (told [] p) (told-is G fair [] tt p z) (left_of x) noted (d.0))
+            (λ q n. answer_in-is (j.0.0) (left_of x) (k.0) ∙ tells-is s.epoch (j.0.0) (note_of D s.epoch) q n p z (k.1)) (eqb (eval G x.0) X) refl
+        where
+          left_of : Entry → Exp
+          left_of x = lifter.Places.left x.1
+          noted : Exp
+          noted = kept s.epoch (num D.noted)
+          go : eval G x.0 ≡ eval G (note_of D s.epoch) → (eval G (note_of D s.epoch) ≡ 0 → ⊥) → eval G x.1 ≡ eval G (duo 3 (left_of x) noted) → (eval G noted ≤ eval G (left_of x)) × (eval G (duo 3 (left_of x) noted) ≡ eval G (left_of x) - eval G noted) →
+            (eval G (note_of D s.epoch) % 2 ^ 160 ≡ X → (X ≡ 0 → ⊥) → eval G (left_of x) ≡ V.wealth C0.rest) → (t : Bool) → eqb (eval G x.0) X ≡ t → owing O D V C0 + cond t (eval G x.1) 0 ≤ V.wealth C0.rest + V.level
+          go a n c d w false q = omega has
+          go a n c d w true q = let i : eval G (note_of D s.epoch) ≡ X = sym a ∙ (eqb-eq-true_iff _ _).0 q in let some_ : X ≡ 0 → ⊥ = λ y. n (i ∙ y) in
+            omega (had some_ (sym (note-is s.epoch) ∙ i), ap C0.transient (mod-eq_of_lt nw), c, d.0, d.1, w (ap (λ i. i % 2 ^ 160) i ∙ mod-eq_of_lt xs) some_)
+
+      settles-is : (r : Sides) → settles p D s.epoch s.passing r ≡ true → owing O D V C1 + T r.1 ≤ owing O D V C0 + T r.0 → Has O D V C0 0 → Had O D V C0 → Bad ⊎ Funded O D V C1 0
+      settles-is r h m has had = let u : _ = both_true _ _ h in then (cleared-is s.epoch s.passing (u.0)) λ x. inr (by r.0 (u.1) m, λ n q. absurd (n (sym q ∙ ap (λ i. i % 2 ^ 160) x)))
+        where
+          by : (ups : List Entry) → elim ups [ [] ↦ false | x ∷ (xs → _) ↦ elim xs [ [] ↦ given p D s.epoch x | y ∷ (ys → _) ↦ false ] ] ≡ true → owing O D V C1 + T r.1 ≤ owing O D V C0 + T ups → Has O D V C1 0
+          by [] h m = absurd (grind_qf h)
+          by (x ∷ []) h m = omega (given-is x h has had, m)
+          by (x ∷ (y ∷ ys)) h m = absurd (grind_qf h)
+
+      stretch-is : (came pay : List Entry) → stretch p D s came pay ≡ true → Funded O D V C0 (T came) → Bad ⊎ Funded O D V C1 (T pay)
+      stretch-is came pay h k = let u : _ = yes-if (moves p D s) h in then (moves-is (u.0) (u.1.0)) λ m. go (u.0) m (either_true _ _ (u.1.1))
+        where
+          go : (r : Sides) → owing O D V C1 + T r.1 ≤ owing O D V C0 + T r.0 → (covered p (pay ++ r.0) (came ++ r.1) && notes p D s.epoch s.passing r ≡ true) ⊎ (no_entries pay && settles p D s.epoch s.passing r ≡ true) → Bad ⊎ Funded O D V C1 (T pay)
+          go r m (inl h) = let u : _ = both_true _ _ h in
+            let has : Has O D V C1 (T pay) = omega (m, k.0, covered-is (pay ++ r.0) (came ++ r.1) (u.0), tot-join G fair p z X pay r.0, tot-join G fair p z X came r.1) in
+            then (notes-is r (u.1) m (omega has) (k.1)) λ y. inr (has, y)
+          go r m (inr h) = let u : _ = both_true _ _ h in
+            subst (λ (pay : List Entry). Bad ⊎ Funded O D V C1 (T pay)) (sym (no_entries-is pay (u.0))) (settles-is r (u.1) m (omega (k.0)) (k.1))
+
+    -- What another contract is called for.
+    abbrev after : SRequest → SChain → Chain Rest
+    after q s = (O.calls (request_of G q) (chain_of G s)).chain
+
+    tidy-is : (d : Data) → tidy_bytes d ≡ true → (n : ℕ) → (r : ℕ) × ((r < 256 ^ width G d) × (total G d n ≡ n * 256 ^ width G d + r))
+    tidy-is empty h n = (0, (omega, omega))
+    tidy-is (part k a d) h n = let u : _ = both_true _ _ h in let e : k ≡ 32 = (eqb-eq-true_iff _ _).0 (u.0) in
+      longer_by k (width G d) n (eval G a) (subst (λ k. eval G a < 256 ^ k) (sym e) (eval-small G fair a)) (total G d (n * 256 ^ k + eval G a)) (tidy-is d (u.1) (n * 256 ^ k + eval G a))
+    tidy-is (slice r a k d) h n = longer_by (eval G k) (width G d) n (fetch (eval G k) (bytes_from G r) (eval G a)) (fetch-small (eval G k) (bytes_from G r) (eval G a) (bytes-small r)) (total G d _) (tidy-is d h _)
+      where
+        bytes-small : (r : Source) → (i : ℕ) → bytes_from G r i < 256
+        bytes-small sent i = fair.inputs i
+        bytes-small coded i = fair.codes i
+        bytes-small (answered j) i = fair.replies j i
+        bytes-small (theirs a k j) i = mod-lt _ omega
+    tidy-is (fill k d) h n = let g : ℕ = gap (eval G k) in let r : _ = tidy-is d h (n * 256 ^ g) in
+      let s : _ = longer_by g (width G d) n 0 (some_power g) (total G d (n * 256 ^ g)) (r.0, (r.1.0, r.1.1 ∙ ap (λ i. i * 256 ^ width G d + r.0) {x = n * 256 ^ g} {y = n * 256 ^ g + 0} omega)) in s
+      where
+        some_power : (g : ℕ) → 0 < 256 ^ g
+        some_power zero = omega
+        some_power (suc g) = omega (some_power g)
+
+    calls_back-is : (d : Data) → calls_back back d ≡ true → (n : ℕ) × ((among n back ≡ true) × ((r : ℕ) × ((m : ℕ) × ((r < 256 ^ m) × ((width G d ≡ 4 + m) × (total G d 0 ≡ n * 256 ^ m + r))))))
+    calls_back-is (part k s d) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let r : _ = tidy-is d (v.1) (0 * 256 ^ k + eval G s) in
+      (eval G s, (one_of-is G fair p z back s (v.0), (r.0, (width G d, (r.1.0, (ap (λ k. k + width G d) ((eqb-eq-true_iff _ _).0 (u.0)), r.1.1 ∙ ap (λ i. i * 256 ^ width G d + r.0) (nothing (256 ^ k) (eval G s))))))))
+      where
+        nothing : (a b : ℕ) → 0 * a + b ≡ b
+        nothing a b = grind
+    calls_back-is empty h = absurd (grind_qf h)
+    calls_back-is (slice r a k d) h = absurd (grind_qf h)
+    calls_back-is (fill k d) h = absurd (grind_qf h)
+
+    transfer-is : (d : Data) → is_transfer d ≡ true → (to : ℕ) × ((width G d ≡ 68) × (total G d 0 ≡ (TRANSFER * 256 ^ 32 + to) * 256 ^ 32 + eval G (amount_in d)))
+    transfer-is (part a s (part b to (part c x d))) h = let u : _ = yes-if (same_data (part a s (part b to (part c x d))) (part 4 (num TRANSFER) (part 32 to (part 32 x empty)))) h in
+      (eval G to, (ap (width G) (u.0), ap (λ d. total G d 0) (u.0) ∙ omega))
+    transfer-is empty h = absurd (grind_qf h)
+    transfer-is (slice _ _ _ _) h = absurd (grind_qf h)
+    transfer-is (fill _ _) h = absurd (grind_qf h)
+    transfer-is (part _ _ empty) h = absurd (grind_qf h)
+    transfer-is (part _ _ (slice _ _ _ _)) h = absurd (grind_qf h)
+    transfer-is (part _ _ (fill _ _)) h = absurd (grind_qf h)
+    transfer-is (part _ _ (part _ _ empty)) h = absurd (grind_qf h)
+    transfer-is (part _ _ (part _ _ (slice _ _ _ _))) h = absurd (grind_qf h)
+    transfer-is (part _ _ (part _ _ (fill _ _))) h = absurd (grind_qf h)
+
+    nothing_in-is : (d : Data) → nothing_in d ≡ true → width G d ≡ 0
+    nothing_in-is empty h = refl
+    nothing_in-is (part _ _ _) h = absurd (grind_qf h)
+    nothing_in-is (slice _ _ _ _) h = absurd (grind_qf h)
+    nothing_in-is (fill _ _) h = absurd (grind_qf h)
+
+    pays-is : (q : SRequest) → (s : SChain) → (x : List Entry) → pays p back q ≡ some x → Funded O D V (chain_of G s) (T x) → Funded O D V (after q s) 0
+    pays-is q s x h f = let u : _ = when-is (eqb q.kind 241) h in one ((eqb-eq-true_iff _ _).0 (u.0)) (nothing_in q.input) refl (u.1)
+      where
+        Goal : Type 0
+        Goal = Funded O D V (after q s) 0
+        funded : (a b : ℕ) → a ≡ b → Funded O D V (chain_of G s) a → Funded O D V (chain_of G s) b
+        funded a b q k = subst (λ i. Funded O D V (chain_of G s) i) q k
+        alone : (xs : List Entry) → xs ≡ x → (a : ℕ) → T xs ≡ a → Funded O D V (chain_of G s) a
+        alone xs e a q = funded (T x) a (ap T (sym e) ∙ q) f
+        three : q.kind ≡ 241 → eval G q.value ≡ 0 → when (calls_back back q.input) (some []) ≡ some x → Goal
+        three k v h = let u : _ = when-is (calls_back back q.input) h in let c : _ = calls_back-is q.input (u.0) in
+          others.returns (request_of G q) k v (c.0) (c.1.0) (record { behind = c.1.1.1.0; rest = c.1.1.0; few = c.1.1.1.1.0; size = c.1.1.1.1.1.0; bytes = c.1.1.1.1.1.1 }) (chain_of G s) (alone [] (some-same (u.1)) 0 refl)
+        two : q.kind ≡ 241 → eval G q.value ≡ 0 → (t : Bool) → is_transfer q.input ≡ t → cond t (when (address p q.target) (some ((q.target, amount_in q.input) ∷ []))) (when (calls_back back q.input) (some [])) ≡ some x → Goal
+        two k v false e h = three k v h
+        two k v true e h = let u : _ = when-is (address p q.target) h in let c : _ = transfer-is q.input e in
+          others.transfers (request_of G q) k v (c.1.0) (c.0) (eval G (amount_in q.input)) (eval-small G fair (amount_in q.input)) (c.1.1) (chain_of G s)
+            (alone ((q.target, amount_in q.input) ∷ []) (some-same (u.1)) _ (add-zero _ ∙ ap (λ i. if_in X i (eval G (amount_in q.input))) (sym (mod-eq_of_lt (address-is G fair p z q.target (u.0))))))
+        one : q.kind ≡ 241 → (t : Bool) → nothing_in q.input ≡ t →
+          cond t (some ((num 0, q.value) ∷ [])) (when (is q.value (num 0)) (cond (is_transfer q.input) (when (address p q.target) (some ((q.target, amount_in q.input) ∷ []))) (when (calls_back back q.input) (some [])))) ≡ some x → Goal
+        one k true e h = others.sends (request_of G q) k (nothing_in-is q.input e) (chain_of G s) (alone ((num 0, q.value) ∷ []) (some-same h) _ (add-zero _))
+        one k false e h = let u : _ = when-is (is q.value (num 0)) h in two k (is-same G fair p z q.value (num 0) (u.0)) (is_transfer q.input) refl (u.1)
+
+    funds-is : (b : ℕ) → (came : List Entry) → Funded O D V (first_at b) (T came) → (a : List Step) → Went G a → (s : SChain) → (pay : List Entry) → funds p D back b came a s pay ≡ true → Bad ⊎ Funded O D V (chain_of G s) (T pay)
+    funds-is b came k [] w s pay h = let u : _ = both_true _ _ h in stretch-is s came pay (u.1) (subst (λ e. Funded O D V (first_at e) (T came)) (sym ((eqb-eq-true_iff _ _).0 (u.0))) k)
+    funds-is b came k (test _ _ ∷ a) w s pay h = funds-is b came k a (w.1) s pay h
+    funds-is b came k (worked _ _ _ ∷ a) w s pay h = funds-is b came k a (w.1) s pay h
+    funds-is b came k (staged _ _ _ _ _ _ _ ∷ a) w s pay h = absurd (grind_qf h)
+    funds-is b came k (call i q t ∷ a) w s pay h = go (eqb s.epoch (suc i)) refl (λ x. funds-is b came k a (w.1) t x) (funds-is b came k a (w.1) s pay) h
+      where
+        go : (y : Bool) → eqb s.epoch (suc i) ≡ y → ((x : List Entry) → funds p D back b came a t x ≡ true → Bad ⊎ Funded O D V (chain_of G t) (T x)) → (funds p D back b came a s pay ≡ true → Bad ⊎ Funded O D V (chain_of G s) (T pay)) →
+          cond y (elim (pays p back q) [ none ↦ false | some x ↦ stretch p D s [] pay && funds p D back b came a t x ]) (funds p D back b came a s pay) ≡ true → Bad ⊎ Funded O D V (chain_of G s) (T pay)
+        go false e f g h = g h
+        go true e f g h = let u : _ = yes-if (pays p back q) h in let v : _ = both_true _ _ (u.1.1) in
+          then (f (u.0) (v.1)) λ k. stretch-is s [] pay (v.0)
+            (subst (λ e. Funded O D V (first_at e) 0) (sym ((eqb-eq-true_iff _ _).0 e)) (subst (λ (c : Chain Rest). Funded O D V c 0) (sym (ap (λ a. a.chain) (w.0))) (pays-is q t (u.0) (u.1.0) k)))
+
+    -- Two keys that were found to be the same, though they can't be.
+    claims-differ : (a b : Exp) → is_claim D a && no_claim D b ≡ true → eval G a ≡ eval G b → Bad
+    claims-differ a b h q = let u : _ = both_true _ _ h in let g : _ = yes-if (claim_of D.claims a) (u.0) in
+      let i : _ = claim-from G fair p z D From All seen_by mw (g.0.0) (g.0.1.0) (g.1.1) in
+      no_claim-is G fair p z D From All seen_by mw (eval G (g.0.1.0)) (eval G (g.0.0)) (eval-small G fair (g.0.1.0)) (inl (i.0)) (inl (i.1)) b (u.1) (sym (claim-place G fair p z D.claims mw (g.0.0) (g.0.1.0)) ∙ sym (ap (eval G) (g.0.1.1)) ∙ q)
+
+    odd_test-is : (e : Exp) → odd_test p D e ≡ true → (eval G e ≡ 0 → ⊥) → Bad
+    unfolding binary
+    odd_test-is (duo o a b) h k = let u : _ = both_true _ _ h in
+        go ((eqb-eq-true_iff _ _).0 (bit-one (eqb (eval G a) (eval G b)) (λ y. k (ap (λ i. binary i (eval G a) (eval G b)) ((eqb-eq-true_iff o 20).0 (u.0)) ∙ y)))) (either_true _ _ (u.1))
+      where
+        go : eval G a ≡ eval G b → (apart p D a b ≡ true) ⊎ (cond (is_claim D a && no_claim D b) true (is_claim D b && no_claim D a) ≡ true) → Bad
+        go q (inl h) = inr (apart-is G fair p z D From All seen_by a b h q)
+        go q (inr h) = by (either_true _ _ h)
+          where
+            by : (is_claim D a && no_claim D b ≡ true) ⊎ (is_claim D b && no_claim D a ≡ true) → Bad
+            by (inl h) = claims-differ a b h q
+            by (inr h) = claims-differ b a h (sym q)
+    odd_test-is (num _) h k = absurd (grind_qf h)
+    odd_test-is (atom _) h k = absurd (grind_qf h)
+    odd_test-is (input _) h k = absurd (grind_qf h)
+    odd_test-is (code_at _) h k = absurd (grind_qf h)
+    odd_test-is (recalled _) h k = absurd (grind_qf h)
+    odd_test-is (held _ _) h k = absurd (grind_qf h)
+    odd_test-is (kept _ _) h k = absurd (grind_qf h)
+    odd_test-is (got _) h k = absurd (grind_qf h)
+    odd_test-is (long _) h k = absurd (grind_qf h)
+    odd_test-is (reply _ _) h k = absurd (grind_qf h)
+    odd_test-is (uno _ _) h k = absurd (grind_qf h)
+    odd_test-is (trio _ _ _ _) h k = absurd (grind_qf h)
+    odd_test-is (hashed _) h k = absurd (grind_qf h)
+    odd_test-is (asked _ _ _ _) h k = absurd (grind_qf h)
+    odd_test-is (named _ _) h k = absurd (grind_qf h)
+
+    odd_way-is : (a : List Step) → odd_way p D a ≡ true → Went G a → Bad
+    odd_way-is [] h w = absurd (grind_qf h)
+    odd_way-is (test e true ∷ a) h w = go (λ h. odd_way-is a h (w.1)) (either_true _ _ h)
+      where
+        go : (odd_way p D a ≡ true → Bad) → (odd_test p D e ≡ true) ⊎ (odd_way p D a ≡ true) → Bad
+        go rest (inl h) = odd_test-is e h (w.0)
+        go rest (inr h) = rest h
+    odd_way-is (test e false ∷ a) h w = odd_way-is a h (w.1)
+    odd_way-is (call _ _ _ ∷ a) h w = odd_way-is a h (w.1)
+    odd_way-is (worked _ _ _ ∷ a) h w = odd_way-is a h (w.1)
+    odd_way-is (staged _ _ _ _ _ _ _ ∷ a) h w = odd_way-is a h (w.1)
+
+    pub fine_way-is : (b : ℕ) → (came : List Entry) → (s : SChain) → fine_way D back b came p s ≡ true → Funded O D V (first_at b) (T came) → Bad ⊎ Funded O D V (chain_of G s) 0
+    fine_way-is b came s h k = go (either_true _ _ h)
+      where
+        go : (odd_way p D p ≡ true) ⊎ (funds p D back b came p s [] ≡ true) → Bad ⊎ Funded O D V (chain_of G s) 0
+        go (inl h) = inl (odd_way-is p h z)
+        go (inr h) = funds-is b came k p z s [] h
+
+-- What a call leaves: the contract has all that it should have, and what it noted is right. Or two inputs, one of `From` and the other
+-- of `From` or of everybody's in this currency, have hashes that clash, or one of these has a hash that is almost a fixed number.
+abbrev pub Leaves : {Rest : Type 0} → Outside Rest → Desk → View Rest → (ℕ → ℕ → Type 0) → Ending Rest → Type 0
+Leaves O D V From (gives_back n b d) = Odd_in O From (Everybody O D.claims V.currency) D.numbers ⊎ Funded O D V d 0
+Leaves O D V From (reverts n b) = Unit
+
+-- The inputs that a call of this code hashes, of which the proof speaks: the listed data in the scenes of the legs of one of these
+-- proofs, where the run comes. No address or currency is asked about by itself, so there is no more.
+abbrev pub Seen : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → Code → Table → ℕ → Desk → List (List Post × Facts) → ℕ → ℕ → Type 0
+Seen O C ord c w code T n D xs = Hashed_any O C ord c w code T n D.hashes xs
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) (code : Code) (T : Table) (lifted : Right code T) (closed : Closed code)
+    (ps : List Post) (n : ℕ) (D : Desk) (cw : D.currency < W) (nw : D.noted < W) (mw : D.claims < W) (back : List ℕ) (legs : legs_right ps T n (booking_checks D back) 0 ps ≡ true)
+    (V : View Rest) (few : V.currency < 2 ^ 160) (others : Keep_funds O D V back C.self) (before : Funded O D V c (if_in V.currency 0 C.value))
+    (xs : List (List Post × Facts)) (k : ℕ) where
+  abbrev From : ℕ → ℕ → Type 0
+  From = Seen O C ord c w code T n D xs
+  abbrev S0 : Calls → Scene Rest
+  S0 fs = scene_first O C ord c w code T lifted closed ps n (booking_checks D back) legs (facts_of fs)
+  abbrev S1 : (i : ℕ) → (q : Post) → nth i ps ≡ some q → (st : List ℕ) → (v : World Rest) → At O C ord c w q st v → Scene Rest
+  S1 i q e st v here = scene_at O C ord c w code T lifted closed ps n (booking_checks D back) legs i q e st v here
+
+  -- Each of these calls that ends leaves the contract with its funds.
+  pub booking-rule : (fs : Calls) → (let t : Tree = first_leg ps T n (facts_of fs) in ordered 0 t && judge_all true ((booking_checks D back).ends 0) (arrives ps ((booking_checks D back).leaves 0)) [] t) ≡ true → nth k xs ≡ some (ps, facts_of fs) → Among fs C →
+    (m : ℕ) → (o : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended o → Leaves O D V From o
+  booking-rule fs right kx to =
+    every-run-reached O C ord c w code T lifted closed ps n (booking_checks D back) legs P (Leaves O D V From)
+      (λ i q e st v here r d j s xs y h fair g kn. on (S1 i q e st v here) fair (later i q e st v here r) s g others 1 [] y.chain h (sees i q e st v here d))
+      (λ i q e st v here r d s x h fair g. out (S1 i q e st v here) fair (later i q e st v here r) s g others 1 [] x h (sees i q e st v here d))
+      (facts_of fs) right (calls-known (S0 fs) ord.inputs fs to)
+      (λ j s xs y h fair g kn. on (S0 fs) fair now s g others 0 (came_to 0) y.chain h (inr (first fs fair s g)))
+      (λ s x h fair g. out (S0 fs) fair now s g others 0 (came_to 0) x h (inr (first fs fair s g)))
+    where
+      In : (G : Scene Rest) → Type 0
+      In G = (d : Data) → heard D d ≡ true → From (width G d) (total G d 0)
+      mine : (size bytes : ℕ) → Hashed O C ord c w code ps T n (facts_of fs) D.hashes size bytes → From size bytes
+      mine size bytes h = hashed_any-of O C ord c w code T n D.hashes xs k ps (facts_of fs) kx size bytes h
+      now : In (S0 fs)
+      now d l = mine _ _ (d, (l, inl (refl, refl)))
+      later : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Reached O C ord c w code q.label st v → In (S1 i q e st v here)
+      later i q e st v here r d l = mine _ _ (d, (l, inr (i, (q, (st, (v, (e, (r, (refl, refl)))))))))
+      Strange : (G : Scene Rest) → Type 0
+      Strange G = Odd_in G.outside From (Everybody G.outside D.claims V.currency) D.numbers
+      Fine : Chain Rest → Type 0
+      Fine d = Odd_in O From (Everybody O D.claims V.currency) D.numbers ⊎ Funded O D V d 0
+      P : ℕ → List ℕ → World Rest → Type 0
+      P i st v = Fine v.chain
+      sees : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Fine v.chain → Fine (chain_at (S1 i q e st v here) 1)
+      sees i q e st v here d = subst Fine (sym (leg-chain O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (booking_checks D back) legs i q e))) d
+      first : (fs : Calls) → (fair : Fair (S0 fs)) → (p : List Step) → (g : Went (S0 fs) p) → Funded O D V c (tot (S0 fs) fair p g V.currency (came_to 0))
+      first fs fair p g = subst (λ i. Funded O D V c i) (sym (add-zero (if_in V.currency 0 C.value))) before
+      on : (G : Scene Rest) → (fair : Fair G) → In G → (p : List Step) → (g : Went G p) → Keep_funds G.outside D V back G.call.self → (b : ℕ) → (came : List Entry) → (s : SChain) → fine_way D back b came p s ≡ true →
+        Strange G ⊎ Funded G.outside D V (chain_at G b) (tot G fair p g V.currency came) → Strange G ⊎ Funded G.outside D V (chain_of G s) 0
+      on G fair now p g others b came s h (inl x) = inl x
+      on G fair now p g others b came s h (inr k) = fine_way-is G fair p g D cw nw mw V few From now back others b came s h k
+      out : (G : Scene Rest) → (fair : Fair G) → In G → (p : List Step) → (g : Went G p) → Keep_funds G.outside D V back G.call.self → (b : ℕ) → (came : List Entry) → (x : End) → fine_end D back b came p x ≡ true →
+        Strange G ⊎ Funded G.outside D V (chain_at G b) (tot G fair p g V.currency came) → Leaves G.outside D V From (ending G x)
+      out G fair now p g others b came (gave a d) h k = on G fair now p g others b came d h k
+      out G fair now p g others b came (refused d) h k = tt

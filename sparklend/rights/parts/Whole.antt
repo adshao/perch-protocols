@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The pool, its libraries and its tokens together, for one person: the pool's main result with the tokens' own storage in it. What a
+-- token does when the pool asks it is proved, and no longer asked for.
+from Prim.Native.Nat use ℕ
+from lifter.Kept use Among, To_none, calls_to, left_out
+from lifter.Machine use at, ended, run
+from lifter.Terms use Ordinary, Words
+from lifter.World use Call, Chain, Ending, Outside, begun, evm
+from pool_code use code
+from pool_right use functions
+from pool_whole use Libraries_run, no-worse, table_of
+from rights.Asked use Elsewhere, Tokens, accounts, all_tidy, tidy-at
+from rights.Rights use Goes, Rights, address, named
+from rights.Spared use No_worse, listed_for
+from std.Bool use true
+from std.List use []
+from std.Option use some
+from std.Path use refl, ◌≡◌
+from tokens.Nobody use Tokens_run, nobody
+
+-- All that the pool asks of others is tidy: it never uses anybody's signature, and it mints a debt only as the caller's own wish.
+all-tidy : all_tidy table_of ≡ true
+all-tidy = refl
+
+-- Somebody else calls the pool, whatever for: it is no liquidation of `u`, nor does it rebalance a stable debt of `u`, nor is `u` the
+-- receiver of its flash loan. Then `u` has no fewer shares of any deposit after it, and in no token more shares of a debt than what
+-- they allowed the caller got less. `Libraries_run` is about the pool's libraries, `Tokens_run` about its tokens, and `Elsewhere` says
+-- that being asked for something isn't a way to change what `u` has in a token that wasn't asked.
+pub no-worse-in-shares : {Rest R2 : Type 0} → (O : Outside Rest) → (C : Call) → (ord : Ordinary O C) → (c : Chain Rest) → Words c → Libraries_run O C → (T : Tokens Rest) → (u : ℕ) →
+  (C.caller ≡ u → ⊥) → (not_pool : C.self ≡ u → ⊥) →
+  (Among (calls_to 10950825) C → named C (address 68) ≡ u → ⊥) → (Among (calls_to 3440452482) C → named C (address 36) ≡ u → ⊥) →
+  (Among (calls_to 2879146845) C → named C (address 4) ≡ u → ⊥) → (Among (calls_to 1118877564) C → named C (address 4) ≡ u → ⊥) →
+  Tokens_run {R2 = R2} O C ord T u not_pool →
+  ((f : ℕ) → (S : Rights) → Among (calls_to f) C → listed_for table_of f ≡ some S → Elsewhere {R2 = R2} O C ord T u c S) →
+  To_none (left_out functions) C → (m : ℕ) → (o : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended o → Goes O C (No_worse (accounts O T) u C.caller) c o
+no-worse-in-shares O C ord c w runs T u me not_pool one two three four tokens others =
+  no-worse O C ord c w runs (accounts O T) u me one two three four (λ f S to e. nobody O C ord T u not_pool S (tidy-at table_of all-tidy f S e) c tokens (others f S to e))

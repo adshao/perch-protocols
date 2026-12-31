@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Words that a post may speak of: those on the stack, and those in memory at a number or so far behind where a word on the stack
+-- points. As in `Rising.antt`.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌%◌, ◌<◌
+from lifter.Copies use word_at-is
+from lifter.Entries use some-same
+from lifter.Facts use evals, two-is
+from lifter.Legs use word_in
+from lifter.Machine use nth
+from lifter.Memory use Writes, memory
+from lifter.Places use Facts, Known, Place, place-is, place_of
+from lifter.Sums use is, is-is
+from lifter.Terms use Exp, Fair, Scene, duo, eval, got, num, recalled, reply
+from lifter.Walk use two, word_at
+from lifter.World use Bytes, W, binary, fetch
+from native.Bool use ltb, ltb-eq-true_iff
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub word_of : (e : Exp) → Option ((k : ℕ) × (e ≡ got (suc (suc k))))
+word_of (got (suc (suc k))) = some (k, refl)
+word_of _ = none
+
+abbrev address_of : Exp → ℕ
+address_of (reply i d) = d
+address_of _ = 0
+
+-- A word in memory, so far behind where a word on the stack points.
+abbrev pub Ahead : Exp → Type 0
+Ahead y = (h : ℕ) × ((j : ℕ) × (y ≡ recalled (duo 1 (num h) (got (suc (suc j))))))
+abbrev pub ahead : (y : Exp) → Option (Ahead y)
+ahead (recalled (duo (suc zero) (num h) (got (suc (suc j))))) = some (h, (j, refl))
+ahead _ = none
+-- What such a word is, at a post with these words on the stack and this memory.
+abbrev pub worth : List ℕ → Bytes → Exp → ℕ
+worth st m y = elim (word_of y) [ some j ↦ word_in st j.0 | none ↦ elim (ahead y) [ some t ↦ fetch 32 m (binary 1 (t.0 % W) (word_in st (t.1.0))) | none ↦ fetch 32 m (address_of y) ] ]
+-- And what a leg leaves there.
+abbrev pub brings : Facts → List Exp → Writes → Exp → Option Exp
+brings f xs m y = elim (word_of y) [ some j ↦ nth j.0 xs
+  | none ↦ elim (ahead y) [ some t ↦ elim (nth (t.1.0) xs) [ some x ↦ elim (place_of f (two f 1 (num (t.0)) x)) [ some p ↦ word_at f p.base p.off m | none ↦ none ] | none ↦ none ]
+    | none ↦ word_at f [] (address_of y) m ] ]
+
+-- Whether this is a word that a leg can begin with, of a stack with so many.
+abbrev pub proper : ℕ → Exp → Bool
+proper n y = elim (word_of y) [ some j ↦ ltb j.0 n | none ↦ elim (ahead y) [ some t ↦ ltb (t.1.0) n | none ↦ is y (reply 0 (address_of y)) ] ]
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  pub word-is : (k : ℕ) → (ys : List Exp) → (y : Exp) → nth k ys ≡ some y → word_in (evals G ys) k ≡ eval G y
+  word-is k [] y h = absurd (grind_qf h)
+  word-is zero (x ∷ ys) y h = ap (eval G) (some-same h)
+  word-is (suc k) (x ∷ ys) y h = word-is k ys y h
+
+  mod _ (f : Facts) (kn : Known G f) where
+    pub brings-is : (xs : List Exp) → (m : Writes) → (y v : Exp) → brings f xs m y ≡ some v → worth (evals G xs) (memory G m) y ≡ eval G v
+    brings-is xs m y v h = go (word_of y) h
+      where
+        numbered_at : word_at f [] (address_of y) m ≡ some v → fetch 32 (memory G m) (address_of y) ≡ eval G v
+        numbered_at h = ap (fetch 32 (memory G m)) {x = address_of y} {y = address_of y + 0} omega ∙ sym (word_at-is G fair f kn [] (address_of y) m v h)
+        found : (h j : ℕ) → (x : Exp) → nth j xs ≡ some x → (o : Option Place) → place_of f (two f 1 (num h) x) ≡ o → elim o [ some p ↦ word_at f p.base p.off m | none ↦ none ] ≡ some v →
+          fetch 32 (memory G m) (binary 1 (h % W) (word_in (evals G xs) j)) ≡ eval G v
+        found h j x n none q k = absurd (grind_qf k)
+        found h j x n (some p) q k = ap (fetch 32 (memory G m)) (ap (binary 1 (h % W)) (word-is j xs x n) ∙ sym (two-is G fair f kn 1 (num h) x) ∙ (place-is G fair f kn (two f 1 (num h) x) p q).0) ∙ sym (word_at-is G fair f kn p.base p.off m v k)
+        pointed : (h j : ℕ) → (o : Option Exp) → nth j xs ≡ o → elim o [ some x ↦ elim (place_of f (two f 1 (num h) x)) [ some p ↦ word_at f p.base p.off m | none ↦ none ] | none ↦ none ] ≡ some v →
+          fetch 32 (memory G m) (binary 1 (h % W) (word_in (evals G xs) j)) ≡ eval G v
+        pointed h j none n k = absurd (grind_qf k)
+        pointed h j (some x) n k = found h j x n (place_of f (two f 1 (num h) x)) refl k
+        there : (o : Option (Ahead y)) → elim o [ some t ↦ elim (nth (t.1.0) xs) [ some x ↦ elim (place_of f (two f 1 (num (t.0)) x)) [ some p ↦ word_at f p.base p.off m | none ↦ none ] | none ↦ none ]
+            | none ↦ word_at f [] (address_of y) m ] ≡ some v →
+          elim o [ some t ↦ fetch 32 (memory G m) (binary 1 (t.0 % W) (word_in (evals G xs) (t.1.0))) | none ↦ fetch 32 (memory G m) (address_of y) ] ≡ eval G v
+        there (some (h, (j, e))) k = pointed h j (nth j xs) refl k
+        there none k = numbered_at k
+        go : (o : Option ((k : ℕ) × (y ≡ got (suc (suc k))))) → elim o [ some j ↦ nth j.0 xs
+            | none ↦ elim (ahead y) [ some t ↦ elim (nth (t.1.0) xs) [ some x ↦ elim (place_of f (two f 1 (num (t.0)) x)) [ some p ↦ word_at f p.base p.off m | none ↦ none ] | none ↦ none ]
+              | none ↦ word_at f [] (address_of y) m ] ] ≡ some v →
+          elim o [ some j ↦ word_in (evals G xs) j.0 | none ↦ elim (ahead y) [ some t ↦ fetch 32 (memory G m) (binary 1 (t.0 % W) (word_in (evals G xs) (t.1.0))) | none ↦ fetch 32 (memory G m) (address_of y) ] ] ≡ eval G v
+        go (some j) h = word-is j.0 xs v h
+        go none h = there (ahead y) h
+
+
+-- What is so at a post of such a word is so of it when a leg begins there.
+mod _ {Rest : Type 0} (G : Scene Rest) (n : ℕ) (st : List ℕ) (m : Bytes) (stack : (k : ℕ) → k < n → eval G (got (suc (suc k))) ≡ word_in st k) (mem : (G.answers 0).bytes ≡ m) where
+  pub begins-is : (y : Exp) → proper n y ≡ true → worth st m y ≡ eval G y
+  begins-is y h = go (word_of y) h
+    where
+      there : (o : Option (Ahead y)) → elim o [ some t ↦ ltb (t.1.0) n | none ↦ is y (reply 0 (address_of y)) ] ≡ true →
+        elim o [ some t ↦ fetch 32 m (binary 1 (t.0 % W) (word_in st (t.1.0))) | none ↦ fetch 32 m (address_of y) ] ≡ eval G y
+      there none h = ap (λ m. fetch 32 m (address_of y)) (sym mem) ∙ sym (ap (eval G) (is-is y (reply 0 (address_of y)) h))
+      there (some (h', (j, r))) h = (λ t. fetch 32 (sym mem t) (binary 1 (h' % W) (sym (stack j ((ltb-eq-true_iff _ _).0 h)) t))) ∙ sym (ap (eval G) r)
+      go : (o : Option ((k : ℕ) × (y ≡ got (suc (suc k))))) → elim o [ some j ↦ ltb j.0 n | none ↦ elim (ahead y) [ some t ↦ ltb (t.1.0) n | none ↦ is y (reply 0 (address_of y)) ] ] ≡ true →
+        elim o [ some j ↦ word_in st j.0 | none ↦ elim (ahead y) [ some t ↦ fetch 32 m (binary 1 (t.0 % W) (word_in st (t.1.0))) | none ↦ fetch 32 m (address_of y) ] ] ≡ eval G y
+      go (some j) h = sym (ap (eval G) (j.1) ∙ stack j.0 ((ltb-eq-true_iff _ _).0 h))
+      go none h = there (ahead y) h

@@ -1,0 +1,178 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Who takes from the pool gets no more than what the shares stand for.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from contract use code
+from lifter.Cases use End, Step, Went, call, ending, gave, judge, refused, test, staged, worked
+from lifter.Facts use chain_of, request_of
+from lifter.Machine use at, ended, run
+from lifter.Places use Facts, Known, both_true, either_true, left, right
+from lifter.Rule use Guarded, came, came-is, met
+from lifter.Terms use Data, Exp, Fair, Ordinary, Scene, Words, atom, duo, empty, eval, held, num, part, reply, same_data, total
+from lifter.Walk use SRequest
+from lifter.World use Call, Chain, Ending, Outside, Request, W, begun, binary, evm, fetch, gives_back, reverts, unary
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm
+from native.Nat use mod-add-div
+from reading use names, names-small
+from loops.Root use named-root, root
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Lock use GUARD, balance, ends, facts_of, far, joined, tree_with
+from package.proofs.Locking use burn, burn-right
+from package.proofs.Pair use To, calling, calling-is, is, is-is, rest-is, rest_right, sum-is, sum_right, times, times-is, times_right
+from package.proofs.Shares use divided, fee, fee_alone, fee_right, measured, measured-is
+
+-- The shares that were sent to the pair before the call, and with the protocol's if the pair itself collects them.
+abbrev SHARES : Exp
+SHARES = held 0 (balance (atom 2))
+abbrev holds : List Step → Exp → Bool
+holds p L = cond (is L SHARES) true (is L (duo 1 SHARES (right L)) && (fee_right p (right L) && sum_right p SHARES (right L)))
+
+-- What is paid of one token.
+abbrev paid : List Step → Exp → Exp → ℕ → Exp
+paid p L S i = duo 4 (times p L (reply i 0)) S
+
+-- Whether this call was made: how much does the pair hold of the token in this slot?
+abbrev is_data : Data → Data → Bool
+is_data d e = elim (same_data d e) [ some _ ↦ true | none ↦ false ]
+abbrev QUESTION : Data
+QUESTION = part 4 (num 0x70a08231) (part 32 (atom 2) empty)
+abbrev asks_balance : ℕ → SRequest → Bool
+asks_balance slot q = eqb q.kind 250 && (is q.target (address_in slot) && is_data q.input QUESTION)
+  where
+    address_in : ℕ → Exp
+    address_in slot = duo 22 (num (2 ^ 160 - 1)) (held 0 (num slot))
+abbrev asked_for : ℕ → ℕ → List Step → Bool
+asked_for i slot [] = false
+asked_for i slot (worked j n xs ∷ p) = asked_for i slot p
+asked_for i slot (staged j k xs t l g zs ∷ p) = asked_for i slot p
+asked_for i slot (test e b ∷ p) = asked_for i slot p
+asked_for i slot (call j q t ∷ p) = cond (eqb j i && asks_balance slot q) true (asked_for i slot p)
+
+abbrev payout_right : List Step → Data → Option Exp → Exp → Exp → Bool
+payout_right p d (some T) S L = (measured p S && holds p L) && ((is T (duo 3 S L) && rest_right p S L) &&
+  (is_data d (part 32 (paid p L S 0) (part 32 (paid p L S 1) empty)) && (times_right p L (reply 0 0) && times_right p L (reply 1 0))))
+payout_right p d none S L = false
+
+abbrev payout_for : List Step → Data → Option Exp → Bool
+payout_for p d none = false
+payout_for p d (some T) = payout_right p d (some T) (left T) (right T)
+
+abbrev pub FACTS : Facts
+FACTS = facts_of burn
+
+abbrev pub fair_payout : List Step → End → Bool
+fair_payout p (refused d) = true
+fair_payout p (gave d c) = (asked_for 0 6 p && asked_for 1 7 p) && payout_for p d (came GUARD FACTS 0 p c)
+
+checked : judge fair_payout [] (tree_with FACTS) ≡ true
+unfolding binary unary lifter.World.power
+checked = refl
+
+-- That a token answered so, when the pair asked how much of it the pair holds.
+abbrev pub Reported : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → Type 0
+Reported O self token b = (r : Request) × ((d : Chain _) ×
+  (((r.kind ≡ 250) × ((r.target ≡ token % 2 ^ 160) × (r.input ≡ 0x70a08231 * 2 ^ 256 + self))) × (b ≡ fetch 32 (O.calls r d).bytes 0)))
+
+-- What a burn pays: `a0` and `a1` for `L` of `S` shares, of the balances `b0` and `b1`. `K` is where the
+-- shares are that were sent to the pair.
+abbrev pub Fair_payment : {Rest : Type 0} → Outside Rest → ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → Type 0
+Fair_payment O self K s t paid_out = (S : ℕ) × ((L : ℕ) × ((a0 : ℕ) × ((a1 : ℕ) × ((b0 : ℕ) × ((b1 : ℕ) ×
+  ((((S ≡ s 0) ⊎ (S ≡ s 0 + fee s)) × ((L ≡ s K) ⊎ (L ≡ s K + fee s))) ×
+    ((t 0 + L ≡ S) × ((paid_out ≡ a0 * 2 ^ 256 + a1) × ((Reported O self (s 6) b0 × Reported O self (s 7) b1) × ((a0 * S ≤ L * b0) × (a1 * S ≤ L * b1)))))))))))
+
+abbrev pub Pays : {Rest : Type 0} → Outside Rest → ℕ → ℕ → Chain Rest → Ending Rest → Type 0
+Pays O self K c (gives_back n b d) = Fair_payment O self K c.storage d.storage b
+Pays O self K c (reverts n b) = Unit
+
+part-low : (a S : ℕ) → a / S * S ≤ a
+part-low a S = let m : a % S + S * (a / S) ≡ a = mod-add-div a S in let c : a / S * S ≡ S * (a / S) = grind in omega (m, c)
+
+in_a_row : (a b : ℕ) → (0 * 256 ^ 32 + a) * 256 ^ 32 + b ≡ a * 2 ^ 256 + b
+in_a_row a b = omega
+
+asked-target : (t : ℕ) → binary 22 (2 ^ 160 - 1) t % 2 ^ 160 ≡ t % 2 ^ 160
+unfolding binary
+asked-target t = ap (λ x. x % 2 ^ 160) (bit_and_comm (2 ^ 160 - 1) t ∙ bit_and-two-pow-sub-one 160 t) ∙ again t
+  where
+    again : (t : ℕ) → t % 2 ^ 160 % 2 ^ 160 ≡ t % 2 ^ 160
+    again t = omega
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (others : Guarded GUARD G.outside) (named_root : (x : ℕ) → x < W → G.names 0 x ≡ root x) (p : List Step) (w : Went G p) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev s : ℕ → ℕ
+  s = G.first.storage
+  abbrev key : ℕ
+  key = va (balance (atom 2))
+
+  is_data-is : (d e : Data) → is_data d e ≡ true → d ≡ e
+  is_data-is d e h = go (same_data d e) h
+    where
+      go : (o : Option (d ≡ e)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → d ≡ e
+      go none h = absurd (grind_qf h)
+      go (some q) h = q
+
+  reported-is : (i slot : ℕ) → (q : List Step) → Went G q → asked_for i slot q ≡ true → Reported G.outside G.call.self (s (slot % W)) (va (reply i 0))
+  reported-is i slot [] v h = absurd (grind_qf h)
+  reported-is i slot (worked j n xs ∷ q) v h = reported-is i slot q (v.1) h
+  reported-is i slot (staged j k xs t l g zs ∷ q) v h = reported-is i slot q (v.1) h
+  reported-is i slot (test e b ∷ q) v h = reported-is i slot q (v.1) h
+  reported-is i slot (call j r t ∷ q) v h = go (reported-is i slot q (v.1)) (either_true (eqb j i && asks_balance slot r) _ h)
+    where
+      go : (asked_for i slot q ≡ true → Reported G.outside G.call.self (s (slot % W)) (va (reply i 0))) → ((eqb j i && asks_balance slot r) ≡ true) ⊎ (asked_for i slot q ≡ true) → Reported G.outside G.call.self (s (slot % W)) (va (reply i 0))
+      go rest (inr k) = rest k
+      go rest (inl k) =
+        let a : _ = both_true _ _ k in let b : _ = both_true _ _ (a.1) in let c : _ = both_true _ _ (b.1) in
+        (request_of G r, (chain_of G t, (((eqb-eq-true_iff _ _).0 (b.0),
+          (ap (λ x. va x % 2 ^ 160) (is-is r.target (duo 22 (num (2 ^ 160 - 1)) (held 0 (num slot))) (c.0)) ∙ asked-target (s (slot % W)),
+            ap (λ x. total G x 0) (is_data-is r.input QUESTION (c.1)))),
+          ap (λ n. fetch 32 (G.answers n).bytes 0) (sym ((eqb-eq-true_iff j i).0 (a.0))) ∙ ap (λ x. fetch 32 x.bytes 0) (v.0))))
+
+  holds-is : (L : Exp) → holds p L ≡ true → (va L ≡ s key) ⊎ (va L ≡ s key + fee s)
+  holds-is L h = go (either_true (is L SHARES) _ h)
+    where
+      go : (is L SHARES ≡ true) ⊎ ((is L (duo 1 SHARES (right L)) && (fee_right p (right L) && sum_right p SHARES (right L))) ≡ true) → (va L ≡ s key) ⊎ (va L ≡ s key + fee s)
+      go (inl q) = inl (ap va (is-is L SHARES q))
+      go (inr q) = let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.1) in
+        inr (ap va (is-is L (duo 1 SHARES (right L)) (u.0)) ∙ sum-is G fair p w SHARES (right L) (v.1) ∙ ap (λ t. s key + t) (fee_alone G fair named_root p w (right L) (v.0)))
+
+  payout-is : (d : Data) → (T : Option Exp) → (S L : Exp) → payout_right p d T S L ≡ true → (t : ℕ → ℕ) → ((v : Exp) → T ≡ some v → t 0 ≡ va v) →
+    (asked_for 0 6 p && asked_for 1 7 p) ≡ true → Fair_payment G.outside G.call.self key s t (total G d 0)
+  payout-is d none S L h t k r = absurd (grind_qf h)
+  payout-is d (some T) S L h t k r =
+    let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.0) in let c : _ = both_true _ _ (a.1) in let e : _ = both_true _ _ (c.0) in
+    let f : _ = both_true _ _ (c.1) in let g : _ = both_true _ _ (f.1) in let q : _ = both_true _ _ r in
+    let x : _ = rest-is G fair p w S L (e.1) in
+    let after : t 0 ≡ va S - va L = k T refl ∙ ap va (is-is T (duo 3 S L) (e.0)) ∙ x.1 in
+    let m0 : va (times p L (reply 0 0)) ≡ va L * va (reply 0 0) = times-is G fair p w L (reply 0 0) (g.0) in
+    let m1 : va (times p L (reply 1 0)) ≡ va L * va (reply 1 0) = times-is G fair p w L (reply 1 0) (g.1) in
+    let low : (i : ℕ) → va (times p L (reply i 0)) ≡ va L * va (reply i 0) → va (paid p L S i) * va S ≤ va L * va (reply i 0) = λ i m.
+      subst (λ z. z * va S ≤ va L * va (reply i 0)) (sym (divided (va (times p L (reply i 0))) (va S))) (subst (λ z. va (times p L (reply i 0)) / va S * va S ≤ z) m (part-low _ (va S))) in
+    (va S, (va L, (va (paid p L S 0), (va (paid p L S 1), (va (reply 0 0), (va (reply 1 0),
+      ((measured-is G fair named_root p w S (b.0), holds-is L (b.1)),
+        (omega (after, x.0), (ap (λ z. total G z 0) (is_data-is d (part 32 (paid p L S 0) (part 32 (paid p L S 1) empty)) (f.0)) ∙ in_a_row (va (paid p L S 0)) (va (paid p L S 1)),
+          ((reported-is 0 6 p w (q.0), reported-is 1 7 p w (q.1)), (low 0 m0, low 1 m1)))))))))))
+
+  pub pays-is : Known G FACTS → (e : End) → fair_payout p e ≡ true → Pays G.outside G.call.self key G.first (ending G e)
+  pays-is kn (refused d) h = tt
+  pays-is kn (gave d c) h =
+    let u : _ = both_true _ _ h in
+    let k : (v : Exp) → came GUARD FACTS 0 p c ≡ some v → (chain_of G c).storage 0 ≡ va v = λ v q. came-is GUARD FACTS G fair kn others refl 0 omega p c v q w in
+    go (u.0) (came GUARD FACTS 0 p c) (u.1) k
+    where
+      go : (asked_for 0 6 p && asked_for 1 7 p) ≡ true → (T : Option Exp) → payout_for p d T ≡ true → ((v : Exp) → T ≡ some v → (chain_of G c).storage 0 ≡ va v) → Fair_payment G.outside G.call.self key s (chain_of G c).storage (total G d 0)
+      go a none h k = absurd (grind_qf h)
+      go a (some T) h k = payout-is d (some T) (left T) (right T) h (chain_of G c).storage k a
+
+-- However a call to `burn` goes: if it isn't undone, it pays no more than the shares stand for, of what the tokens say that the pair holds.
+pub burn-fair : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (o : Ordinary O C) → (c : Chain Rest) → (w : Words c) → Guarded GUARD O → To burn.selector C →
+  Known (met O C o c w names names-small (tree_with FACTS)) (far burn.keys) →
+  (e : Ending Rest) × (((m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e)) × Pays O C.self (O.hash 64 (C.self * 2 ^ 256 + 1)) c e)
+burn-fair O C o c w others to keys = ends O C o c w FACTS fair_payout (Pays O C.self (O.hash 64 (C.self * 2 ^ 256 + 1)) c) (burn-right.0) checked
+  (joined (met O C o c w names names-small (tree_with FACTS)) (calling burn.selector) (far burn.keys) (calling-is (met O C o c w names names-small (tree_with FACTS)) burn.selector omega to) keys)
+  (λ fair p v kn e h. subst (λ k. Pays O C.self k c (ending (met O C o c w names names-small (tree_with FACTS)) e)) (ap (O.hash 64) (in_a_row C.self 1))
+    (pays-is (met O C o c w names names-small (tree_with FACTS)) fair others named-root p v kn e h))
