@@ -11,7 +11,7 @@ The proofs are about the bytes that were on the chain in December 2026. A contra
 
 | Contract | Proved for every call | Chain |
 |---|---|---|
-| [Uniswap v4's PoolManager](v4) | Once it is locked, no debt is open | Ethereum |
+| [Uniswap v4's PoolManager](uniswap-v4) | Once it is locked, no debt is open | Ethereum |
 | [PancakeSwap Infinity's Vault](pancake-infinity) | The same | BNB Chain, Base |
 | [SparkLend's pool and tokens](sparklend) | Nobody else can lower the shares of your deposit, but in three cases that it names. A share never loses worth, but for three functions | Ethereum |
 | [Lista's Moolah](lista) | Morpho's rules about money, and who may do what by its roles, lists and brokers | BNB Chain |
@@ -23,7 +23,7 @@ The proofs are about the bytes that were on the chain in December 2026. A contra
 
 These follow the originals function by function. They are compared with them on random transactions, and most have proofs, which hold for the original's bytecode too where the folder says so.
 
-[Uniswap v2](uniswap-v2) · [Uniswap v3](uniswap-v3) · [Uniswap v4](v4) · [Morpho Blue](morpho) · [Aave v3's pool](aave-v3)
+[Uniswap v2](uniswap-v2) · [Uniswap v3](uniswap-v3) · [Uniswap v4](uniswap-v4) · [Morpho Blue](morpho) · [Aave v3's pool](aave-v3)
 
 ## Run them
 
@@ -59,7 +59,7 @@ The originals aren't in this repository. Where a check needs one, the README nam
 
 | Folder | License |
 |---|---|
-| `v4` | BUSL-1.1 for five files in `src` and one test, which **may not be used in production** until 15 June 2027 at the latest. The rest is MIT and Apache-2.0 |
+| `uniswap-v4` | BUSL-1.1 for five files in `src` and one test, which **may not be used in production** until 15 June 2027 at the latest. The rest is MIT and Apache-2.0 |
 | `aave-v3` | MIT. Some of the tests are GPL-2.0-or-later, and some scripts Apache-2.0 |
 | `uniswap-v2` | GPL-3.0-or-later |
 | `uniswap-v3`, `morpho`, `lista`, `pancake-v3` | GPL-2.0-or-later, but for single files |

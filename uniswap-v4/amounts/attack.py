@@ -3,7 +3,7 @@
 """Where the proof of `amounts.py` fails with a planted mistake, look for calls that break the rule, as far as `amounts_rule.py`
 can tell, and replay them, here and with Foundry. `original` is the one without a mistake, where nothing may be found.
 
-V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 v4/amounts/attack.py [original] [NUMBER...] [--keep FOLDER]
+V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 uniswap-v4/amounts/attack.py [original] [NUMBER...] [--keep FOLDER]
 
 That nothing is found says nothing about whether the rule holds. Only a proof does."""
 

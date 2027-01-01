@@ -3,7 +3,7 @@
 -- open, all in transient storage. Once a call ends, the counter is right, the lock is as it was before, and if the contract is
 -- locked then nobody owes anything and nobody is owed. It is checked leg by leg, as in `lifter/src/Kept.antt`.
 --
--- This is `v4/rule/src/Settling.antt` for contracts whose lock is an address, that of whoever unlocked them. Three things differ:
+-- This is `uniswap-v4/rule/src/Settling.antt` for contracts whose lock is an address, that of whoever unlocked them. Three things differ:
 --
 -- * The contract looks at the low bits of the word only, as Solidity does with an address. So the lock is the word without what is
 --   above them, and nothing has to be known of the bits above.

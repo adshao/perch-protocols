@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Where the proof of `settling.py` fails, look for calls that break the rule, and replay them.
 
-V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 v4/attack.py [NUMBER...] [--keep FOLDER]
+V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 uniswap-v4/attack.py [NUMBER...] [--keep FOLDER]
 
 It is done of the original with each mistake that `settling.py` plants, or with those of these numbers. `original` is the one
 without a mistake, where nothing may be found. What is found is replayed twice: by `evm/lifter/reference.py`, and by Foundry, where

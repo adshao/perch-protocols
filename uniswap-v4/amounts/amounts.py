@@ -3,7 +3,7 @@
 """Prove that no call leaves Uniswap v4's manager with less than it owes, in any currency, of the original's bytecode, as Solidity
 makes it, for each function that isn't named in `LEFT`.
 
-V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 v4/amounts/amounts.py WHAT
+V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 uniswap-v4/amounts/amounts.py WHAT
 
 original [--keep FOLDER]    the proof
 look FUNCTION...            only ask whether all is booked in these functions
@@ -124,7 +124,7 @@ mod _ {{{{Rest : Type 0}}}} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (
   pub funded : {{but}}To_none (left_out functions) C → (m : ℕ) → (o : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended o → Leaves O desk V (inputs O C ord c w) o
   funded = {{whole}}
 
--- The same for a whole transaction that is one such call, together with the rule in `v4/rule/src/Settling.antt`, which says that no
+-- The same for a whole transaction that is one such call, together with the rule in `uniswap-v4/rule/src/Settling.antt`, which says that no
 -- address gets or owes anything when it ends. If the contract had all claims to a currency before, what belongs to others and
 -- the ether that came, but for some `lack`, then it has all claims and what belongs to others after, but for as much. The exception
 -- is that of `funded`, of the same inputs.

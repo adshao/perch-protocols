@@ -3,9 +3,9 @@
 """Prove that once Uniswap v4's manager is locked no debt is open, of the original's bytecode, as Solidity makes it, or of the
 manager in Rattle.
 
-V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 v4/settling.py original [--keep FOLDER]
-V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 v4/settling.py ours [--keep FOLDER]        (needs Rattle's compiler)
-V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 v4/settling.py plant [NUMBER...]    plant mistakes in the original,
+V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 uniswap-v4/settling.py original [--keep FOLDER]
+V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 uniswap-v4/settling.py ours [--keep FOLDER]        (needs Rattle's compiler)
+V4_CORE=path/to/v4-core SOLMATE=path/to/solmate python3 uniswap-v4/settling.py plant [NUMBER...]    plant mistakes in the original,
                                                                                                one at a time, and see that the
                                                                                                proofs then fail
 
@@ -105,7 +105,7 @@ USES = "from lifter.Kept use facts_of\nfrom lifter.Legs use Hashed_any\nfrom lif
 # What else a rule may assume of a call, as `(name : what)`, and these names.
 ASSUMED, NAMED = "", ""
 
-PROOF = f"""-- Made by `v4/settling.py`, of {{name}}: once a call ends no debt is open, unless the contract was unlocked before it.
+PROOF = f"""-- Made by `uniswap-v4/settling.py`, of {{name}}: once a call ends no debt is open, unless the contract was unlocked before it.
 {legs.START}
 abbrev pub desk : Desk
 desk = {{desk}}

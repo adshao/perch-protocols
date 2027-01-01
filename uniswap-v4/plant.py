@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Plant mistakes in v4, one at a time, and see whether the comparison with the original finds each.
 
-Usage: python3 v4/plant.py BUILD [NUMBER...], after a run of check.sh that left BUILD.
+Usage: python3 uniswap-v4/plant.py BUILD [NUMBER...], after a run of check.sh that left BUILD.
 """
 
 import os

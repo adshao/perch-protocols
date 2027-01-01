@@ -6,11 +6,11 @@ less of a currency than it owes, if it had that before.
 
 ```sh
 export V4_CORE=path/to/v4-core SOLMATE=path/to/solmate
-python3 v4/amounts/amounts.py original            # prove it of the original's bytecode, with both kernels
-python3 v4/amounts/amounts.py look FUNCTION...    # only ask whether all is booked in some functions
-python3 v4/amounts/amounts.py plant [NUMBER...]   # plant mistakes, one at a time, with a control
-python3 v4/amounts/amounts.py example             # worlds in which all holds that is asked of others, and in which the exception is false
-python3 v4/amounts/attack.py                      # calls that make use of the mistakes, which needs z3 and forge
+python3 uniswap-v4/amounts/amounts.py original            # prove it of the original's bytecode, with both kernels
+python3 uniswap-v4/amounts/amounts.py look FUNCTION...    # only ask whether all is booked in some functions
+python3 uniswap-v4/amounts/amounts.py plant [NUMBER...]   # plant mistakes, one at a time, with a control
+python3 uniswap-v4/amounts/amounts.py example             # worlds in which all holds that is asked of others, and in which the exception is false
+python3 uniswap-v4/amounts/attack.py                      # calls that make use of the mistakes, which needs z3 and forge
 ```
 
 ## What it says

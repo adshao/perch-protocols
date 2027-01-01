@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Run Uniswap's own tests on the original and on this manager, and compare which of them pass.
-# Usage: V4_CORE=path/to/v4-core [V4_LIB=path/to/its/lib] bash v4/suite.sh BUILD, after check.sh left BUILD.
+# Usage: V4_CORE=path/to/v4-core [V4_LIB=path/to/its/lib] bash uniswap-v4/suite.sh BUILD, after check.sh left BUILD.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$(cd "${1:?name the folder that check.sh made}" && pwd)

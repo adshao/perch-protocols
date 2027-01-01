@@ -10,7 +10,7 @@ CODE.hex is what `cast code 0x238a358808379702088667322f80aC48bAd5e6c4` says. Th
 3891d0c of infinity-core. It gives the names of the functions, and `plant` changes it. With `--only` the theorem leaves out calls
 to all other functions, and says so.
 
-The search is that of `v4/settling.py`, and the rule is in `rule/src`. Nothing of this has to be trusted, as both kernels check
+The search is that of `uniswap-v4/settling.py`, and the rule is in `rule/src`. Nothing of this has to be trusted, as both kernels check
 the proof that comes out.
 """
 
@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("v4_settling", HERE.parent / "v4/settling.py")
+spec = importlib.util.spec_from_file_location("v4_settling", HERE.parent / "uniswap-v4/settling.py")
 v4 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(v4)
 
@@ -104,7 +104,7 @@ def compiled(folder, change=None):
 
 
 def search(name, code, names, out, pool, rounds=v4.ROUNDS, only=None):
-    """What `v4/settling.py` finds, but calls to no function are always looked at, so that a theorem about some functions can
+    """What `uniswap-v4/settling.py` finds, but calls to no function are always looked at, so that a theorem about some functions can
     leave out the others by name."""
     real = legs.Legs
     legs.Legs = lambda *a, **k: real(*a, **(k | {"rest": True}))

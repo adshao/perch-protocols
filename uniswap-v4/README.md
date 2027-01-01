@@ -19,9 +19,9 @@ The manager has 21,848 bytes, or 18,820 without the compiler's checks of what no
 
 ```sh
 export V4_CORE=path/to/v4-core SOLMATE=path/to/solmate
-bash v4/check.sh                  # half a minute
-bash v4/suite.sh build/v4.X   # with what check.sh left. The first build takes minutes
-python3 v4/plant.py build/v4.X
+bash uniswap-v4/check.sh                  # half a minute
+bash uniswap-v4/suite.sh build/v4.X   # with what check.sh left. The first build takes minutes
+python3 uniswap-v4/plant.py build/v4.X
 ```
 
 * `check.sh` compiles the math with and without the compiler's improvements, and compares both with the original on random inputs. [Twin.t.sol](test/Twin.t.sol) then runs the same random transactions on both managers, with hooks that answer anything, tokens that lie, calls through `delegatecall` and damaged input. It compares every result, error, event and written slot.
@@ -49,10 +49,10 @@ The [rule](rule/src/Settling.antt) is stated for any contract that counts its op
 [settling.py](settling.py) finds what has to be known at each place in the bytecode, and nobody has to trust it. `settling.py plant` plants 15 mistakes in the original's source, such as an `unlock` that doesn't look at the counter or looks before it calls back, a `take` that works while the manager is locked, or a debt that isn't counted. The check of the rule fails for each, in the function where the mistake is, and doesn't without a mistake.
 
 ```sh
-python3 v4/settling.py original   # the original's bytecode
-python3 v4/settling.py ours       # the manager in Rattle, which needs Rattle's compiler
-python3 v4/settling.py plant      # mistakes
-python3 v4/attack.py              # calls that make use of the mistakes, which needs z3 and forge
+python3 uniswap-v4/settling.py original   # the original's bytecode
+python3 uniswap-v4/settling.py ours       # the manager in Rattle, which needs Rattle's compiler
+python3 uniswap-v4/settling.py plant      # mistakes
+python3 uniswap-v4/attack.py              # calls that make use of the mistakes, which needs z3 and forge
 ```
 
 [attack.py](attack.py) [looks for calls that break the rule](https://github.com/adshao/perch/blob/main/evm/lifter/README.md#calls-that-break-a-rule). It finds some for 14 of the 15 mistakes, and Foundry replays them. The same calls don't break the rule of the original. For five of the 14 the rule is only shown to be broken in the middle of a transaction. With the last mistake `unlock` seems never to return, so no debt can be left, but the proof fails all the same. In the original itself nothing is found, which proves nothing.

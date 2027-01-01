@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Compile v4, and compare it with the original in Foundry: the math, and the whole manager.
-# Usage: V4_CORE=path/to/v4-core bash v4/check.sh [forge test options]
+# Usage: V4_CORE=path/to/v4-core bash uniswap-v4/check.sh [forge test options]
 set -euo pipefail
 cd "$(dirname "$0")"
 perch=$(cd "${PERCH:-../../perch/evm}" && pwd)
