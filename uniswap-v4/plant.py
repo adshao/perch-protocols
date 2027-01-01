@@ -56,7 +56,7 @@ MATH = {"return Ok(div_up(worth, worth.over(price) + amount));"}
 def attempt(work, build, number, mistake):
     name, old, new = mistake or ("pool", "", "")
     root = work / str(number)
-    for folder in ("compiler", "library", "prover"):
+    for folder in ("compiler", "library", "prover", "tool"):
         shutil.copytree(PERCH / folder, root / folder)
     shutil.copytree(HERE, root / "v4")
     if mistake:
