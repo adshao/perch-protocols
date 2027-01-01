@@ -12,7 +12,6 @@ import difflib
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -127,8 +126,7 @@ def refusals(code, whole, out, modules, theorem, pool):
     certify.project(folder, "proofs", contract=certificate, **certify.reading(folder, out, "other"))
 
     def check(module):
-        command = [certify.TOOLS / "antt", "check", "--step-limit", str(certify.STEPS), f"src/{module}.antt"]
-        p = subprocess.run(command, cwd=folder, capture_output=True, text=True, env=os.environ | {"ANTT_CACHE_DIR": str(out / "cache")})
+        p = certify.antt("check", "--step-limit", str(certify.STEPS), f"src/{module}.antt", most=1, cwd=folder, env=os.environ | {"ANTT_CACHE_DIR": str(out / "cache")})
         if not p.returncode:
             return []
         said = p.stdout + p.stderr

@@ -706,7 +706,7 @@ def main():
     parser.add_argument("what", choices=["original", "ours", "plant"])
     parser.add_argument("contracts", nargs="*", metavar="CONTRACT", help="or which mistakes, by number")
     parser.add_argument("--keep", type=Path, help="put everything in this new folder")
-    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    parser.add_argument("--jobs", type=int, default=certify.JOBS)
     a = parser.parse_args()
     explain.STEPS, explain.SECONDS = 100_000_000, 1200
     certify.project(RULE, "rising")
