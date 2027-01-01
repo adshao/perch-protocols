@@ -37,9 +37,16 @@ export PATH="$PWD/perch/bin:$PATH"
 cd perch-protocols
 ```
 
-If Perch is elsewhere, set `PERCH` to its folder `evm`. Each folder's README has its commands. A quick one, which needs no compiler of Rattle's and takes less than a minute:
+If Perch is elsewhere, set `PERCH` to its folder `evm`. Each folder's README has its commands. A quick one, which needs no compiler of Rattle's. The proof takes about a minute:
 
 ```sh
+git clone https://github.com/pancakeswap/infinity-core ../infinity-core
+git -C ../infinity-core checkout 3891d0c
+git clone https://github.com/OpenZeppelin/openzeppelin-contracts ../openzeppelin-contracts
+git -C ../openzeppelin-contracts checkout 659f306
+export INFINITY="$PWD/../infinity-core/src" OPENZEPPELIN="$PWD/../openzeppelin-contracts/contracts"
+
+# URL is a node of BNB Chain
 cast code 0x238a358808379702088667322f80aC48bAd5e6c4 --rpc-url URL > vault.hex
 python3 pancake-infinity/settling.py deployed vault.hex
 ```

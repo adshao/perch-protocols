@@ -21,7 +21,6 @@ import collections
 import shutil
 import sys
 import tempfile
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -276,11 +275,4 @@ def main():
 
 
 if __name__ == "__main__":
-    # The terms are deep.
-    sys.setrecursionlimit(1_000_000)
-    threading.stack_size(512 << 20)
-    result = []
-    thread = threading.Thread(target=lambda: result.append(main()))
-    thread.start()
-    thread.join()
-    sys.exit(not result or bool(result[0]))
+    certify.deep(main)

@@ -11,7 +11,6 @@ import argparse
 import os
 import sys
 import tempfile
-import threading
 from pathlib import Path
 
 import amounts  # noqa: F401  (it adds the folders to the path)
@@ -83,11 +82,4 @@ def main():
 
 
 if __name__ == "__main__":
-    # The terms go deep.
-    sys.setrecursionlimit(1_000_000)
-    threading.stack_size(512 << 20)
-    result = []
-    thread = threading.Thread(target=lambda: result.append(main()))
-    thread.start()
-    thread.join()
-    sys.exit(not result or bool(result[0]))
+    settling.certify.deep(main)

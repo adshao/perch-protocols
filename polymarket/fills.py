@@ -11,7 +11,7 @@ name the sources and the compiler, see README.md.
 
 The names of the functions are from the source, which `exchange.py` compiles with solc alone. Nothing of theirs is run. Nobody has to
 trust what is found here: both kernels check the proof that comes out."""
-import argparse, collections, difflib, json, os, pickle, shutil, sys, tempfile, threading, time
+import argparse, collections, difflib, json, os, pickle, shutil, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -334,10 +334,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.setrecursionlimit(10**6)
-    threading.stack_size(512 << 20)
-    came = []
-    thread = threading.Thread(target=lambda: came.append(main()))
-    thread.start()
-    thread.join()
-    sys.exit(came != [False])
+    certify.deep(main)
